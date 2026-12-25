@@ -103,6 +103,18 @@ def parse_hotkey_spec(
         return HotkeySpec(vk=fallback_vk, modifiers=fallback_modifiers)
 
 
+def _post_thread_quit(thread_id: int) -> None:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.PostThreadMessageW.argtypes = [
+        wintypes.DWORD,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    ]
+    user32.PostThreadMessageW.restype = wintypes.BOOL
+    user32.PostThreadMessageW(wintypes.DWORD(thread_id), WM_QUIT, 0, 0)
+
+
 def _get_active_modifiers(user32: object) -> frozenset[str]:
     active: set[str] = set()
     get_state = user32.GetAsyncKeyState  # type: ignore[attr-defined]
@@ -156,6 +168,7 @@ class HotkeyManager:
         self._hook_handle = 0
         self._hook_proc: HOOKPROC | None = None
         self._ready = threading.Event()
+        self._stop_requested = threading.Event()
         self._started = False
         self._held_ptt: str | None = None
         self._active_down: dict[int, str] = {}
@@ -182,6 +195,7 @@ class HotkeyManager:
         if self._started:
             return True
         self._ready.clear()
+        self._stop_requested.clear()
         self._startup_error = None
         self._cmd_queue = queue.Queue()
         self._held_ptt = None
@@ -318,6 +332,12 @@ class HotkeyManager:
             return
 
         self._hook_handle = int(hook)
+        if self._stop_requested.is_set():
+            user32.UnhookWindowsHookEx(self._hook_handle)
+            self._hook_handle = 0
+            self._hook_thread_id = 0
+            self._ready.set()
+            return
         logger.info(
             "Global hotkeys registered (%s mode): %s=audio, %s=video+audio, %s=pause/resume, %s=stop/cancel",
             self.config.recording_mode,
@@ -335,26 +355,33 @@ class HotkeyManager:
             if self._hook_handle:
                 user32.UnhookWindowsHookEx(self._hook_handle)
                 self._hook_handle = 0
+            self._hook_thread_id = 0
 
     def stop(self) -> None:
-        if not self._started:
+        if (
+            not self._started
+            and self._hook_thread is None
+            and self._worker_thread is None
+            and self._hook_handle == 0
+        ):
             return
+        self._stop_requested.set()
         self._started = False
         self._active_down.clear()
         self._held_ptt = None
-        if sys.platform == "win32" and self._hook_thread_id:
+        hook_thread = self._hook_thread
+        worker_thread = self._worker_thread
+        tid = self._hook_thread_id
+        if sys.platform == "win32" and tid:
             try:
-                ctypes.windll.user32.PostThreadMessageW(self._hook_thread_id, WM_QUIT, 0, 0)
+                _post_thread_quit(tid)
             except Exception:
                 pass
-        if (
-            self._hook_thread is not None
-            and threading.current_thread() is not self._hook_thread
-        ):
-            self._hook_thread.join(timeout=2.0)
+        if hook_thread is not None and threading.current_thread() is not hook_thread:
+            hook_thread.join(timeout=2.0)
         self._cmd_queue.put(None)
-        if (
-            self._worker_thread is not None
-            and threading.current_thread() is not self._worker_thread
-        ):
-            self._worker_thread.join(timeout=2.0)
+        if worker_thread is not None and threading.current_thread() is not worker_thread:
+            worker_thread.join(timeout=2.0)
+        self._hook_thread = None
+        self._worker_thread = None
+        self._hook_thread_id = 0

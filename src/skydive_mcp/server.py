@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import logging
@@ -56,9 +57,17 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
     else:
         logger.info("Skydive MCP ready (dormant until start_session or active tool call)")
 
+    def _atexit_cleanup() -> None:
+        try:
+            stop_session(app, cleanup_clips=False)
+        except Exception:
+            pass
+
+    atexit.register(_atexit_cleanup)
     try:
         yield app
     finally:
+        atexit.unregister(_atexit_cleanup)
         stop_session(app, cleanup_clips=True)
         tts.close()
         uia.close()

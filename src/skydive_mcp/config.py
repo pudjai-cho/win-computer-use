@@ -58,7 +58,7 @@ class SkydiveConfig:
     border_exclude_capture: bool = True
     working_hold_sec: float = 8.0
     auto_start_on_boot: bool = False
-    session_idle_timeout_sec: float = 300.0
+    session_idle_timeout_sec: float = 90.0
 
     @classmethod
     def from_env(cls) -> SkydiveConfig:
@@ -123,6 +123,6 @@ class SkydiveConfig:
                 os.environ.get("SKYDIVE_AUTO_START_ON_BOOT"), False
             ),
             session_idle_timeout_sec=_parse_float(
-                os.environ.get("SKYDIVE_SESSION_IDLE_TIMEOUT_SEC"), 300.0, minimum=0.0
+                os.environ.get("SKYDIVE_SESSION_IDLE_TIMEOUT_SEC"), 90.0, minimum=0.0
             ),
         )

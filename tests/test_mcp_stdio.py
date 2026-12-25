@@ -95,6 +95,17 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             assert json.loads(stop_res.content[0].text)["session_active"] is False
             assert not stray_mp4.exists()
 
+            # wait_for_guidance auto-stops session on timeout
+            await session.call_tool("start_session", {})
+            wfg_res = await session.call_tool("wait_for_guidance", {"timeout_sec": 1.0})
+            wfg_data = json.loads(wfg_res.content[0].text)
+            assert wfg_data["status"] == "timeout"
+            assert wfg_data["auto_stopped"] is True
+            assert wfg_data["session_active"] is False
+            post_wfg = json.loads((await session.call_tool("get_status", {})).content[0].text)
+            assert post_wfg["session_active"] is False
+            assert post_wfg["visual_status"]["mode"] == "inactive"
+
             shot_res = await session.call_tool("screenshot", {"monitor": "primary", "max_width": 640})
             assert not shot_res.is_error
             assert "image" in [c.type for c in shot_res.content]

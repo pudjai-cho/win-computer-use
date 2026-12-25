@@ -69,12 +69,25 @@ def register_session_tools(mcp: MCPServer) -> None:
         return json_response(result)
 
     @mcp.tool()
-    def wait_for_guidance(ctx: Context, timeout_sec: float = 120.0) -> str:
+    def wait_for_guidance(
+        ctx: Context,
+        timeout_sec: float = 120.0,
+        auto_stop_on_timeout: bool = True,
+    ) -> str:
         """Block until the user finishes a toggle/push-to-talk audio (.mp3) or video+audio (.mp4) clip."""
         app = get_app(ctx)
         ensure_session_active(app)
         cleanup_read_clips(app)
         result = app.state.wait_for_guidance(timeout_sec=max(1.0, min(600.0, timeout_sec)))
+        if result.get("status") == "timeout" and auto_stop_on_timeout:
+            stop_session_ctrl(app, cleanup_clips=True)
+            result["session_active"] = False
+            result["auto_stopped"] = True
+            result["instruction"] = (
+                "No guidance clip received before timeout; session was stopped "
+                "automatically (border hidden and hotkeys released). Call "
+                "start_session() to resume live mode."
+            )
         return json_response(result)
 
     @mcp.tool()

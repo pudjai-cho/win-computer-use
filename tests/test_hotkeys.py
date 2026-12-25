@@ -125,3 +125,17 @@ def test_stop_command_aborts_cancels_deletes_pending_and_keeps_session_active(
     assert state.pending_count() == 0
     assert not clip_path.exists()
     assert state.visual_status()["mode"] == "stopped"
+
+
+def test_hotkey_manager_start_and_stop_cleans_up_threads_and_hook(tmp_path: Path) -> None:
+    mgr, _recorder, _state = _make_manager(tmp_path)
+    for _ in range(2):
+        assert mgr.start() is True
+        assert mgr.is_running is True
+        assert mgr._hook_handle != 0
+        mgr.stop()
+        assert mgr.is_running is False
+        assert mgr._hook_handle == 0
+        assert mgr._hook_thread is None
+        assert mgr._worker_thread is None
+

@@ -40,11 +40,24 @@ from .overlay import (
 logger = logging.getLogger(__name__)
 
 WM_CLOSE = 0x0010
+WM_QUIT = 0x0012
 WM_APP_UPDATE = 0x8001
+SW_HIDE = 0
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
 FW_SEMIBOLD = 600
 DEFAULT_CHARSET = 1
 CLEARTYPE_QUALITY = 5
+
+
+def _make_user32() -> ctypes.WinDLL:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.PostMessageW.restype = wintypes.BOOL
+    user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.PostThreadMessageW.restype = wintypes.BOOL
+    return user32
 
 
 @dataclass(frozen=True)
@@ -95,8 +108,10 @@ class StatusBorderOverlay:
         self.state = state
         self.config = config
         self._thread: threading.Thread | None = None
+        self._thread_id: int = 0
         self._hwnd: int = 0
         self._ready = threading.Event()
+        self._stop_requested = threading.Event()
         self._started = False
         self._last_appearance: BorderAppearance | None = None
         self._startup_error: str | None = None
@@ -124,6 +139,8 @@ class StatusBorderOverlay:
         if self._started:
             return True
         self._ready.clear()
+        self._stop_requested.clear()
+        self._thread_id = 0
         self._startup_error = None
         self._thread = threading.Thread(
             target=self._ui_loop,
@@ -139,23 +156,42 @@ class StatusBorderOverlay:
         hwnd = self._hwnd
         if hwnd and sys.platform == "win32":
             try:
-                user32 = ctypes.windll.user32
+                user32 = _make_user32()
                 user32.PostMessageW(wintypes.HWND(hwnd), WM_APP_UPDATE, 0, 0)
             except Exception:
                 pass
 
     def stop(self) -> None:
-        hwnd = self._hwnd
+        if (
+            not self._started
+            and not self._hwnd
+            and self._thread is None
+            and not self._thread_id
+        ):
+            return
+        self._stop_requested.set()
         self._started = False
+        hwnd = self._hwnd
+        thread = self._thread
+        tid = self._thread_id
         if hwnd and sys.platform == "win32":
             try:
-                ctypes.windll.user32.PostMessageW(wintypes.HWND(hwnd), WM_CLOSE, 0, 0)
+                user32 = _make_user32()
+                user32.ShowWindow(wintypes.HWND(hwnd), SW_HIDE)
+                user32.PostMessageW(wintypes.HWND(hwnd), WM_CLOSE, 0, 0)
             except Exception:
                 pass
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
-            self._thread = None
+        if thread is not None and threading.current_thread() is not thread:
+            thread.join(timeout=2.0)
+            if thread.is_alive() and tid and sys.platform == "win32":
+                try:
+                    _make_user32().PostThreadMessageW(wintypes.DWORD(tid), WM_QUIT, 0, 0)
+                except Exception:
+                    pass
+                thread.join(timeout=1.0)
+        self._thread = None
         self._hwnd = 0
+        self._thread_id = 0
 
     def _ui_loop(self) -> None:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -165,6 +201,9 @@ class StatusBorderOverlay:
 
         kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
         kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+        kernel32.GetCurrentThreadId.argtypes = []
+        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+        self._thread_id = int(kernel32.GetCurrentThreadId())
 
         user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         user32.DefWindowProcW.restype = lres_t
@@ -326,6 +365,10 @@ class StatusBorderOverlay:
 
         self._hwnd = int(hwnd)
         try:
+            if self._stop_requested.is_set():
+                user32.DestroyWindow(hwnd)
+                self._ready.set()
+                return
             user32.SetLayeredWindowAttributes(hwnd, COLOR_KEY_MAGENTA, 0, LWA_COLORKEY)
             if self.config.border_exclude_capture:
                 ok = user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
@@ -342,6 +385,7 @@ class StatusBorderOverlay:
                 user32.DispatchMessageW(ctypes.byref(msg))
         finally:
             self._hwnd = 0
+            self._thread_id = 0
             if font:
                 gdi32.DeleteObject(font)
             try:

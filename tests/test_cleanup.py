@@ -172,3 +172,25 @@ def test_background_watchdog_cleans_expired_delivered_clips(tmp_path: Path) -> N
         stop_session(app, cleanup_clips=True)
         app.tts.close()
         app.uia.close()
+
+
+def test_stop_session_isolates_component_failures(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock
+
+    rec_dir = tmp_path / "recordings"
+    app = _make_app(rec_dir)
+    mock_border = MagicMock()
+    app.border = mock_border
+    app.recorder.abort = MagicMock(side_effect=RuntimeError("boom"))  # type: ignore[method-assign]
+    app.hotkeys.stop = MagicMock()  # type: ignore[method-assign]
+
+    try:
+        app.state.activate_session()
+        res = stop_session(app, cleanup_clips=False)
+        assert res["session_active"] is False
+        assert app.state.session_active is False
+        app.hotkeys.stop.assert_called_once_with()
+        mock_border.stop.assert_called_once_with()
+    finally:
+        app.tts.close()
+        app.uia.close()

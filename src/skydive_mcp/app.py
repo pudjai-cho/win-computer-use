@@ -154,11 +154,19 @@ def stop_session(app: AppContext, cleanup_clips: bool = True) -> dict[str, Any]:
         if wt is not None and threading.current_thread() is not wt:
             wt.join(timeout=1.0)
 
-        app.recorder.abort()
-        app.hotkeys.stop()
-        if app.border is not None:
-            app.border.stop()
-        app.state.deactivate_session()
+        for label, fn in (
+            ("recorder.abort", app.recorder.abort),
+            ("hotkeys.stop", app.hotkeys.stop),
+            (
+                "border.stop",
+                app.border.stop if app.border is not None else (lambda: None),
+            ),
+            ("state.deactivate_session", app.state.deactivate_session),
+        ):
+            try:
+                fn()
+            except Exception:
+                logger.exception("Error during stop_session step %s", label)
 
         deleted: list[str] = []
         if cleanup_clips and app.config.auto_delete_after_read:

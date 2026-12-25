@@ -40,7 +40,7 @@ Whenever `pending_guidance` is non-empty:
 
 On Antigravity startup, the screen border overlay and global `F8`/`F9`/`F10`/`Shift+F10` hotkeys stay **OFF** so nothing records or overlays before you enter a Skydive session.
 - **Start:** Call `start_session()` (or any active desktop/steering tool like `screenshot` or `wait_for_guidance`) when beginning a Skydive session.
-- **End:** Always call `stop_session()` (or `set_status("off")`) when the user ends Skydive mode or finishes a one-off desktop task so the border disappears and `F8`/`F9`/`F10`/`Shift+F10` release immediately. Sessions also auto-stop after 5 minutes of inactivity.
+- **End:** Always call `stop_session()` (or `set_status("off")`) immediately whenever finishing a desktop task, ending Skydive mode, or switching away from desktop control to coding/chat so the border disappears and `F8`/`F9`/`F10`/`Shift+F10` release right away. `wait_for_guidance` also auto-stops the session on timeout, and idle sessions auto-stop after 90 seconds.
 
 ## Hotkeys, Screen Border & Safety
 
