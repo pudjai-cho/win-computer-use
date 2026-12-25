@@ -180,6 +180,12 @@ class HotkeyManager:
                 return action
         return None
 
+    def should_intercept_action(self, action: str) -> bool:
+        """Return True when a hotkey action should be intercepted instead of passed through."""
+        if action in ("audio", "video"):
+            return self.state.can_record_guidance()
+        return True
+
     @property
     def is_running(self) -> bool:
         return self._started and self._hook_thread is not None and self._hook_thread.is_alive()
@@ -222,6 +228,8 @@ class HotkeyManager:
         if event == "toggle" and action in ("audio", "video"):
             current = self.state.recording_mode
             if current is None:
+                if not self.state.can_record_guidance():
+                    return
                 self.recorder.start(action)  # type: ignore[arg-type]
             elif current == action:
                 self.recorder.stop()
@@ -231,6 +239,8 @@ class HotkeyManager:
                 )
         elif action in ("audio", "video") and event in ("down", "up"):
             if event == "down":
+                if not self.state.can_record_guidance():
+                    return
                 self.recorder.start(action)  # type: ignore[arg-type]
             else:
                 self.recorder.stop()
@@ -295,7 +305,7 @@ class HotkeyManager:
                     else:
                         active_mods = _get_active_modifiers(user32)
                         action = self._match_binding(vk, active_mods)
-                        if action is not None:
+                        if action is not None and self.should_intercept_action(action):
                             self._active_down[vk] = action
                             if action in ("audio", "video"):
                                 if is_toggle:

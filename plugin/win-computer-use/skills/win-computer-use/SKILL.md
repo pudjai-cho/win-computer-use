@@ -52,15 +52,15 @@ On Antigravity startup, the border overlay and global `F8`/`F9`/`F10`/`Shift+F10
 ## Hotkeys & Screen Border
 
 While active, the click-through border + pill is excluded from screenshots/recordings:
-- **Green** (`#22C55E` / `#10B981`): `READY · F8 Audio · F9 Screen`, `LISTENING · F8 Audio · F9 Screen`, or `STOPPED · F8 Audio · F9 Screen`
-- **Teal** (`#14B8A6`): Guide-only mode (`GUIDE ONLY` — mutating actions blocked)
-- **Orange** (`#F97316`): Working (`WORKING · <action>`)
+- **Green** (`#22C55E` / `#10B981`): Only when waiting/idle for you — `LISTENING · F8 Audio · F9 Screen` (`wait_for_guidance`), `STOPPED · F8 Audio · F9 Screen` (`Shift+F10`), or explicit `READY · F8 Audio · F9 Screen` (`set_status("ready")`)
+- **Teal** (`#14B8A6`): Guide-only mode when listening/ready (`GUIDE ONLY` — mutating actions blocked)
+- **Orange** (`#F97316`): Working (`WORKING` / `WORKING · <action>` / `WORKING · GUIDE ONLY`) — stays active throughout the session while Antigravity is working or thinking, until `wait_for_guidance()`, `Shift+F10`, `set_status("ready")`, or `stop_session()`
 - **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`): Recording `F8` (audio) / `F9` (screen) with live timer & OBS-style green/yellow/red dB meter bar (peak hold, or `NO MIC`), or `SAVING CLIP...`
 - **Red** (`#EF4444`): Paused (`F10`)
 
-- **Tap `F8`** (`WIN_COMPUTER_USE_KEY_AUDIO`): Toggle audio recording → `.mp3`
-- **Tap `F9`** (`WIN_COMPUTER_USE_KEY_VIDEO`): Toggle screen + cursor + audio recording → `.mp4`
-- **Tap `F10`** (`WIN_COMPUTER_USE_KEY_PAUSE`): Pause / resume agent input
-- **Tap `Shift+F10`** (`WIN_COMPUTER_USE_KEY_STOP`): Stop / cancel current task and in-flight recordings, staying in standby for a new `F8`/`F9` recording
+- **Tap `F8`** (`WIN_COMPUTER_USE_KEY_AUDIO`): Toggle audio recording → `.mp3` *(only active when the border is Green: `LISTENING`, `STOPPED`, or explicit `READY`; passes through normally while Orange `WORKING`)*
+- **Tap `F9`** (`WIN_COMPUTER_USE_KEY_VIDEO`): Toggle screen + cursor + audio recording → `.mp4` *(only active when the border is Green; passes through normally while Orange `WORKING`)*
+- **Tap `F10`** (`WIN_COMPUTER_USE_KEY_PAUSE`): Pause / resume agent input *(always active during a session, including while Orange `WORKING`)*
+- **Tap `Shift+F10`** (`WIN_COMPUTER_USE_KEY_STOP`): Stop / cancel current task and in-flight recordings, switching to Green `STOPPED` so you can tap `F8`/`F9` to record mid-task *(always active during a session)*
 
 If any tool returns `reason: "cancelled_by_user"`, abandon the previous task immediately and call `wait_for_guidance()`. If any tool returns `reason: "paused_by_user_f10"`, stop acting immediately and wait for the user to resume (never call `set_paused(false)` unless explicitly asked).

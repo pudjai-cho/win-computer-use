@@ -134,6 +134,7 @@ def ensure_session_active(
         if app.state.session_active:
             if clear_cancel:
                 app.state.clear_cancel()
+                app.state.set_visual_activity("working", detail="", hold_sec=0.0)
             if guide_only is not None:
                 app.state.set_guide_only(guide_only)
             return False

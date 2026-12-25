@@ -44,6 +44,17 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     working = resolve_border_appearance({"mode": "working", "detail": "click"})
     assert working.color_hex == "#F97316" and "click" in working.label
 
+    working_guide = resolve_border_appearance({"mode": "working", "guide_only": True})
+    assert working_guide.color_hex == "#F97316" and working_guide.label == "WORKING · GUIDE ONLY"
+
+    working_guide_detail = resolve_border_appearance(
+        {"mode": "working", "guide_only": True, "detail": "ocr"}
+    )
+    assert (
+        working_guide_detail.color_hex == "#F97316"
+        and working_guide_detail.label == "WORKING · GUIDE ONLY · ocr"
+    )
+
     rec_a = resolve_border_appearance({
         "mode": "recording_audio",
         "recording_elapsed_sec": 5.2,
@@ -107,7 +118,8 @@ def test_visual_status_priority_and_session_lifecycle() -> None:
     assert state.is_idle_expired(0.01) is False
 
     assert state.activate_session() is True
-    assert state.visual_status()["mode"] == "ready"
+    assert state.visual_status()["mode"] == "working"
+    assert state.visual_status()["detail"] == ""
     with state.track_working("typing", hold_sec=0.05):
         assert state.visual_status()["mode"] == "working"
         assert state.visual_status()["detail"] == "typing"
@@ -122,9 +134,17 @@ def test_visual_status_priority_and_session_lifecycle() -> None:
         state.set_paused(False)
 
     assert state.visual_status()["mode"] == "working"
+    assert state.visual_status()["detail"] == "typing"
     time.sleep(0.08)
-    assert state.visual_status()["mode"] == "ready"
+    assert state.visual_status()["mode"] == "working"
+    assert state.visual_status()["detail"] == ""
     assert state.is_idle_expired(0.02) is True
+
+    state.set_visual_activity("ready")
+    assert state.visual_status()["mode"] == "ready"
+    with state.track_working("click", hold_sec=0.0):
+        assert state.visual_status()["mode"] == "working"
+    assert state.visual_status()["mode"] == "working"
 
     assert state.deactivate_session() is True
     assert state.session_active is False

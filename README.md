@@ -2,10 +2,10 @@
 
 A modular, Windows 11-native computer-use MCP server for Antigravity with offline WinRT OCR, deep wrapper-aware UI Automation, real-time voice/video steering, live mic meter border, guide-only mode, TTS, and managed highlight overlays:
 
-- **Tap `F8`** *(configurable, toggle by default)*: Tap once to start recording voice → `.mp3` (16 kHz mono, 64 kbps), tap again to stop & save
-- **Tap `F9`** *(configurable, toggle by default)*: Tap once to start recording screen (monitor under cursor, live cursor + click rings) + mic → `.mp4` (H.264 + 44.1 kHz AAC, 5 FPS, max 1280px wide, wall-clock paced with no `-shortest` audio truncation), tap again to stop & save
-- **Tap `F10`** *(configurable)*: Emergency **Pause / Resume** all agent input
-- **Tap `Shift+F10`** *(configurable)*: **Stop / Cancel** all current tasks & in-flight recordings, staying in standby for a new `F8`/`F9` recording
+- **Tap `F8`** *(configurable, toggle by default)*: Tap once to start recording voice → `.mp3` (16 kHz mono, 64 kbps), tap again to stop & save *(active when the border is Green: `LISTENING`, `STOPPED`, or explicit `READY`; passes through normally while Orange `WORKING`)*
+- **Tap `F9`** *(configurable, toggle by default)*: Tap once to start recording screen (monitor under cursor, live cursor + click rings) + mic → `.mp4` (H.264 + 44.1 kHz AAC, 5 FPS, max 1280px wide, wall-clock paced with no `-shortest` audio truncation), tap again to stop & save *(active when the border is Green; passes through normally while Orange `WORKING`)*
+- **Tap `F10`** *(configurable)*: Emergency **Pause / Resume** all agent input *(always active during a session)*
+- **Tap `Shift+F10`** *(configurable)*: **Stop / Cancel** all current tasks & in-flight recordings, switching to Green `STOPPED` so you can record a new `F8`/`F9` clip mid-task *(always active during a session)*
 
 Every recording tracks peak/RMS dBFS levels, shows a live elapsed timer + OBS-style green/yellow/red dB meter bar with peak hold (or `NO MIC`) on the recording border pill, plays a `silent_warning` cue if silent, and attaches `audio_peak_db`, `audio_rms_db`, and `audio_silent` metadata to the clip.
 
@@ -17,9 +17,9 @@ While active, the click-through screen border + compact top-center pill displays
 
 | Color | State | Meaning |
 | :--- | :--- | :--- |
-| **Green** (`#22C55E` / `#10B981`) | Ready / Listening / Stopped | Session active & ready (`READY · F8 Audio · F9 Screen`), waiting in `wait_for_guidance` (`LISTENING · F8 Audio · F9 Screen`), or cancelled via `Shift+F10` (`STOPPED · F8 Audio · F9 Screen`) |
-| **Teal** (`#14B8A6`) | Guide-Only | Safe mode: observation, OCR, UIA, highlight, speak, and window focus allowed; mutating actions blocked |
-| **Orange** (`#F97316`) | Working | Antigravity is running an action (auto-returns to Green after hold) |
+| **Green** (`#22C55E` / `#10B981`) | Listening / Stopped / Explicit Ready | Only when waiting in `wait_for_guidance` (`LISTENING · F8 Audio · F9 Screen`), cancelled via `Shift+F10` (`STOPPED · F8 Audio · F9 Screen`), or explicitly set via `set_status("ready")` (`READY · F8 Audio · F9 Screen`) |
+| **Teal** (`#14B8A6`) | Guide-Only | Safe mode when listening/ready: observation, OCR, UIA, highlight, speak, and window focus allowed; mutating actions blocked |
+| **Orange** (`#F97316`) | Working | Antigravity is active or thinking (`WORKING` / `WORKING · <action>` / `WORKING · GUIDE ONLY`) — stays Orange throughout the session until `wait_for_guidance()`, `Shift+F10`, `set_status("ready")`, or `stop_session()` |
 | **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | Recording `F8` (audio) or `F9` (screen+audio) with elapsed timer & OBS-style dB meter bar (peak hold or `NO MIC`), or encoding clip |
 | **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` |
 
@@ -95,7 +95,7 @@ Manage or toggle the Antigravity plugin anytime at [Win Computer Use](customizat
 | `WIN_COMPUTER_USE_BORDER_EXCLUDE_CAPTURE` | `1` | Hide status border from screenshots/recordings (`WDA_EXCLUDEFROMCAPTURE`) |
 | `WIN_COMPUTER_USE_CLICK_FEEDBACK` | `1` | Show brief click-through pulse ring on mouse clicks |
 | `WIN_COMPUTER_USE_SILENCE_THRESHOLD_DB` | `-50.0` | Peak dBFS threshold below which recordings are flagged `audio_silent` |
-| `WIN_COMPUTER_USE_WORKING_HOLD_SEC` | `8.0` | Seconds Orange `WORKING` border lingers after an action finishes |
+| `WIN_COMPUTER_USE_WORKING_HOLD_SEC` | `8.0` | Seconds the specific action detail lingers on the Orange `WORKING · <action>` pill before simplifying to `WORKING` |
 | `WIN_COMPUTER_USE_AUTO_START_ON_BOOT` | `0` | Set `1` to show border & hook hotkeys immediately on Antigravity launch |
 | `WIN_COMPUTER_USE_SESSION_IDLE_TIMEOUT_SEC` | `90` | Auto-stop inactive session after N seconds (`0` disables auto-stop) |
 | `WIN_COMPUTER_USE_MIN_HOLD_SEC` | `0.25` | Minimum key hold duration before saving |

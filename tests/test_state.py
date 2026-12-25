@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
+
+import pytest
 
 from win_computer_use_mcp.state import GuidanceClip, SessionState
 
@@ -273,3 +276,99 @@ def test_clear_cancel_and_activate_session_clear_latch() -> None:
     state.cancel_current_task()
     assert state.activate_session() is False
     assert state.cancelled_by_user is False
+
+
+def test_working_persists_until_listening_and_deactivate_unblocks_wait() -> None:
+    state = SessionState()
+    state.activate_session()
+    assert state.visual_status()["mode"] == "working"
+
+    # track_working supersedes an active listener immediately.
+    superseded_box: list[dict] = []
+
+    def _waiter_work() -> None:
+        superseded_box.append(state.wait_for_guidance(timeout_sec=5.0))
+
+    t1 = threading.Thread(target=_waiter_work)
+    t1.start()
+
+    deadline = time.monotonic() + 1.0
+    while state.visual_status()["mode"] != "listening" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert state.visual_status()["mode"] == "listening"
+
+    with state.track_working("ocr", hold_sec=0.0):
+        assert state.visual_status()["mode"] == "working"
+        assert state.visual_status()["detail"] == "ocr"
+        t1.join(timeout=1.0)
+        assert not t1.is_alive()
+    assert len(superseded_box) == 1
+    assert superseded_box[0]["status"] == "interrupted"
+    assert state.visual_status()["mode"] == "working"
+    assert state.can_record_guidance() is False
+
+    # deactivate_session also unblocks a waiting listener immediately.
+    deact_box: list[dict] = []
+
+    def _waiter_deact() -> None:
+        deact_box.append(state.wait_for_guidance(timeout_sec=5.0))
+
+    t2 = threading.Thread(target=_waiter_deact)
+    t2.start()
+
+    deadline = time.monotonic() + 1.0
+    while state.visual_status()["mode"] != "listening" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert state.visual_status()["mode"] == "listening"
+
+    start_deactivate = time.monotonic()
+    assert state.deactivate_session() is True
+    t2.join(timeout=1.0)
+    assert not t2.is_alive()
+    assert (time.monotonic() - start_deactivate) < 1.0
+    assert len(deact_box) == 1
+    assert deact_box[0]["status"] == "interrupted"
+    assert state.visual_status()["mode"] == "inactive"
+
+
+@pytest.mark.asyncio
+async def test_wait_for_guidance_async_cancellation_clears_listening() -> None:
+    state = SessionState()
+    state.activate_session()
+    assert state.visual_status()["mode"] == "working"
+    assert state.can_record_guidance() is False
+
+    task = asyncio.create_task(state.wait_for_guidance_async(timeout_sec=10.0))
+    deadline = time.monotonic() + 1.0
+    while state.visual_status()["mode"] != "listening" and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+    assert state.visual_status()["mode"] == "listening"
+    assert state.can_record_guidance() is True
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=1.0)
+
+    assert state.visual_status()["mode"] == "working"
+    assert state.can_record_guidance() is False
+
+
+@pytest.mark.asyncio
+async def test_wait_for_guidance_async_receives_clip() -> None:
+    state = SessionState()
+    state.activate_session()
+
+    def _producer() -> None:
+        time.sleep(0.06)
+        state.finish_recording(_clip("async1", "audio"))
+
+    t = threading.Thread(target=_producer)
+    t.start()
+    res = await state.wait_for_guidance_async(timeout_sec=2.0)
+    t.join(timeout=1.0)
+
+    assert res["status"] == "guidance_received"
+    assert [c["id"] for c in res["pending_guidance"]] == ["async1"]
+    assert state.visual_status()["mode"] == "working"
+    assert state.visual_status()["detail"] == "reading guidance"
+    assert state.can_record_guidance() is False

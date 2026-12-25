@@ -88,7 +88,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         return json_response(result)
 
     @mcp.tool()
-    def wait_for_guidance(
+    async def wait_for_guidance(
         ctx: Context,
         timeout_sec: float = 120.0,
         auto_stop_on_timeout: bool = True,
@@ -97,7 +97,9 @@ def register_session_tools(mcp: MCPServer) -> None:
         app = get_app(ctx)
         ensure_session_active(app)
         cleanup_read_clips(app)
-        result = app.state.wait_for_guidance(timeout_sec=max(1.0, min(600.0, timeout_sec)))
+        result = await app.state.wait_for_guidance_async(
+            timeout_sec=max(1.0, min(600.0, timeout_sec))
+        )
         if result.get("status") == "timeout" and auto_stop_on_timeout:
             stop_session_ctrl(app, cleanup_clips=True)
             result["session_active"] = False

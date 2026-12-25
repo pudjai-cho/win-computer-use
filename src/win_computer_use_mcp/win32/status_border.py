@@ -133,7 +133,10 @@ def resolve_border_appearance(
     if mode == "stopped":
         return BorderAppearance(mode, "#22C55E", 5, f"STOPPED · {hints}")
     if mode == "working":
-        label = f"WORKING · {detail}" if detail else "WORKING"
+        if guide_only:
+            label = f"WORKING · GUIDE ONLY · {detail}" if detail else "WORKING · GUIDE ONLY"
+        else:
+            label = f"WORKING · {detail}" if detail else "WORKING"
         if len(label) > 40:
             label = label[:37] + "..."
         return BorderAppearance(mode, "#F97316", 6, label)
