@@ -6,7 +6,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from ..app import attach_pending, get_app, json_response
+from ..app import cleanup_and_attach_pending, cleanup_read_clips, get_app, json_response
 from ..media import get_default_input_device_info
 from ..win32 import get_dpi_awareness_mode, list_monitors, normalized_to_screen, resolve_monitor, show_highlight
 
@@ -16,6 +16,7 @@ def register_session_tools(mcp: MCPServer) -> None:
     def wait(ctx: Context, seconds: float = 1.5) -> str:
         """Wait up to `seconds` (0.05..30) for UI/app loading; wakes immediately on pause or PTT guidance."""
         app = get_app(ctx)
+        cleanup_read_clips(app)
         result = app.state.interruptible_wait(seconds=seconds)
         return json_response(result)
 
@@ -23,8 +24,25 @@ def register_session_tools(mcp: MCPServer) -> None:
     def wait_for_guidance(ctx: Context, timeout_sec: float = 120.0) -> str:
         """Block until the user finishes a push-to-talk audio (.mp3) or video+audio (.mp4) clip."""
         app = get_app(ctx)
+        cleanup_read_clips(app)
         result = app.state.wait_for_guidance(timeout_sec=max(1.0, min(600.0, timeout_sec)))
         return json_response(result)
+
+    @mcp.tool()
+    def ack_guidance(ctx: Context, clips: list[str] | None = None) -> str:
+        """Delete delivered F8/F9 guidance clips immediately after reading them via read_file.
+
+        When `clips` is omitted/empty, deletes all delivered clips awaiting cleanup.
+        """
+        app = get_app(ctx)
+        deleted = cleanup_read_clips(app, targets=clips, min_age_sec=0.0, force=True)
+        payload: dict[str, Any] = {
+            "ok": True,
+            "deleted": deleted,
+            "count": len(deleted),
+        }
+        cleanup_and_attach_pending(payload, app)
+        return json_response(payload)
 
     @mcp.tool()
     def get_status(ctx: Context) -> str:
@@ -51,9 +69,10 @@ def register_session_tools(mcp: MCPServer) -> None:
             "monitors": list_monitors(),
             "audio_input": get_default_input_device_info(app.config.audio_device),
             "recordings_dir": str(app.config.recordings_dir),
+            "auto_delete_after_read": app.config.auto_delete_after_read,
             "recent_clips": app.state.recent_clips(),
         }
-        attach_pending(payload, app.state)
+        cleanup_and_attach_pending(payload, app)
         return json_response(payload)
 
     @mcp.tool()
@@ -62,7 +81,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         app = get_app(ctx)
         ok = app.tts.speak(text=text, rate=rate, interrupt=interrupt)
         payload: dict[str, Any] = {"ok": ok, "spoken": text}
-        attach_pending(payload, app.state)
+        cleanup_and_attach_pending(payload, app)
         return json_response(payload)
 
     @mcp.tool()
@@ -93,7 +112,7 @@ def register_session_tools(mcp: MCPServer) -> None:
             "label": label,
             "duration_ms": duration_ms,
         }
-        attach_pending(payload, app.state)
+        cleanup_and_attach_pending(payload, app)
         return json_response(payload)
 
     @mcp.tool()
@@ -102,5 +121,5 @@ def register_session_tools(mcp: MCPServer) -> None:
         app = get_app(ctx)
         new_state = app.state.set_paused(paused)
         payload: dict[str, Any] = {"ok": True, "paused": new_state}
-        attach_pending(payload, app.state)
+        cleanup_and_attach_pending(payload, app)
         return json_response(payload)

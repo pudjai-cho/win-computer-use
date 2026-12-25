@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 import threading
 import time
 from typing import Any, Literal
@@ -38,6 +40,7 @@ class SkydiveState:
         self.encoding_in_progress: bool = False
         self.last_error: str | None = None
         self._pending: list[GuidanceClip] = []
+        self._delivered: dict[str, tuple[GuidanceClip, float]] = {}
         self._recent: list[GuidanceClip] = []
 
     def begin_recording(self, mode: Literal["audio", "video"]) -> bool:
@@ -82,11 +85,58 @@ class SkydiveState:
             self._cond.notify_all()
             return self.paused
 
+    def _drain_and_mark_delivered_locked(self) -> list[dict[str, Any]]:
+        if not self._pending:
+            return []
+        now = time.monotonic()
+        clips = list(self._pending)
+        self._pending.clear()
+        for c in clips:
+            self._delivered[c.id] = (c, now)
+        return [c.to_dict() for c in clips]
+
     def drain_pending(self) -> list[dict[str, Any]]:
         with self._cond:
-            clips = [c.to_dict() for c in self._pending]
-            self._pending.clear()
-            return clips
+            return self._drain_and_mark_delivered_locked()
+
+    def pop_delivered_for_cleanup(
+        self,
+        targets: Sequence[str] | None = None,
+        min_age_sec: float = 0.0,
+    ) -> list[GuidanceClip]:
+        """Remove delivered clips eligible for deletion (by target id/path or grace age)."""
+        with self._cond:
+            if not self._delivered:
+                return []
+            popped: list[GuidanceClip] = []
+            if targets:
+                target_ids = {t.strip() for t in targets if t and t.strip()}
+                target_paths: set[str] = set()
+                for t in target_ids:
+                    try:
+                        target_paths.add(str(Path(t).resolve()).lower())
+                    except OSError:
+                        pass
+                for cid, (clip, _ts) in list(self._delivered.items()):
+                    try:
+                        clip_path_norm = str(Path(clip.path).resolve()).lower()
+                    except OSError:
+                        clip_path_norm = clip.path.lower()
+                    if cid in target_ids or clip_path_norm in target_paths:
+                        popped.append(clip)
+                        del self._delivered[cid]
+            else:
+                now = time.monotonic()
+                threshold = max(0.0, float(min_age_sec))
+                for cid, (clip, delivered_at) in list(self._delivered.items()):
+                    if (now - delivered_at) >= threshold:
+                        popped.append(clip)
+                        del self._delivered[cid]
+
+            if popped:
+                removed_ids = {c.id for c in popped}
+                self._recent = [c for c in self._recent if c.id not in removed_ids]
+            return popped
 
     def pending_count(self) -> int:
         with self._cond:
@@ -103,6 +153,7 @@ class SkydiveState:
                 "recording_mode": self.recording_mode,
                 "encoding_in_progress": self.encoding_in_progress,
                 "pending_count": len(self._pending),
+                "delivered_count": len(self._delivered),
                 "last_error": self.last_error,
             }
 
@@ -119,8 +170,7 @@ class SkydiveState:
         """
         with self._cond:
             if self.paused:
-                pending = [c.to_dict() for c in self._pending]
-                self._pending.clear()
+                pending = self._drain_and_mark_delivered_locked()
                 return {
                     "blocked": True,
                     "reason": "paused_by_user_f10",
@@ -138,8 +188,7 @@ class SkydiveState:
                     if remaining <= 0:
                         break
                     self._cond.wait(timeout=remaining)
-                pending = [c.to_dict() for c in self._pending]
-                self._pending.clear()
+                pending = self._drain_and_mark_delivered_locked()
                 return {
                     "blocked": True,
                     "reason": "user_interrupted_with_guidance",
@@ -152,8 +201,7 @@ class SkydiveState:
                 }
 
             if not allow_when_pending and self._pending:
-                pending = [c.to_dict() for c in self._pending]
-                self._pending.clear()
+                pending = self._drain_and_mark_delivered_locked()
                 return {
                     "blocked": True,
                     "reason": "pending_guidance_must_be_read_first",
@@ -175,8 +223,7 @@ class SkydiveState:
         """
         with self._cond:
             if self._pending:
-                clips = [c.to_dict() for c in self._pending]
-                self._pending.clear()
+                clips = self._drain_and_mark_delivered_locked()
                 return {
                     "status": "guidance_received",
                     "paused": self.paused,
@@ -203,8 +250,7 @@ class SkydiveState:
                     break
                 self._cond.wait(timeout=remaining)
 
-            clips = [c.to_dict() for c in self._pending]
-            self._pending.clear()
+            clips = self._drain_and_mark_delivered_locked()
             if clips:
                 return {
                     "status": "guidance_received",
@@ -239,8 +285,7 @@ class SkydiveState:
                         if ext_rem <= 0:
                             break
                         self._cond.wait(timeout=ext_rem)
-                    clips = [c.to_dict() for c in self._pending]
-                    self._pending.clear()
+                    clips = self._drain_and_mark_delivered_locked()
                     return {
                         "ok": True,
                         "status": "interrupted_by_guidance",
@@ -253,8 +298,7 @@ class SkydiveState:
                         ),
                     }
                 if self._pending:
-                    clips = [c.to_dict() for c in self._pending]
-                    self._pending.clear()
+                    clips = self._drain_and_mark_delivered_locked()
                     return {
                         "ok": True,
                         "status": "interrupted_by_guidance",

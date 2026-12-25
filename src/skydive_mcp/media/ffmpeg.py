@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 import subprocess
 import sys
@@ -100,3 +101,34 @@ def prune_recordings(recordings_dir: Path, max_clips: int) -> int:
         except OSError:
             pass
     return removed
+
+
+def delete_recording_files(paths: Sequence[str], recordings_dir: Path) -> list[str]:
+    """Delete specified .mp3/.mp4 files strictly within `recordings_dir`."""
+    if not paths:
+        return []
+    root = recordings_dir.resolve()
+    deleted: list[str] = []
+    seen: set[str] = set()
+    for raw in paths:
+        if not raw:
+            continue
+        try:
+            candidate = Path(raw).resolve()
+        except OSError:
+            continue
+        key = str(candidate).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        if candidate.parent != root:
+            continue
+        if candidate.suffix.lower() not in {".mp3", ".mp4"}:
+            continue
+        try:
+            if candidate.exists():
+                candidate.unlink(missing_ok=True)
+                deleted.append(str(candidate))
+        except OSError:
+            pass
+    return deleted

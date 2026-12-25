@@ -40,6 +40,7 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
                 "inspect_ui",
                 "wait",
                 "wait_for_guidance",
+                "ack_guidance",
                 "get_status",
                 "speak",
                 "highlight",
@@ -51,7 +52,12 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             assert not status_res.is_error
             status_data = json.loads(status_res.content[0].text)
             assert status_data["ok"] is True
+            assert status_data["auto_delete_after_read"] is True
             assert "F8" in status_data["hotkeys"]["bindings"]
+
+            ack_res = await session.call_tool("ack_guidance", {})
+            assert not ack_res.is_error
+            assert json.loads(ack_res.content[0].text)["ok"] is True
 
             shot_res = await session.call_tool("screenshot", {"monitor": "primary", "max_width": 640})
             assert not shot_res.is_error

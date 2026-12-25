@@ -8,7 +8,7 @@ from typing import Any, Literal
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from ..app import attach_pending, get_app, json_response
+from ..app import cleanup_and_attach_pending, cleanup_read_clips, get_app, json_response
 from ..media import capture_screenshot
 from ..win32 import (
     get_clipboard_text,
@@ -51,7 +51,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
             region=region,
         )
         payload: dict[str, Any] = {"ok": True, **meta, "state": app.state.snapshot()}
-        attach_pending(payload, app.state)
+        cleanup_and_attach_pending(payload, app)
         b64_img = base64.b64encode(jpeg_bytes).decode("ascii")
         return CallToolResult(
             content=[
@@ -76,6 +76,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
     ) -> str:
         """Perform a DPI-aware mouse action using normalized 0..1000 coords, optional modifiers, and H/V scroll."""
         app = get_app(ctx)
+        cleanup_read_clips(app)
         blocked = app.state.guard_action()
         if blocked is not None:
             return json_response(blocked)
@@ -118,7 +119,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
         else:
             return json_response({"ok": False, "error": f"Unknown mouse action: {action!r}"})
 
-        attach_pending(result, app.state)
+        cleanup_and_attach_pending(result, app)
         return json_response(result)
 
     @mcp.tool()
@@ -131,6 +132,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
     ) -> str:
         """Type Unicode text, press a key (with optional repeat 1..50), or trigger paced hotkeys (supports ctrl+-, ctrl++)."""
         app = get_app(ctx)
+        cleanup_read_clips(app)
         blocked = app.state.guard_action()
         if blocked is not None:
             return json_response(blocked)
@@ -159,7 +161,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
         else:
             return json_response({"ok": False, "error": f"Unknown keyboard action: {action!r}"})
 
-        attach_pending(result, app.state)
+        cleanup_and_attach_pending(result, app)
         return json_response(result)
 
     @mcp.tool()
@@ -172,11 +174,12 @@ def register_desktop_tools(mcp: MCPServer) -> None:
         """List visible Windows apps or focus/minimize/maximize/restore/close one by title substring or hwnd."""
         app = get_app(ctx)
         if action != "list":
+            cleanup_read_clips(app)
             blocked = app.state.guard_action()
             if blocked is not None:
                 return json_response(blocked)
         result = window_op(action=action, hwnd=hwnd, title=title)
-        attach_pending(result, app.state)
+        cleanup_and_attach_pending(result, app)
         return json_response(result)
 
     @mcp.tool()
@@ -191,29 +194,32 @@ def register_desktop_tools(mcp: MCPServer) -> None:
         if action == "get":
             result = get_clipboard_text(max_chars=max_chars)
         elif action == "set":
+            cleanup_read_clips(app)
             blocked = app.state.guard_action()
             if blocked is not None:
                 return json_response(blocked)
             result = set_clipboard_text(text)
         elif action == "paste":
+            cleanup_read_clips(app)
             blocked = app.state.guard_action()
             if blocked is not None:
                 return json_response(blocked)
             result = paste_text(text)
         else:
             result = {"ok": False, "error": f"Unknown clipboard action: {action!r}"}
-        attach_pending(result, app.state)
+        cleanup_and_attach_pending(result, app)
         return json_response(result)
 
     @mcp.tool()
     def open_target(ctx: Context, target: str, args: str = "") -> str:
         """Launch an app, file, folder, or URL directly via Windows ShellExecute (faster than Win+R)."""
         app = get_app(ctx)
+        cleanup_read_clips(app)
         blocked = app.state.guard_action()
         if blocked is not None:
             return json_response(blocked)
         result = win32_open_target(target=target, args=args)
-        attach_pending(result, app.state)
+        cleanup_and_attach_pending(result, app)
         return json_response(result)
 
     @mcp.tool()
@@ -234,5 +240,5 @@ def register_desktop_tools(mcp: MCPServer) -> None:
             max_elements=max_elements,
             interactive_only=interactive_only,
         )
-        attach_pending(result, app.state)
+        cleanup_and_attach_pending(result, app)
         return json_response(result)

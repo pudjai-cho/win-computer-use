@@ -9,7 +9,7 @@ import sys
 
 from mcp.server.mcpserver import MCPServer
 
-from .app import AppContext
+from .app import AppContext, cleanup_read_clips
 from .config import SkydiveConfig
 from .media import HotkeyManager, MediaRecorder, WindowsTTS
 from .state import SkydiveState
@@ -51,6 +51,7 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
     try:
         yield app
     finally:
+        cleanup_read_clips(app, min_age_sec=0.0)
         hotkeys.stop()
         recorder.abort()
         tts.close()

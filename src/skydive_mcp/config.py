@@ -49,6 +49,8 @@ class SkydiveConfig:
     key_audio: str = "f8"
     key_video: str = "f9"
     key_pause: str = "f10"
+    auto_delete_after_read: bool = True
+    auto_delete_grace_sec: float = 2.0
 
     @classmethod
     def from_env(cls) -> SkydiveConfig:
@@ -85,4 +87,10 @@ class SkydiveConfig:
             key_audio=(os.environ.get("SKYDIVE_KEY_AUDIO") or "f8").strip().lower(),
             key_video=(os.environ.get("SKYDIVE_KEY_VIDEO") or "f9").strip().lower(),
             key_pause=(os.environ.get("SKYDIVE_KEY_PAUSE") or "f10").strip().lower(),
+            auto_delete_after_read=_parse_bool(
+                os.environ.get("SKYDIVE_AUTO_DELETE_AFTER_READ"), True
+            ),
+            auto_delete_grace_sec=_parse_float(
+                os.environ.get("SKYDIVE_AUTO_DELETE_GRACE_SEC"), 2.0, minimum=0.0
+            ),
         )

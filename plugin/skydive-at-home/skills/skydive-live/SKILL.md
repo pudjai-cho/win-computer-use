@@ -16,7 +16,8 @@ Whenever `pending_guidance` is non-empty:
 2. Immediately call `read_file` on **every** path in `pending_guidance`:
    - `.mp3` clips come from the audio push-to-talk key (default **F8**).
    - `.mp4` clips come from the screen+audio push-to-talk key (default **F9**).
-3. Adapt your plan based on what the user said and showed before continuing.
+3. Right after `read_file` finishes reading those clips, call `ack_guidance()` (can run in parallel with your next action) to delete them immediately. Auto-cleanup also removes previously delivered clips on later tool calls after the short grace period.
+4. Adapt your plan based on what the user said and showed before continuing.
 
 ## Recommended Live Loop
 

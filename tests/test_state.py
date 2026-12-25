@@ -126,3 +126,28 @@ def test_interruptible_wait_timeout_pause_and_guidance() -> None:
     t2.join(timeout=1.0)
     assert guided_res["status"] == "interrupted_by_guidance"
     assert [c["id"] for c in guided_res["pending_guidance"]] == ["c4"]
+
+
+def test_delivered_tracking_and_cleanup_grace() -> None:
+    state = SkydiveState()
+    state.finish_recording(_clip("d1", "audio"))
+    state.finish_recording(_clip("d2", "video"))
+    drained = state.drain_pending()
+    assert [c["id"] for c in drained] == ["d1", "d2"]
+    assert state.snapshot()["delivered_count"] == 2
+
+    # Grace period keeps newly delivered clips intact
+    assert state.pop_delivered_for_cleanup(min_age_sec=5.0) == []
+    assert state.snapshot()["delivered_count"] == 2
+
+    # Explicit ack deletes target immediately even during grace window
+    popped = state.pop_delivered_for_cleanup(targets=["d1"], min_age_sec=5.0)
+    assert [c.id for c in popped] == ["d1"]
+    assert [c["id"] for c in state.recent_clips()] == ["d2"]
+
+    # After grace expires, remaining delivered clip is eligible
+    time.sleep(0.05)
+    popped_age = state.pop_delivered_for_cleanup(min_age_sec=0.02)
+    assert [c.id for c in popped_age] == ["d2"]
+    assert state.recent_clips() == []
+    assert state.snapshot()["delivered_count"] == 0

@@ -13,6 +13,7 @@ import numpy as np
 
 from skydive_mcp.media.ffmpeg import (
     compute_even_dimensions,
+    delete_recording_files,
     encode_wav_to_mp3,
     mux_video_and_audio,
     prune_recordings,
@@ -116,3 +117,19 @@ def test_prune_recordings_keeps_latest(tmp_path: Path) -> None:
     assert not files[1].exists()
     assert all(p.exists() for p in files[2:])
     assert tmp_file.exists()
+
+
+def test_delete_recording_files_safe_scope(tmp_path: Path) -> None:
+    rec_dir = tmp_path / "recordings"
+    rec_dir.mkdir()
+    mp3 = rec_dir / "a.mp3"
+    mp4 = rec_dir / "b.mp4"
+    txt = rec_dir / "notes.txt"
+    outside = tmp_path / "outside.mp3"
+    for f in (mp3, mp4, txt, outside):
+        f.write_bytes(b"data")
+
+    deleted = delete_recording_files([str(mp3), str(mp4), str(txt), str(outside)], rec_dir)
+    assert len(deleted) == 2
+    assert not mp3.exists() and not mp4.exists()
+    assert txt.exists() and outside.exists()
