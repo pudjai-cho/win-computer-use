@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "win-computer-use": {
-      "command": "E:\\Desktop\\Maew\\python\\skydive-at-home\\.venv\\Scripts\\python.exe",
+      "command": "E:\\Desktop\\Maew\\python\\win-computer-use\\.venv\\Scripts\\python.exe",
       "args": [
         "-m",
         "win_computer_use_mcp"
