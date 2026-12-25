@@ -36,7 +36,15 @@ Whenever `pending_guidance` is non-empty:
 6. Use `speak("...")` for brief 1-sentence spoken updates and `highlight(x, y, width, height, label="...")` to visually point at UI elements without clicking.
 7. In an ongoing live session when waiting for the user's next instruction, call `wait_for_guidance(timeout_sec=120)`.
 
-## Hotkeys & Safety
+## Hotkeys, Screen Border & Safety
+
+The always-on click-through screen border shows live status (hidden from screenshots/recordings):
+- **Green**: Ready (`SKYDIVE · READY`) or waiting in `wait_for_guidance` (`LISTENING`)
+- **Orange**: Antigravity is actively working (`WORKING`)
+- **Blue**: Holding **F8** (audio `.mp3`), holding **F9** (video+audio `.mp4`), or saving clip
+- **Red**: Paused (**F10**)
+
+When you finish a task and are **not** immediately calling `wait_for_guidance`, call `set_status("ready")` so the border returns to Green immediately.
 
 - **Hold `F8`** (configurable via `SKYDIVE_KEY_AUDIO`): Push-to-talk audio → `.mp3`
 - **Hold `F9`** (configurable via `SKYDIVE_KEY_VIDEO`): Push-to-talk screen + cursor + audio → `.mp4`

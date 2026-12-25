@@ -16,6 +16,7 @@ import pytest
 async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
     env = dict(os.environ)
     env["SKYDIVE_DISABLE_HOTKEYS"] = "1"
+    env["SKYDIVE_DISABLE_BORDER"] = "1"
     env["SKYDIVE_BEEPS"] = "0"
     env["SKYDIVE_RECORDINGS_DIR"] = str(tmp_path / "recordings")
 
@@ -41,6 +42,7 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
                 "wait",
                 "wait_for_guidance",
                 "ack_guidance",
+                "set_status",
                 "get_status",
                 "speak",
                 "highlight",
@@ -58,6 +60,11 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             ack_res = await session.call_tool("ack_guidance", {})
             assert not ack_res.is_error
             assert json.loads(ack_res.content[0].text)["ok"] is True
+
+            ws_res = await session.call_tool("set_status", {"status": "working", "detail": "test"})
+            assert json.loads(ws_res.content[0].text)["visual_status"]["mode"] == "working"
+            rs_res = await session.call_tool("set_status", {"status": "ready"})
+            assert json.loads(rs_res.content[0].text)["visual_status"]["mode"] == "ready"
 
             shot_res = await session.call_tool("screenshot", {"monitor": "primary", "max_width": 640})
             assert not shot_res.is_error

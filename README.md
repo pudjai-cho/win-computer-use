@@ -8,7 +8,18 @@ A modular, Windows 11-native **Skydive-style** computer-use MCP server for Antig
 
 Antigravity's `read_file` natively supports both `.mp3` and `.mp4`. When you release `F8` or `F9`, the MCP server queues the clip and returns it on the next tool call (aborting stale mid-flight actions) or wakes up `wait` / `wait_for_guidance`.
 
-## Tools (14 total)
+## Screen Border Status Overlay
+
+An always-on, click-through screen border + compact top-center pill displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
+
+| Color | State | Meaning |
+| :--- | :--- | :--- |
+| **Green** (`#22C55E` / `#10B981`) | Ready / Listening | Server active & ready, or waiting in `wait_for_guidance` |
+| **Orange** (`#F97316`) | Working | Antigravity is running an action (auto-returns to Green after hold) |
+| **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | Holding `F8` (audio), holding `F9` (video+audio), or encoding clip |
+| **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` |
+
+## Tools (15 total)
 
 ### Desktop Control (`tools/desktop.py`)
 | Tool | Purpose |
@@ -27,7 +38,8 @@ Antigravity's `read_file` natively supports both `.mp3` and `.mp4`. When you rel
 | `wait` | Interruptible wait (0.05–30s); wakes immediately on pause or F8/F9 guidance |
 | `wait_for_guidance` | Block until the user finishes an audio (`.mp3`) or video+audio (`.mp4`) clip |
 | `ack_guidance` | Delete delivered `.mp3`/`.mp4` clips immediately after reading them via `read_file` |
-| `get_status` | Pause state, recording state, configured hotkeys, monitors, active mic, recent clips |
+| `get_status` | Pause state, visual border state, configured hotkeys, monitors, active mic, recent clips |
+| `set_status` | Explicitly set screen border to Green (`ready`) when done or Orange (`working`) |
 | `speak` | Non-blocking offline Windows SAPI text-to-speech |
 | `highlight` | Temporary transparent click-through highlight box + label overlay |
 | `set_paused` | Explicitly set pause state (same state toggled by pause hotkey) |
@@ -67,6 +79,9 @@ Manage or toggle the Antigravity plugin anytime at [Skydive at Home](customizati
 | `SKYDIVE_MAX_CLIPS` | `30` | Keep latest N clips (older clips auto-pruned) |
 | `SKYDIVE_AUTO_DELETE_AFTER_READ` | `1` | Auto-delete delivered clips after Antigravity reads them |
 | `SKYDIVE_AUTO_DELETE_GRACE_SEC` | `2.0` | Grace period before fallback auto-cleanup on later tool calls |
+| `SKYDIVE_BORDER_OVERLAY` | `1` | Enable always-on click-through screen border status overlay |
+| `SKYDIVE_BORDER_EXCLUDE_CAPTURE` | `1` | Hide status border from screenshots/recordings (`WDA_EXCLUDEFROMCAPTURE`) |
+| `SKYDIVE_WORKING_HOLD_SEC` | `8.0` | Seconds Orange `WORKING` border lingers after an action finishes |
 | `SKYDIVE_MIN_HOLD_SEC` | `0.25` | Minimum key hold duration before saving |
 | `SKYDIVE_SWALLOW_HOTKEYS` | `1` | Intercept hotkeys so focused apps don't receive them |
 | `SKYDIVE_DISABLE_HOTKEYS` | `0` | Set `1` to disable global keyboard hook (used in tests) |

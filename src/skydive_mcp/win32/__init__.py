@@ -25,11 +25,14 @@ from .mouse import (
 )
 from .overlay import show_highlight
 from .send_input import INPUT
+from .status_border import BorderAppearance, StatusBorderOverlay, resolve_border_appearance
 from .uia import WindowsUIA
 from .windows import get_foreground_window_info, list_windows, window_op
 
 __all__ = [
+    "BorderAppearance",
     "INPUT",
+    "StatusBorderOverlay",
     "VK_LBUTTON",
     "VK_RBUTTON",
     "WindowsUIA",
@@ -54,6 +57,7 @@ __all__ = [
     "parse_key_token",
     "paste_text",
     "region_normalized_to_screen",
+    "resolve_border_appearance",
     "resolve_monitor",
     "screen_to_normalized",
     "screen_to_virtual_absolute_from_bounds",

@@ -72,7 +72,8 @@ def capture_screenshot(
     )
 
     cx, cy = get_cursor_pos()
-    with mss.mss() as sct:
+    mss_cls = getattr(mss, "MSS", mss.mss)
+    with mss_cls() as sct:
         shot = sct.grab(capture_rect)
         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
 

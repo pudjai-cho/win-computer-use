@@ -145,7 +145,8 @@ def _cursor_xy() -> tuple[int, int]:
 def list_monitors() -> list[dict[str, Any]]:
     """List physical monitors (1-indexed) plus virtual desktop (index 0)."""
     cx, cy = _cursor_xy()
-    with mss.mss() as sct:
+    mss_cls = getattr(mss, "MSS", mss.mss)
+    with mss_cls() as sct:
         result: list[dict[str, Any]] = []
         for idx, m in enumerate(sct.monitors):
             contains = (

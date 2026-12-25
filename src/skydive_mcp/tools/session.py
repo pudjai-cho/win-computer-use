@@ -1,8 +1,8 @@
-"""Session, timing, steering, voice (TTS), and screen highlight tools."""
+"""Session, timing, steering, voice (TTS), border status, and screen highlight tools."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.mcpserver import Context, MCPServer
 
@@ -17,7 +17,8 @@ def register_session_tools(mcp: MCPServer) -> None:
         """Wait up to `seconds` (0.05..30) for UI/app loading; wakes immediately on pause or PTT guidance."""
         app = get_app(ctx)
         cleanup_read_clips(app)
-        result = app.state.interruptible_wait(seconds=seconds)
+        with app.state.track_working("waiting", hold_sec=app.config.working_hold_sec):
+            result = app.state.interruptible_wait(seconds=seconds)
         return json_response(result)
 
     @mcp.tool()
@@ -30,23 +31,33 @@ def register_session_tools(mcp: MCPServer) -> None:
 
     @mcp.tool()
     def ack_guidance(ctx: Context, clips: list[str] | None = None) -> str:
-        """Delete delivered F8/F9 guidance clips immediately after reading them via read_file.
-
-        When `clips` is omitted/empty, deletes all delivered clips awaiting cleanup.
-        """
+        """Delete delivered F8/F9 guidance clips immediately after reading them via read_file."""
         app = get_app(ctx)
         deleted = cleanup_read_clips(app, targets=clips, min_age_sec=0.0, force=True)
-        payload: dict[str, Any] = {
-            "ok": True,
-            "deleted": deleted,
-            "count": len(deleted),
-        }
+        payload: dict[str, Any] = {"ok": True, "deleted": deleted, "count": len(deleted)}
+        cleanup_and_attach_pending(payload, app)
+        return json_response(payload)
+
+    @mcp.tool()
+    def set_status(
+        ctx: Context,
+        status: Literal["ready", "working"],
+        detail: str = "",
+    ) -> str:
+        """Explicitly set the screen border to Green ('ready') when done or Orange ('working')."""
+        app = get_app(ctx)
+        vs = app.state.set_visual_activity(
+            status=status,
+            detail=detail,
+            hold_sec=app.config.working_hold_sec,
+        )
+        payload: dict[str, Any] = {"ok": True, "visual_status": vs}
         cleanup_and_attach_pending(payload, app)
         return json_response(payload)
 
     @mcp.tool()
     def get_status(ctx: Context) -> str:
-        """Report pause state, recording state, configured hotkeys, monitors, active mic, and queued clips."""
+        """Report pause state, visual border state, hotkeys, monitors, active mic, and queued clips."""
         app = get_app(ctx)
         ka = app.config.key_audio.upper()
         kv = app.config.key_video.upper()
@@ -55,6 +66,12 @@ def register_session_tools(mcp: MCPServer) -> None:
             "ok": True,
             "dpi_awareness": get_dpi_awareness_mode(),
             "state": app.state.snapshot(),
+            "visual_status": app.state.visual_status(),
+            "border_overlay": {
+                "enabled": app.config.border_enabled,
+                "running": bool(app.border and app.border.is_running),
+                "exclude_from_capture": app.config.border_exclude_capture,
+            },
             "hotkeys": {
                 "enabled": not app.config.disable_hotkeys,
                 "running": app.hotkeys.is_running,
@@ -79,7 +96,8 @@ def register_session_tools(mcp: MCPServer) -> None:
     def speak(ctx: Context, text: str, rate: int = 1, interrupt: bool = True) -> str:
         """Speak a brief status update or question aloud using offline Windows SAPI TTS (non-blocking)."""
         app = get_app(ctx)
-        ok = app.tts.speak(text=text, rate=rate, interrupt=interrupt)
+        with app.state.track_working("speaking", hold_sec=app.config.working_hold_sec):
+            ok = app.tts.speak(text=text, rate=rate, interrupt=interrupt)
         payload: dict[str, Any] = {"ok": ok, "spoken": text}
         cleanup_and_attach_pending(payload, app)
         return json_response(payload)
@@ -98,14 +116,15 @@ def register_session_tools(mcp: MCPServer) -> None:
     ) -> str:
         """Draw a temporary transparent click-through highlight box on screen using normalized 0..1000 coords."""
         app = get_app(ctx)
-        mon = resolve_monitor(monitor)
-        px, py = normalized_to_screen(x, y, mon)
-        pw = max(24, round((max(1.0, width) / 1000.0) * mon["width"]))
-        ph = max(24, round((max(1.0, height) / 1000.0) * mon["height"]))
-        ok = show_highlight(
-            px=px, py=py, width=pw, height=ph,
-            label=label, color=color, duration_ms=duration_ms, wait=False,
-        )
+        with app.state.track_working("highlight", hold_sec=app.config.working_hold_sec):
+            mon = resolve_monitor(monitor)
+            px, py = normalized_to_screen(x, y, mon)
+            pw = max(24, round((max(1.0, width) / 1000.0) * mon["width"]))
+            ph = max(24, round((max(1.0, height) / 1000.0) * mon["height"]))
+            ok = show_highlight(
+                px=px, py=py, width=pw, height=ph,
+                label=label, color=color, duration_ms=duration_ms, wait=False,
+            )
         payload: dict[str, Any] = {
             "ok": ok,
             "screen_rect": {"x": px, "y": py, "width": pw, "height": ph},

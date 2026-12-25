@@ -1,8 +1,9 @@
-"""Thread-safe shared state for recording, pause, and real-time guidance queues."""
+"""Thread-safe shared state for recording, pause, visual activity, and guidance queues."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,7 +31,7 @@ class GuidanceClip:
 
 
 class SkydiveState:
-    """Coordinates push-to-talk recording state, F10 pause, and MCP tool guards."""
+    """Coordinates push-to-talk recording state, F10 pause, live activity, and MCP guards."""
 
     def __init__(self, max_recent: int = 20) -> None:
         self._cond = threading.Condition()
@@ -42,6 +43,26 @@ class SkydiveState:
         self._pending: list[GuidanceClip] = []
         self._delivered: dict[str, tuple[GuidanceClip, float]] = {}
         self._recent: list[GuidanceClip] = []
+        self._working_depth: int = 0
+        self._working_until: float = 0.0
+        self._working_detail: str = ""
+        self._listening: bool = False
+        self._listeners: list[Callable[[], None]] = []
+
+    def add_listener(self, callback: Callable[[], None]) -> None:
+        with self._cond:
+            if callback not in self._listeners:
+                self._listeners.append(callback)
+
+    def _notify_listeners(self, callbacks: list[Callable[[], None]]) -> None:
+        for cb in callbacks:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def _snapshot_listeners_locked(self) -> list[Callable[[], None]]:
+        return list(self._listeners)
 
     def begin_recording(self, mode: Literal["audio", "video"]) -> bool:
         with self._cond:
@@ -49,13 +70,17 @@ class SkydiveState:
                 return False
             self.recording_mode = mode
             self._cond.notify_all()
-            return True
+            listeners = self._snapshot_listeners_locked()
+        self._notify_listeners(listeners)
+        return True
 
     def begin_encoding(self) -> None:
         with self._cond:
             self.recording_mode = None
             self.encoding_in_progress = True
             self._cond.notify_all()
+            listeners = self._snapshot_listeners_locked()
+        self._notify_listeners(listeners)
 
     def finish_recording(
         self,
@@ -72,18 +97,92 @@ class SkydiveState:
                 if len(self._recent) > self._max_recent:
                     self._recent = self._recent[-self._max_recent :]
             self._cond.notify_all()
+            listeners = self._snapshot_listeners_locked()
+        self._notify_listeners(listeners)
 
     def toggle_pause(self) -> bool:
         with self._cond:
             self.paused = not self.paused
+            paused = self.paused
             self._cond.notify_all()
-            return self.paused
+            listeners = self._snapshot_listeners_locked()
+        self._notify_listeners(listeners)
+        return paused
 
     def set_paused(self, paused: bool) -> bool:
         with self._cond:
             self.paused = bool(paused)
+            res = self.paused
             self._cond.notify_all()
-            return self.paused
+            listeners = self._snapshot_listeners_locked()
+        self._notify_listeners(listeners)
+        return res
+
+    @contextmanager
+    def track_working(self, detail: str = "", hold_sec: float = 8.0) -> Iterator[None]:
+        """Mark the agent as actively working (Orange border) during a tool call and briefly after."""
+        with self._cond:
+            self._working_depth += 1
+            if detail:
+                self._working_detail = detail
+            listeners = self._snapshot_listeners_locked()
+        self._notify_listeners(listeners)
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._working_depth = max(0, self._working_depth - 1)
+                self._working_until = time.monotonic() + max(0.0, float(hold_sec))
+                if detail:
+                    self._working_detail = detail
+                listeners = self._snapshot_listeners_locked()
+            self._notify_listeners(listeners)
+
+    def set_visual_activity(
+        self,
+        status: Literal["ready", "working"],
+        detail: str = "",
+        hold_sec: float = 8.0,
+    ) -> dict[str, Any]:
+        """Explicitly set border visual activity back to ready or keep working."""
+        with self._cond:
+            if status == "ready":
+                self._working_until = 0.0
+                self._working_detail = detail
+            else:
+                self._working_until = time.monotonic() + max(0.5, float(hold_sec))
+                self._working_detail = detail
+            listeners = self._snapshot_listeners_locked()
+            vs = self._visual_status_locked()
+        self._notify_listeners(listeners)
+        return vs
+
+    def _visual_status_locked(self) -> dict[str, Any]:
+        now = time.monotonic()
+        rem = max(0.0, self._working_until - now)
+        if self.recording_mode == "audio":
+            mode = "recording_audio"
+        elif self.recording_mode == "video":
+            mode = "recording_video"
+        elif self.encoding_in_progress:
+            mode = "encoding"
+        elif self.paused:
+            mode = "paused"
+        elif self._listening:
+            mode = "listening"
+        elif self._working_depth > 0 or rem > 0.0:
+            mode = "working"
+        else:
+            mode = "ready"
+        return {
+            "mode": mode,
+            "detail": self._working_detail if mode == "working" else "",
+            "working_expires_in_sec": round(rem, 2) if self._working_depth == 0 else None,
+        }
+
+    def visual_status(self) -> dict[str, Any]:
+        with self._cond:
+            return self._visual_status_locked()
 
     def _drain_and_mark_delivered_locked(self) -> list[dict[str, Any]]:
         if not self._pending:
@@ -154,6 +253,7 @@ class SkydiveState:
                 "encoding_in_progress": self.encoding_in_progress,
                 "pending_count": len(self._pending),
                 "delivered_count": len(self._delivered),
+                "visual_mode": self._visual_status_locked()["mode"],
                 "last_error": self.last_error,
             }
 
@@ -162,25 +262,15 @@ class SkydiveState:
         allow_when_pending: bool = False,
         wait_recording_timeout: float = 60.0,
     ) -> dict[str, Any] | None:
-        """Check whether a computer-use action may run.
-
-        Returns None if safe to proceed, or a structured blocker payload if the
-        user paused execution (F10), is currently recording/encoding guidance, or
-        has unread guidance waiting to be inspected via read_file.
-        """
+        """Return None if safe to proceed, else a blocker payload explaining why."""
         with self._cond:
             if self.paused:
-                pending = self._drain_and_mark_delivered_locked()
                 return {
                     "blocked": True,
                     "reason": "paused_by_user_f10",
-                    "message": (
-                        "Agent input is paused (F10). Do not retry actions until "
-                        "the user resumes or asks you to continue."
-                    ),
-                    "pending_guidance": pending,
+                    "message": "Agent input is paused. Do not retry until resumed.",
+                    "pending_guidance": self._drain_and_mark_delivered_locked(),
                 }
-
             if self.recording_mode is not None or self.encoding_in_progress:
                 deadline = time.monotonic() + max(0.1, wait_recording_timeout)
                 while self.recording_mode is not None or self.encoding_in_progress:
@@ -188,20 +278,16 @@ class SkydiveState:
                     if remaining <= 0:
                         break
                     self._cond.wait(timeout=remaining)
-                pending = self._drain_and_mark_delivered_locked()
                 return {
                     "blocked": True,
                     "reason": "user_interrupted_with_guidance",
                     "message": (
                         "User spoke/recorded during action. Action was skipped; "
-                        "immediately call read_file on each pending_guidance path "
-                        "before taking your next action."
+                        "immediately call read_file on each pending_guidance path."
                     ),
-                    "pending_guidance": pending,
+                    "pending_guidance": self._drain_and_mark_delivered_locked(),
                 }
-
             if not allow_when_pending and self._pending:
-                pending = self._drain_and_mark_delivered_locked()
                 return {
                     "blocked": True,
                     "reason": "pending_guidance_must_be_read_first",
@@ -209,67 +295,68 @@ class SkydiveState:
                         "Unread user guidance is queued. Action was skipped; "
                         "immediately call read_file on each pending_guidance path first."
                     ),
-                    "pending_guidance": pending,
+                    "pending_guidance": self._drain_and_mark_delivered_locked(),
                 }
-
             return None
 
     def wait_for_guidance(self, timeout_sec: float = 120.0) -> dict[str, Any]:
-        """Block until at least one guidance clip is queued or timeout expires.
-
-        If the timeout expires while the user is actively holding F8/F9 or
-        encoding is in progress, extends the wait by up to 60 seconds so we
-        never cut off the user mid-sentence.
-        """
+        """Block until a guidance clip arrives or timeout expires (never cuts off mid-sentence)."""
         with self._cond:
-            if self._pending:
+            self._listening = True
+            self._working_until = 0.0
+            listeners = self._snapshot_listeners_locked()
+        self._notify_listeners(listeners)
+
+        received = False
+        try:
+            with self._cond:
+                if not self._pending:
+                    deadline = time.monotonic() + max(0.0, timeout_sec)
+                    while not self._pending:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            if self.recording_mode is not None or self.encoding_in_progress:
+                                ext_deadline = time.monotonic() + 60.0
+                                while (
+                                    self.recording_mode is not None or self.encoding_in_progress
+                                ) and not self._pending:
+                                    ext_rem = ext_deadline - time.monotonic()
+                                    if ext_rem <= 0:
+                                        break
+                                    self._cond.wait(timeout=ext_rem)
+                            break
+                        self._cond.wait(timeout=remaining)
                 clips = self._drain_and_mark_delivered_locked()
-                return {
-                    "status": "guidance_received",
-                    "paused": self.paused,
-                    "pending_guidance": clips,
-                    "instruction": (
-                        "Call read_file on each path in pending_guidance to hear/watch "
-                        "the user's guidance."
-                    ),
-                }
+                paused = self.paused
+                received = bool(clips)
+        finally:
+            with self._cond:
+                self._listening = False
+                if received:
+                    self._working_until = time.monotonic() + 8.0
+                    self._working_detail = "reading guidance"
+                listeners = self._snapshot_listeners_locked()
+            self._notify_listeners(listeners)
 
-            deadline = time.monotonic() + max(0.0, timeout_sec)
-            while not self._pending:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    if self.recording_mode is not None or self.encoding_in_progress:
-                        ext_deadline = time.monotonic() + 60.0
-                        while (
-                            self.recording_mode is not None or self.encoding_in_progress
-                        ) and not self._pending:
-                            ext_rem = ext_deadline - time.monotonic()
-                            if ext_rem <= 0:
-                                break
-                            self._cond.wait(timeout=ext_rem)
-                    break
-                self._cond.wait(timeout=remaining)
-
-            clips = self._drain_and_mark_delivered_locked()
-            if clips:
-                return {
-                    "status": "guidance_received",
-                    "paused": self.paused,
-                    "pending_guidance": clips,
-                    "instruction": (
-                        "Call read_file on each path in pending_guidance to hear/watch "
-                        "the user's guidance."
-                    ),
-                }
+        if received:
             return {
-                "status": "timeout",
-                "paused": self.paused,
-                "pending_guidance": [],
+                "status": "guidance_received",
+                "paused": paused,
+                "pending_guidance": clips,
                 "instruction": (
-                    "No F8/F9 guidance clip received before timeout. Check in with "
-                    "the user or call wait_for_guidance again if staying in live mode."
+                    "Call read_file on each path in pending_guidance to hear/watch "
+                    "the user's guidance, then call ack_guidance()."
                 ),
             }
+        return {
+            "status": "timeout",
+            "paused": paused,
+            "pending_guidance": [],
+            "instruction": (
+                "No guidance clip received before timeout. Check in with the user "
+                "or call wait_for_guidance again if staying in live mode."
+            ),
+        }
 
     def interruptible_wait(self, seconds: float = 1.5) -> dict[str, Any]:
         """Sleep up to `seconds`, waking immediately on pause or F8/F9 guidance."""
@@ -285,30 +372,22 @@ class SkydiveState:
                         if ext_rem <= 0:
                             break
                         self._cond.wait(timeout=ext_rem)
-                    clips = self._drain_and_mark_delivered_locked()
                     return {
                         "ok": True,
                         "status": "interrupted_by_guidance",
                         "elapsed_sec": round(time.monotonic() - start, 3),
                         "paused": self.paused,
-                        "pending_guidance": clips,
-                        "instruction": (
-                            "Call read_file on each path in pending_guidance before "
-                            "taking your next action."
-                        ),
+                        "pending_guidance": self._drain_and_mark_delivered_locked(),
+                        "instruction": "Call read_file on each path in pending_guidance before acting.",
                     }
                 if self._pending:
-                    clips = self._drain_and_mark_delivered_locked()
                     return {
                         "ok": True,
                         "status": "interrupted_by_guidance",
                         "elapsed_sec": round(time.monotonic() - start, 3),
                         "paused": self.paused,
-                        "pending_guidance": clips,
-                        "instruction": (
-                            "Call read_file on each path in pending_guidance before "
-                            "taking your next action."
-                        ),
+                        "pending_guidance": self._drain_and_mark_delivered_locked(),
+                        "instruction": "Call read_file on each path in pending_guidance before acting.",
                     }
                 if self.paused:
                     return {
@@ -322,7 +401,6 @@ class SkydiveState:
                 if remaining <= 0:
                     break
                 self._cond.wait(timeout=remaining)
-
             return {
                 "ok": True,
                 "status": "completed",

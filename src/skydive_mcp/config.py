@@ -51,6 +51,9 @@ class SkydiveConfig:
     key_pause: str = "f10"
     auto_delete_after_read: bool = True
     auto_delete_grace_sec: float = 2.0
+    border_enabled: bool = True
+    border_exclude_capture: bool = True
+    working_hold_sec: float = 8.0
 
     @classmethod
     def from_env(cls) -> SkydiveConfig:
@@ -92,5 +95,15 @@ class SkydiveConfig:
             ),
             auto_delete_grace_sec=_parse_float(
                 os.environ.get("SKYDIVE_AUTO_DELETE_GRACE_SEC"), 2.0, minimum=0.0
+            ),
+            border_enabled=(
+                _parse_bool(os.environ.get("SKYDIVE_BORDER_OVERLAY"), True)
+                and not _parse_bool(os.environ.get("SKYDIVE_DISABLE_BORDER"), False)
+            ),
+            border_exclude_capture=_parse_bool(
+                os.environ.get("SKYDIVE_BORDER_EXCLUDE_CAPTURE"), True
+            ),
+            working_hold_sec=_parse_float(
+                os.environ.get("SKYDIVE_WORKING_HOLD_SEC"), 8.0, minimum=0.0
             ),
         )

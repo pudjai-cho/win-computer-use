@@ -234,7 +234,8 @@ class MediaRecorder:
             sx, sy = out_w / float(monitor["width"]), out_h / float(monitor["height"])
             region = {"left": monitor["left"], "top": monitor["top"], "width": monitor["width"], "height": monitor["height"]}
             try:
-                with mss.mss() as sct:
+                mss_cls = getattr(mss, "MSS", mss.mss)
+                with mss_cls() as sct:
                     while not session.stop_event.is_set():
                         shot = sct.grab(region)
                         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")

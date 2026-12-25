@@ -12,7 +12,7 @@ from mcp.server.mcpserver import Context
 from .config import SkydiveConfig
 from .media import HotkeyManager, MediaRecorder, WindowsTTS, delete_recording_files
 from .state import SkydiveState
-from .win32 import WindowsUIA
+from .win32 import StatusBorderOverlay, WindowsUIA
 
 
 @dataclass
@@ -23,6 +23,7 @@ class AppContext:
     hotkeys: HotkeyManager
     tts: WindowsTTS
     uia: WindowsUIA
+    border: StatusBorderOverlay | None = None
 
 
 def get_app(ctx: Context) -> AppContext:
