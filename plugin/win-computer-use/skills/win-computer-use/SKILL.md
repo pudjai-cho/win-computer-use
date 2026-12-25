@@ -29,7 +29,12 @@ Whenever `pending_guidance` is non-empty:
 3. Locate controls accurately before clicking:
    - Call `inspect_ui(query="...")` (wrapper-aware deep UIA traversal reaches nested controls).
    - If `uia_sparse: true` (common in Electron/Chromium/custom-rendered apps) or you want to locate visible text directly, call `ocr_screen(query="...", window_only=True)` (offline WinRT OCR returning exact normalized `0..1000` word-span boxes and centers).
-4. Execute **1–2 small, interruptible actions**:
+4. Execute **short, interruptible actions** — use `action_sequence` for deterministic 2–6 step chains:
+   - `action_sequence(steps=[...], screenshot_after=True, window_only=True)`: flat `op` schema (max 15 steps) supporting `click`, `double_click`, `right_click`, `middle_click`, `move`, `drag`, `scroll`, `type`, `press`, `hotkey`, `paste`, `clipboard_set`, `focus`, `wait`, and `wait_for_change`.
+     - Ideal for known transitions like `focus` → `hotkey("ctrl+t")` → `type(url)` → `press("enter")` → `wait_for_change` in a single round-trip.
+     - Re-checks `F8`/`F9`/`F10`/`Shift+F10` and `guide_only` before **every** step, uses interruptible delays (`default_delay_ms=120`), and stops immediately on error or `no_change`.
+     - `wait_for_change` defaults to `require_change=True` (aborts remaining steps if the screen doesn't change; pass `require_change=False` for best-effort settle). Input ops default to `require_change=False` (opt-in assertion on critical clicks/keys).
+     - Still use single-step tools whenever the next target depends on dynamic UI you haven't seen yet (search results, popups, dialogs, ads).
    - `mouse_action`: click/drag/scroll (`scroll_delta` vertical, `scroll_x` horizontal, `modifiers`). Pass `screenshot_after=True` to avoid an extra round-trip; `scroll` automatically reports `screen_changed` / `diff_pct` (or pass `detect_change=True` on clicks). Clicks show a brief visual click-pulse ring.
    - `keyboard_action`: `type` (Unicode), `press` (`repeat=1..50`), or `hotkey` (supports `ctrl+-`, `ctrl++`, `win+r`, etc.). Supports `screenshot_after=True`.
    - `clipboard_action`: prefer `paste` over `type` for long text/code; use `get` after `Ctrl+C` to read exact text.

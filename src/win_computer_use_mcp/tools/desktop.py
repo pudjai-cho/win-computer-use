@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import base64
-import time
 from typing import Any, Literal
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, ImageContent, TextContent
 
 from ..app import (
-    AppContext,
     cleanup_and_attach_pending,
     cleanup_read_clips,
     ensure_session_active,
@@ -36,51 +34,7 @@ from ..win32 import (
     show_click_pulse,
     window_op,
 )
-
-
-def _format_maybe_screenshot(
-    app: AppContext,
-    payload: dict[str, Any],
-    *,
-    screenshot_after: bool,
-    after_delay_ms: int,
-    monitor: str,
-    window_only: bool = False,
-    hwnd: int | None = None,
-    grid: bool = False,
-) -> CallToolResult:
-    if not screenshot_after:
-        cleanup_and_attach_pending(payload, app)
-        return CallToolResult(
-            content=[TextContent(type="text", text=json_response(payload))]
-        )
-    delay_sec = max(0.0, min(5.0, float(after_delay_ms) / 1000.0))
-    if delay_sec >= 0.05:
-        wait_res = app.state.interruptible_wait(delay_sec)
-        if wait_res.get("status") != "completed":
-            payload["after_wait"] = wait_res
-            payload["pending_guidance"] = wait_res.get("pending_guidance", [])
-            if wait_res.get("instruction"):
-                payload["instruction"] = wait_res["instruction"]
-            return CallToolResult(
-                content=[TextContent(type="text", text=json_response(payload))]
-            )
-    jpeg_bytes, meta = capture_screenshot(
-        monitor=monitor,
-        max_width=app.config.screenshot_max_width,
-        hwnd=hwnd,
-        window_only=window_only,
-        grid=grid,
-    )
-    payload["screenshot_after"] = meta
-    cleanup_and_attach_pending(payload, app)
-    b64_img = base64.b64encode(jpeg_bytes).decode("ascii")
-    return CallToolResult(
-        content=[
-            ImageContent(type="image", data=b64_img, mime_type="image/jpeg"),
-            TextContent(type="text", text=json_response(payload)),
-        ]
-    )
+from ._common import format_maybe_screenshot, poll_for_change
 
 
 def register_desktop_tools(mcp: MCPServer) -> None:
@@ -251,7 +205,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
                 except Exception:
                     pass
 
-        return _format_maybe_screenshot(
+        return format_maybe_screenshot(
             app,
             result,
             screenshot_after=screenshot_after,
@@ -309,7 +263,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
             else:
                 return CallToolResult(content=[TextContent(type="text", text=json_response({"ok": False, "error": f"Unknown keyboard action: {action!r}"}))])
 
-        return _format_maybe_screenshot(
+        return format_maybe_screenshot(
             app,
             result,
             screenshot_after=screenshot_after,
@@ -347,7 +301,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
                 if result.get("ok") and isinstance(result.get("window"), dict) and result["window"].get("hwnd")
                 else hwnd
             )
-            return _format_maybe_screenshot(
+            return format_maybe_screenshot(
                 app,
                 result,
                 screenshot_after=screenshot_after,
@@ -454,50 +408,22 @@ def register_desktop_tools(mcp: MCPServer) -> None:
         ensure_session_active(app)
         cleanup_read_clips(app)
 
-        start = time.monotonic()
-        deadline = start + max(0.2, min(30.0, float(timeout_sec)))
-        thresh = max(0.0005, float(threshold))
-        settle_sec = max(0.0, min(3.0, float(settle_ms) / 1000.0))
-
         with app.state.track_working("waiting for change", hold_sec=app.config.working_hold_sec):
-            _, rect, _ = resolve_capture_rect(
-                monitor=monitor, hwnd=hwnd, window_only=window_only, region=region
+            payload, wait_res = poll_for_change(
+                app,
+                timeout_sec=timeout_sec,
+                threshold=threshold,
+                settle_ms=settle_ms,
+                monitor=monitor,
+                hwnd=hwnd,
+                window_only=window_only,
+                region=region,
+                poll_interval_sec=0.1,
             )
-            base_thumb = grab_thumbnail(rect)
-            last_thumb = base_thumb
-            changed = False
-            max_diff = 0.0
-            last_change_at = 0.0
+            if wait_res is not None:
+                return CallToolResult(content=[TextContent(type="text", text=json_response(wait_res))])
 
-            while time.monotonic() < deadline:
-                wait_res = app.state.interruptible_wait(0.1)
-                if wait_res.get("status") != "completed":
-                    wait_res["changed"] = changed
-                    wait_res["diff_pct"] = round(max_diff * 100.0, 2)
-                    return CallToolResult(content=[TextContent(type="text", text=json_response(wait_res))])
-
-                cur = grab_thumbnail(rect)
-                diff_base = thumbnail_diff(base_thumb, cur)
-                diff_step = thumbnail_diff(last_thumb, cur)
-                last_thumb = cur
-                now = time.monotonic()
-
-                if diff_base >= thresh:
-                    changed = True
-                    max_diff = max(max_diff, diff_base)
-                    if last_change_at == 0.0 or diff_step >= (thresh * 0.5):
-                        last_change_at = now
-                    if (now - last_change_at) >= settle_sec:
-                        break
-
-        payload: dict[str, Any] = {
-            "ok": True,
-            "status": "changed" if changed else "timeout",
-            "changed": changed,
-            "diff_pct": round(max_diff * 100.0, 2),
-            "elapsed_sec": round(time.monotonic() - start, 3),
-        }
-        return _format_maybe_screenshot(
+        return format_maybe_screenshot(
             app,
             payload,
             screenshot_after=screenshot_after,

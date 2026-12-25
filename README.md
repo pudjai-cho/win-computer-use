@@ -23,9 +23,9 @@ While active, the click-through screen border + compact top-center pill displays
 | **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | Recording `F8` (audio) or `F9` (screen+audio) with elapsed timer & OBS-style dB meter bar (peak hold or `NO MIC`), or encoding clip |
 | **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` |
 
-## Tools (20 total)
+## Tools (21 total)
 
-### Desktop Control (`tools/desktop.py`, 9 tools)
+### Desktop Control (`tools/desktop.py`, `tools/sequence.py`, 10 tools)
 | Tool | Purpose |
 | :--- | :--- |
 | `screenshot` | Capture monitor, window (`window_only=True` or `hwnd`), or zoomed `region=[x, y, w, h]` JPEG; optional `0..1000` `grid` overlay |
@@ -37,6 +37,7 @@ While active, the click-through screen border + compact top-center pill displays
 | `open_target` | Launch apps, folders, files, or URLs directly via ShellExecute |
 | `inspect_ui` | Wrapper-aware deep Windows UI Automation (`0..1000` boxes, `query` filter, `uia_sparse` hint for Electron/custom apps) |
 | `wait_for_change` | Poll for visual screen/window/region change and settle before returning; wakes immediately on pause, stop, or guidance |
+| `action_sequence` | Run a short deterministic batch (1..15 steps, flat `op` schema) with per-step F8/F9/F10/Shift+F10/guide-only guards, fail-fast stop on error/`no_change` (`require_change` defaults true on `wait_for_change`, false on input ops), and optional final `screenshot_after` |
 
 ### Session & Steering (`tools/session.py`, 11 tools)
 | Tool | Purpose |
@@ -60,7 +61,7 @@ src/win_computer_use_mcp/
 ├── config.py, state.py, app.py, server.py, selftest.py
 ├── win32/     # dpi, send_input, keyboard, mouse, windows, clipboard, launcher, uia, ocr, overlay, status_border
 ├── media/     # beeps, ffmpeg, screenshot, recorder, hotkeys, tts
-└── tools/     # desktop (9 tools), session (11 tools)
+└── tools/     # desktop (9 tools), sequence (1 tool), session (11 tools)
 ```
 
 ## Setup & Self-Test

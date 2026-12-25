@@ -1,0 +1,418 @@
+"""Unit tests for the interruptible action_sequence tool."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from win_computer_use_mcp.app import AppContext
+from win_computer_use_mcp.config import ComputerUseConfig
+from win_computer_use_mcp.state import GuidanceClip, SessionState, utc_now_iso
+from win_computer_use_mcp.tools import sequence as seq_mod
+from win_computer_use_mcp.tools.sequence import ActionStep, execute_action_sequence, validate_steps
+
+
+def _make_app(tmp_path: Path) -> AppContext:
+    class _StubRecorder:
+        def active_paths(self) -> list[str]:
+            return []
+
+        def abort(self) -> None:
+            pass
+
+    class _StubHotkeys:
+        is_running = False
+        startup_error = None
+
+        def start(self) -> bool:
+            return True
+
+        def stop(self) -> None:
+            pass
+
+    class _StubTTS:
+        def close(self) -> None:
+            pass
+
+    class _StubUIA:
+        def close(self) -> None:
+            pass
+
+    cfg = ComputerUseConfig(
+        recordings_dir=tmp_path / "recordings",
+        ffmpeg_path="ffmpeg",
+        disable_hotkeys=True,
+        border_enabled=False,
+        click_feedback=False,
+        beeps_enabled=False,
+        session_idle_timeout_sec=0.0,
+    )
+    cfg.recordings_dir.mkdir(parents=True, exist_ok=True)
+    return AppContext(
+        config=cfg,
+        state=SessionState(),
+        recorder=_StubRecorder(),  # type: ignore[arg-type]
+        hotkeys=_StubHotkeys(),  # type: ignore[arg-type]
+        tts=_StubTTS(),  # type: ignore[arg-type]
+        uia=_StubUIA(),  # type: ignore[arg-type]
+    )
+
+
+def _patch_io(monkeypatch: Any, calls: list[tuple[str, Any]]) -> None:
+    monkeypatch.setattr(
+        seq_mod,
+        "resolve_monitor",
+        lambda _m: {"index": 1, "left": 0, "top": 0, "width": 1000, "height": 1000},
+    )
+    monkeypatch.setattr(seq_mod, "normalized_to_screen", lambda x, y, _mon: (int(x), int(y)))
+    monkeypatch.setattr(seq_mod, "get_cursor_pos", lambda: (10, 20))
+    monkeypatch.setattr(seq_mod, "mouse_move", lambda x, y: calls.append(("mouse_move", (x, y))))
+    monkeypatch.setattr(
+        seq_mod,
+        "mouse_click",
+        lambda btn, clicks=1, modifiers=None: calls.append(("mouse_click", (btn, clicks, modifiers))),
+    )
+    monkeypatch.setattr(
+        seq_mod,
+        "mouse_drag",
+        lambda x1, y1, x2, y2, duration_ms=180, modifiers=None: calls.append(
+            ("mouse_drag", (x1, y1, x2, y2, duration_ms, modifiers))
+        ),
+    )
+    monkeypatch.setattr(
+        seq_mod,
+        "mouse_scroll",
+        lambda delta_y=0, delta_x=0: calls.append(("mouse_scroll", (delta_y, delta_x))),
+    )
+    monkeypatch.setattr(seq_mod, "keyboard_type", lambda text: calls.append(("type", text)))
+    monkeypatch.setattr(
+        seq_mod,
+        "keyboard_press",
+        lambda keys, repeat=1, should_stop=None: (calls.append(("press", (keys, repeat))), repeat)[1],
+    )
+    monkeypatch.setattr(seq_mod, "keyboard_hotkey", lambda keys: calls.append(("hotkey", keys)))
+    monkeypatch.setattr(
+        seq_mod,
+        "paste_text",
+        lambda text: (calls.append(("paste", text)), {"ok": True, "action": "paste"})[1],
+    )
+    monkeypatch.setattr(
+        seq_mod,
+        "set_clipboard_text",
+        lambda text: (calls.append(("clipboard_set", text)), {"ok": True, "action": "set"})[1],
+    )
+    monkeypatch.setattr(
+        seq_mod,
+        "window_op",
+        lambda action, hwnd=None, title="", process="": (
+            calls.append(("focus", (action, hwnd, title, process))),
+            {"ok": True, "window": {"hwnd": 4242, "title": title or "Firefox", "process_name": process}},
+        )[1],
+    )
+
+
+def _patch_screenshot(monkeypatch: Any, captured_hwnds: list[int | None]) -> None:
+    from win_computer_use_mcp.tools import _common as common_mod
+
+    def _fake_capture(
+        monitor: str = "active",
+        max_width: int = 1280,
+        hwnd: int | None = None,
+        window_only: bool = False,
+        grid: bool = False,
+    ) -> tuple[bytes, dict[str, Any]]:
+        captured_hwnds.append(hwnd)
+        return (b"fakejpeg", {"monitor": monitor, "hwnd": hwnd, "window_only": window_only, "grid": grid})
+
+    monkeypatch.setattr(common_mod, "capture_screenshot", _fake_capture)
+
+
+def test_happy_path_sequence_and_hwnd_propagation(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    captured_hwnds: list[int | None] = []
+    _patch_io(monkeypatch, calls)
+    _patch_screenshot(monkeypatch, captured_hwnds)
+
+    seen_poll_hwnds: list[int | None] = []
+
+    def _fake_poll(app_ctx: AppContext, **kwargs: Any) -> tuple[dict[str, Any], None]:
+        seen_poll_hwnds.append(kwargs.get("hwnd"))
+        return ({"ok": True, "status": "changed", "changed": True, "diff_pct": 12.5, "elapsed_sec": 0.2}, None)
+
+    monkeypatch.setattr(seq_mod, "poll_for_change", _fake_poll)
+
+    steps = [
+        ActionStep(op="focus", process="firefox.exe"),
+        ActionStep(op="hotkey", keys="ctrl+t"),
+        ActionStep(op="type", text="https://example.com"),
+        ActionStep(op="press", keys="enter"),
+        ActionStep(op="wait_for_change", timeout_sec=2.0, settle_ms=100),
+    ]
+    res = execute_action_sequence(
+        app,
+        steps,
+        default_delay_ms=0,
+        window_only=True,
+        screenshot_after=True,
+        after_delay_ms=0,
+    )
+    assert res.content[0].type == "image"
+    payload = json.loads(res.content[1].text)
+    assert payload["ok"] is True
+    assert payload["completed_count"] == 5
+    assert payload["total_count"] == 5
+    assert [c[0] for c in calls] == ["focus", "hotkey", "type", "press"]
+    assert seen_poll_hwnds == [4242]
+    assert captured_hwnds == [4242]
+    assert payload["results"][4]["changed"] is True
+
+
+def test_validation_rejects_bad_steps_without_executing(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    _patch_io(monkeypatch, calls)
+
+    bad_cases = [
+        [],
+        [ActionStep(op="wait", seconds=0.05) for _ in range(16)],
+        [ActionStep(op="hotkey")],
+        [ActionStep(op="press")],
+        [ActionStep(op="move", x=100)],
+        [ActionStep(op="drag", x=10, y=20, x2=30)],
+        [ActionStep(op="click", x=100)],
+        [ActionStep(op="type")],
+        [ActionStep(op="paste")],
+        [ActionStep(op="focus")],
+    ]
+    for steps in bad_cases:
+        assert validate_steps(steps) is not None
+        res = execute_action_sequence(app, steps, default_delay_ms=0)
+        data = json.loads(res.content[0].text)
+        assert data["ok"] is False
+        assert data["completed_count"] == 0
+        assert calls == []
+
+
+def test_mid_sequence_pause_cancel_and_guidance_guards(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    _patch_io(monkeypatch, calls)
+
+    # Pause mid-sequence on step 1
+    def _hotkey_then_pause(keys: str) -> None:
+        calls.append(("hotkey", keys))
+        app.state.set_paused(True)
+
+    monkeypatch.setattr(seq_mod, "keyboard_hotkey", _hotkey_then_pause)
+    res = execute_action_sequence(
+        app,
+        [ActionStep(op="hotkey", keys="ctrl+t"), ActionStep(op="type", text="never")],
+        default_delay_ms=0,
+    )
+    data = json.loads(res.content[0].text)
+    assert data["ok"] is False
+    assert data["blocked"] is True
+    assert data["reason"] == "paused_by_user_f10"
+    assert data["stopped_at"] == 1
+    assert data["completed_count"] == 1
+    assert [c[0] for c in calls] == ["hotkey"]
+
+    # Cancel mid-sequence
+    app.state.set_paused(False)
+    calls.clear()
+
+    def _hotkey_then_cancel(keys: str) -> None:
+        calls.append(("hotkey", keys))
+        app.state.cancel_current_task()
+
+    monkeypatch.setattr(seq_mod, "keyboard_hotkey", _hotkey_then_cancel)
+    res = execute_action_sequence(
+        app,
+        [ActionStep(op="hotkey", keys="ctrl+l"), ActionStep(op="type", text="never")],
+        default_delay_ms=0,
+    )
+    data = json.loads(res.content[0].text)
+    assert data["blocked"] is True
+    assert data["cancelled"] is True
+    assert data["reason"] == "cancelled_by_user"
+    assert data["stopped_at"] == 1
+    assert [c[0] for c in calls] == ["hotkey"]
+
+    # Pending guidance mid-sequence
+    app.state.clear_cancel()
+    calls.clear()
+    clip_path = app.config.recordings_dir / "g.mp3"
+    clip_path.write_bytes(b"mp3")
+
+    def _hotkey_then_guidance(keys: str) -> None:
+        calls.append(("hotkey", keys))
+        app.state.begin_recording("audio")
+        app.state.finish_recording(
+            GuidanceClip(
+                id="g1",
+                kind="audio",
+                path=str(clip_path),
+                duration_sec=1.0,
+                created_at=utc_now_iso(),
+            )
+        )
+
+    monkeypatch.setattr(seq_mod, "keyboard_hotkey", _hotkey_then_guidance)
+    res = execute_action_sequence(
+        app,
+        [ActionStep(op="hotkey", keys="ctrl+f"), ActionStep(op="type", text="never")],
+        default_delay_ms=0,
+    )
+    data = json.loads(res.content[0].text)
+    assert data["blocked"] is True
+    assert data["reason"] == "pending_guidance_must_be_read_first"
+    assert data["stopped_at"] == 1
+    assert len(data["pending_guidance"]) == 1
+    assert [c[0] for c in calls] == ["hotkey"]
+
+
+def test_guide_only_allows_focus_and_wait_blocks_click(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    _patch_io(monkeypatch, calls)
+    app.state.activate_session(guide_only=True)
+
+    res = execute_action_sequence(
+        app,
+        [
+            ActionStep(op="focus", process="firefox.exe"),
+            ActionStep(op="wait", seconds=0.05),
+            ActionStep(op="click", x=100, y=100),
+        ],
+        default_delay_ms=0,
+    )
+    data = json.loads(res.content[0].text)
+    assert data["ok"] is False
+    assert data["blocked"] is True
+    assert data["reason"] == "guide_only_mode"
+    assert data["completed_count"] == 2
+    assert data["stopped_at"] == 2
+    assert [c[0] for c in calls] == ["focus"]
+
+
+def test_require_change_defaults_and_opt_in_click_assertion(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    captured_hwnds: list[int | None] = []
+    _patch_io(monkeypatch, calls)
+    _patch_screenshot(monkeypatch, captured_hwnds)
+
+    monkeypatch.setattr(seq_mod, "resolve_capture_rect", lambda **_kw: (1, {"left": 0, "top": 0, "width": 10, "height": 10}, None))
+    monkeypatch.setattr(seq_mod, "grab_thumbnail", lambda _rect: object())
+
+    # 1) wait_for_change defaults to require_change=True and aborts while still returning screenshot_after
+    monkeypatch.setattr(
+        seq_mod,
+        "poll_for_change",
+        lambda *_a, **_kw: ({"ok": True, "status": "timeout", "changed": False, "diff_pct": 0.0, "elapsed_sec": 0.2}, None),
+    )
+    res = execute_action_sequence(
+        app,
+        [ActionStep(op="wait_for_change", timeout_sec=0.2), ActionStep(op="type", text="never")],
+        default_delay_ms=0,
+        screenshot_after=True,
+    )
+    assert res.content[0].type == "image"
+    data = json.loads(res.content[1].text)
+    assert data["ok"] is False
+    assert data["stop_reason"] == "no_change"
+    assert data["stopped_at"] == 0
+    assert data["completed_count"] == 0
+    assert calls == []
+
+    # 2) wait_for_change with require_change=False continues
+    res = execute_action_sequence(
+        app,
+        [
+            ActionStep(op="wait_for_change", timeout_sec=0.2, require_change=False),
+            ActionStep(op="type", text="hello"),
+        ],
+        default_delay_ms=0,
+    )
+    data = json.loads(res.content[0].text)
+    assert data["ok"] is True
+    assert data["completed_count"] == 2
+    assert calls == [("type", "hello")]
+
+    # 3) click with require_change=True aborts when no diff
+    calls.clear()
+    res = execute_action_sequence(
+        app,
+        [
+            ActionStep(op="click", x=50, y=60, require_change=True),
+            ActionStep(op="type", text="never"),
+        ],
+        default_delay_ms=0,
+    )
+    data = json.loads(res.content[0].text)
+    assert data["ok"] is False
+    assert data["stop_reason"] == "no_change"
+    assert data["stopped_at"] == 0
+    assert data["results"][0]["screen_changed"] is False
+    assert [c[0] for c in calls] == ["mouse_move", "mouse_click"]
+
+    # 4) click with require_change=True passes when diff occurs
+    calls.clear()
+    monkeypatch.setattr(
+        seq_mod,
+        "poll_for_change",
+        lambda *_a, **_kw: ({"ok": True, "status": "changed", "changed": True, "diff_pct": 8.2, "elapsed_sec": 0.1}, None),
+    )
+    res = execute_action_sequence(
+        app,
+        [
+            ActionStep(op="click", x=50, y=60, require_change=True),
+            ActionStep(op="type", text="after"),
+        ],
+        default_delay_ms=0,
+    )
+    data = json.loads(res.content[0].text)
+    assert data["ok"] is True
+    assert data["completed_count"] == 2
+    assert data["results"][0]["screen_changed"] is True
+    assert [c[0] for c in calls] == ["mouse_move", "mouse_click", "type"]
+
+
+def test_step_error_stops_immediately(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    _patch_io(monkeypatch, calls)
+    monkeypatch.setattr(
+        seq_mod,
+        "window_op",
+        lambda **_kw: {"ok": False, "error": "window not found"},
+    )
+    res = execute_action_sequence(
+        app,
+        [ActionStep(op="focus", title="Missing"), ActionStep(op="type", text="never")],
+        default_delay_ms=0,
+    )
+    data = json.loads(res.content[0].text)
+    assert data["ok"] is False
+    assert data["stop_reason"] == "step_error"
+    assert data["stopped_at"] == 0
+    assert data["completed_count"] == 0
+    assert calls == []
+
+    monkeypatch.setattr(
+        seq_mod,
+        "set_clipboard_text",
+        lambda _text: {"ok": False, "error": "clipboard busy"},
+    )
+    res = execute_action_sequence(
+        app,
+        [ActionStep(op="clipboard_set", text="abc"), ActionStep(op="hotkey", keys="ctrl+v")],
+        default_delay_ms=0,
+    )
+    data = json.loads(res.content[0].text)
+    assert data["ok"] is False
+    assert data["stop_reason"] == "step_error"
+    assert data["stopped_at"] == 0
+    assert calls == []

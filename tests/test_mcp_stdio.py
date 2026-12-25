@@ -1,4 +1,4 @@
-"""End-to-end MCP stdio client test verifying all 20 tools, read-only status, guide-only mode, OCR, and safety guards."""
+"""End-to-end MCP stdio client test verifying all 21 tools, read-only status, guide-only mode, OCR, and safety guards."""
 
 from __future__ import annotations
 
@@ -50,6 +50,7 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
                 "open_target",
                 "inspect_ui",
                 "wait_for_change",
+                "action_sequence",
                 "start_session",
                 "stop_session",
                 "set_guide_only",
@@ -89,6 +90,22 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             blocked_click_data = json.loads(blocked_click.content[0].text)
             assert blocked_click_data["blocked"] is True
             assert blocked_click_data["reason"] == "guide_only_mode"
+
+            seq_go = await session.call_tool(
+                "action_sequence",
+                {
+                    "steps": [
+                        {"op": "wait", "seconds": 0.05},
+                        {"op": "click", "x": 100, "y": 100},
+                    ],
+                    "default_delay_ms": 0,
+                },
+            )
+            seq_go_data = json.loads(seq_go.content[0].text)
+            assert seq_go_data["blocked"] is True
+            assert seq_go_data["reason"] == "guide_only_mode"
+            assert seq_go_data["completed_count"] == 1
+            assert seq_go_data["stopped_at"] == 1
 
             go_off = await session.call_tool("set_guide_only", {"enabled": False})
             assert json.loads(go_off.content[0].text)["guide_only"] is False
@@ -162,12 +179,26 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             assert not wait_res.is_error
             assert json.loads(wait_res.content[0].text)["status"] == "completed"
 
+            seq_ok = await session.call_tool(
+                "action_sequence",
+                {"steps": [{"op": "wait", "seconds": 0.05}], "default_delay_ms": 0},
+            )
+            assert not seq_ok.is_error
+            seq_ok_data = json.loads(seq_ok.content[0].text)
+            assert seq_ok_data["ok"] is True
+            assert seq_ok_data["completed_count"] == 1
+
+            seq_empty = await session.call_tool("action_sequence", {"steps": []})
+            assert not seq_empty.is_error
+            assert json.loads(seq_empty.content[0].text)["ok"] is False
+
             pause_res = await session.call_tool("set_paused", {"paused": True})
             assert json.loads(pause_res.content[0].text)["paused"] is True
             for tool, args in [
                 ("keyboard_action", {"action": "press", "keys": "a"}),
                 ("clipboard_action", {"action": "set", "text": "blocked"}),
                 ("open_target", {"target": "notepad.exe"}),
+                ("action_sequence", {"steps": [{"op": "press", "keys": "a"}]}),
             ]:
                 blocked = await session.call_tool(tool, args)
                 data = json.loads(blocked.content[0].text)
