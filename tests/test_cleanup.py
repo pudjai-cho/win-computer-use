@@ -1,0 +1,174 @@
+"""Tests for orphan sweeping, session lifecycle cleanup, and background TTL watchdog."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import time
+
+from skydive_mcp.app import (
+    AppContext,
+    ensure_session_active,
+    stop_session,
+    sweep_orphaned_recordings,
+)
+from skydive_mcp.config import SkydiveConfig
+from skydive_mcp.media import HotkeyManager, MediaRecorder, WindowsTTS
+from skydive_mcp.media.recorder import _ActiveSession
+from skydive_mcp.state import GuidanceClip, SkydiveState
+from skydive_mcp.win32 import WindowsUIA
+
+
+def _make_app(
+    recordings_dir: Path,
+    *,
+    auto_delete_after_read: bool = True,
+    auto_delete_delivered_ttl_sec: float = 45.0,
+    session_idle_timeout_sec: float = 300.0,
+    watchdog_poll_sec: float = 0.05,
+) -> AppContext:
+    recordings_dir.mkdir(parents=True, exist_ok=True)
+    config = SkydiveConfig(
+        recordings_dir=recordings_dir,
+        ffmpeg_path="ffmpeg",
+        disable_hotkeys=True,
+        border_enabled=False,
+        beeps_enabled=False,
+        auto_delete_after_read=auto_delete_after_read,
+        auto_delete_delivered_ttl_sec=auto_delete_delivered_ttl_sec,
+        session_idle_timeout_sec=session_idle_timeout_sec,
+    )
+    state = SkydiveState()
+    recorder = MediaRecorder(config=config, state=state)
+    hotkeys = HotkeyManager(recorder=recorder, state=state, config=config)
+    return AppContext(
+        config=config,
+        state=state,
+        recorder=recorder,
+        hotkeys=hotkeys,
+        tts=WindowsTTS(),
+        uia=WindowsUIA(),
+        border=None,
+        _watchdog_poll_sec=watchdog_poll_sec,
+    )
+
+
+def _clip(path: Path, clip_id: str, kind: str = "audio") -> GuidanceClip:
+    return GuidanceClip(
+        id=clip_id,
+        kind=kind,  # type: ignore[arg-type]
+        path=str(path.resolve()),
+        duration_sec=1.0,
+        created_at="2026-12-25T12:00:00+00:00",
+    )
+
+
+def test_sweep_orphaned_recordings_preserves_tracked_and_active(tmp_path: Path) -> None:
+    rec_dir = tmp_path / "recordings"
+    app = _make_app(rec_dir)
+    pending_file = rec_dir / "pending.mp3"
+    delivered_file = rec_dir / "delivered.mp4"
+    active_wav = rec_dir / "_tmp_active.wav"
+    active_mp4 = rec_dir / "active.mp4"
+    orphan_mp3 = rec_dir / "orphan.mp3"
+    stale_tmp = rec_dir / "_tmp_stale.wav"
+    for f in (pending_file, delivered_file, active_wav, active_mp4, orphan_mp3, stale_tmp):
+        f.write_bytes(b"data")
+
+    app.state.finish_recording(_clip(delivered_file, "d1", "video"))
+    app.state.drain_pending()
+    app.state.finish_recording(_clip(pending_file, "p1", "audio"))
+
+    # Simulate an active encoding session; stale _tmp_* must not be touched while active
+    session = _ActiveSession(
+        mode="video",
+        clip_id="enc",
+        start_time=time.monotonic(),
+        temp_wav=active_wav,
+        temp_video=None,
+        final_path=active_mp4,
+        monitor=None,
+    )
+    app.recorder._encoding = session
+
+    swept = sweep_orphaned_recordings(app, include_temp=True)
+    assert [Path(p).name for p in swept] == ["orphan.mp3"]
+    assert pending_file.exists()
+    assert delivered_file.exists()
+    assert active_wav.exists()
+    assert active_mp4.exists()
+    assert stale_tmp.exists()
+
+    # Once encoding clears, stale _tmp_* and untracked outputs are swept safely
+    app.recorder._encoding = None
+    swept2 = sweep_orphaned_recordings(app, include_temp=True)
+    assert {Path(p).name for p in swept2} == {"active.mp4", "_tmp_active.wav", "_tmp_stale.wav"}
+    assert not stale_tmp.exists()
+    assert not active_wav.exists()
+    assert not active_mp4.exists()
+    assert pending_file.exists() and delivered_file.exists()
+
+
+def test_sweep_orphaned_recordings_respects_auto_delete_flag(tmp_path: Path) -> None:
+    rec_dir = tmp_path / "recordings"
+    app = _make_app(rec_dir, auto_delete_after_read=False)
+    orphan = rec_dir / "keep_me.mp3"
+    orphan.write_bytes(b"data")
+
+    assert sweep_orphaned_recordings(app, include_temp=True) == []
+    assert orphan.exists()
+
+
+def test_session_start_and_stop_sweep_orphaned_clips(tmp_path: Path) -> None:
+    rec_dir = tmp_path / "recordings"
+    app = _make_app(rec_dir)
+    old_orphan = rec_dir / "old_orphan.mp3"
+    old_orphan.write_bytes(b"data")
+
+    try:
+        assert ensure_session_active(app) is True
+        assert not old_orphan.exists()
+
+        stray_clip = rec_dir / "stray_clip.mp4"
+        stray_tmp = rec_dir / "_tmp_stray.mp4"
+        stray_clip.write_bytes(b"data")
+        stray_tmp.write_bytes(b"data")
+
+        res = stop_session(app, cleanup_clips=True)
+        assert res["session_active"] is False
+        assert not stray_clip.exists()
+        assert not stray_tmp.exists()
+        deleted_names = {Path(p).name for p in res["deleted"]}
+        assert {"stray_clip.mp4", "_tmp_stray.mp4"} <= deleted_names
+    finally:
+        stop_session(app, cleanup_clips=True)
+        app.tts.close()
+        app.uia.close()
+
+
+def test_background_watchdog_cleans_expired_delivered_clips(tmp_path: Path) -> None:
+    rec_dir = tmp_path / "recordings"
+    app = _make_app(
+        rec_dir,
+        auto_delete_delivered_ttl_sec=0.1,
+        session_idle_timeout_sec=300.0,
+        watchdog_poll_sec=0.04,
+    )
+    delivered = rec_dir / "delivered_bg.mp3"
+
+    try:
+        ensure_session_active(app)
+        delivered.write_bytes(b"data")
+        app.state.finish_recording(_clip(delivered, "bg1", "audio"))
+        app.state.drain_pending()
+        assert delivered.exists()
+
+        deadline = time.monotonic() + 2.0
+        while delivered.exists() and time.monotonic() < deadline:
+            time.sleep(0.03)
+
+        assert not delivered.exists()
+        assert app.state.snapshot()["delivered_count"] == 0
+    finally:
+        stop_session(app, cleanup_clips=True)
+        app.tts.close()
+        app.uia.close()

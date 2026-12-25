@@ -151,3 +151,16 @@ def test_delivered_tracking_and_cleanup_grace() -> None:
     assert [c.id for c in popped_age] == ["d2"]
     assert state.recent_clips() == []
     assert state.snapshot()["delivered_count"] == 0
+
+
+def test_tracked_clip_paths_includes_pending_and_delivered() -> None:
+    state = SkydiveState()
+    c1 = _clip("p1", "audio")
+    c2 = _clip("p2", "video")
+    state.finish_recording(c1)
+    assert state.tracked_clip_paths() == [c1.path]
+
+    state.drain_pending()
+    state.finish_recording(c2)
+    tracked = state.tracked_clip_paths()
+    assert set(tracked) == {c1.path, c2.path}

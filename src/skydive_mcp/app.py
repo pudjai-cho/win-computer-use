@@ -11,7 +11,13 @@ from typing import Any
 from mcp.server.mcpserver import Context
 
 from .config import SkydiveConfig
-from .media import HotkeyManager, MediaRecorder, WindowsTTS, delete_recording_files
+from .media import (
+    HotkeyManager,
+    MediaRecorder,
+    WindowsTTS,
+    delete_recording_files,
+    sweep_recordings_dir,
+)
 from .state import SkydiveState
 from .win32 import StatusBorderOverlay, WindowsUIA
 
@@ -30,6 +36,7 @@ class AppContext:
     _session_lock: threading.Lock = field(default_factory=threading.Lock)
     _watchdog_stop: threading.Event | None = None
     _watchdog_thread: threading.Thread | None = None
+    _watchdog_poll_sec: float = 5.0
 
 
 def get_app(ctx: Context) -> AppContext:
@@ -62,16 +69,48 @@ def cleanup_read_clips(
     return delete_recording_files([c.path for c in popped], app.config.recordings_dir)
 
 
+def sweep_orphaned_recordings(
+    app: AppContext,
+    *,
+    include_temp: bool = False,
+    force: bool = False,
+) -> list[str]:
+    """Delete untracked recording files on disk that are not pending, delivered, or active."""
+    if not force and not app.config.auto_delete_after_read:
+        return []
+    active_rec_paths = app.recorder.active_paths()
+    keep_paths = app.state.tracked_clip_paths() + active_rec_paths
+    safe_include_temp = (
+        include_temp and not active_rec_paths and not app.state.encoding_in_progress
+    )
+    return sweep_recordings_dir(
+        app.config.recordings_dir,
+        keep_paths=keep_paths,
+        include_temp=safe_include_temp,
+    )
+
+
 def _start_idle_watchdog_locked(app: AppContext) -> None:
     timeout_sec = app.config.session_idle_timeout_sec
-    if timeout_sec <= 0:
+    ttl_cleanup = (
+        app.config.auto_delete_after_read and app.config.auto_delete_delivered_ttl_sec > 0
+    )
+    if timeout_sec <= 0 and not ttl_cleanup:
         return
+    poll_sec = max(0.02, float(app._watchdog_poll_sec))
     stop_evt = threading.Event()
     app._watchdog_stop = stop_evt
 
     def _loop() -> None:
-        while not stop_evt.wait(timeout=5.0):
-            if app.state.is_idle_expired(timeout_sec):
+        while not stop_evt.wait(timeout=poll_sec):
+            if (
+                app.config.auto_delete_after_read
+                and app.config.auto_delete_delivered_ttl_sec > 0
+            ):
+                cleanup_read_clips(
+                    app, min_age_sec=app.config.auto_delete_delivered_ttl_sec
+                )
+            if timeout_sec > 0 and app.state.is_idle_expired(timeout_sec):
                 logger.info("Skydive idle for %.0fs; stopping session automatically", timeout_sec)
                 stop_session(app, cleanup_clips=True)
                 return
@@ -88,6 +127,9 @@ def ensure_session_active(app: AppContext) -> bool:
         if app.state.session_active:
             return False
         app.state.activate_session()
+        swept = sweep_orphaned_recordings(app, include_temp=True)
+        if swept:
+            logger.info("Swept %d orphaned recording(s) on session start", len(swept))
         if not app.config.disable_hotkeys:
             if not app.hotkeys.start():
                 logger.warning("Hotkeys did not start: %s", app.hotkeys.startup_error)
@@ -119,7 +161,14 @@ def stop_session(app: AppContext, cleanup_clips: bool = True) -> dict[str, Any]:
         deleted: list[str] = []
         if cleanup_clips and app.config.auto_delete_after_read:
             app.state.drain_pending()
-            deleted = cleanup_read_clips(app, min_age_sec=0.0, force=True)
+            cleaned = cleanup_read_clips(app, min_age_sec=0.0, force=True)
+            swept = sweep_orphaned_recordings(app, include_temp=True, force=True)
+            seen: set[str] = set()
+            for p in (*cleaned, *swept):
+                key = p.lower()
+                if key not in seen:
+                    seen.add(key)
+                    deleted.append(p)
 
         logger.info("Skydive session stopped (dormant)")
         return {"ok": True, "session_active": False, "deleted": deleted}

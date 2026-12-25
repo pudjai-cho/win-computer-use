@@ -7,6 +7,7 @@ from .ffmpeg import (
     encode_wav_to_mp3,
     mux_video_and_audio,
     prune_recordings,
+    sweep_recordings_dir,
 )
 from .hotkeys import HotkeyManager
 from .recorder import MediaRecorder, get_default_input_device_info
@@ -26,4 +27,5 @@ __all__ = [
     "mux_video_and_audio",
     "play_beep",
     "prune_recordings",
+    "sweep_recordings_dir",
 ]

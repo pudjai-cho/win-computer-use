@@ -301,6 +301,12 @@ class SkydiveState:
         with self._cond:
             return len(self._pending)
 
+    def tracked_clip_paths(self) -> list[str]:
+        with self._cond:
+            return [c.path for c in self._pending] + [
+                c.path for c, _ts in self._delivered.values()
+            ]
+
     def recent_clips(self) -> list[dict[str, Any]]:
         with self._cond:
             return [c.to_dict() for c in self._recent]

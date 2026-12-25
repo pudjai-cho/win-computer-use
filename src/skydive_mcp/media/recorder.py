@@ -92,6 +92,18 @@ class MediaRecorder:
         self.state = state
         self._lock = threading.Lock()
         self._active: _ActiveSession | None = None
+        self._encoding: _ActiveSession | None = None
+
+    def active_paths(self) -> list[str]:
+        paths: list[str] = []
+        with self._lock:
+            for session in (self._active, self._encoding):
+                if session is None:
+                    continue
+                for p in (session.temp_wav, session.temp_video, session.final_path):
+                    if p is not None:
+                        paths.append(str(p))
+        return paths
 
     def _safe_unlink(self, path: Path | None) -> None:
         if path is not None:
@@ -278,6 +290,8 @@ class MediaRecorder:
         with self._lock:
             session = self._active
             self._active = None
+            if session is not None:
+                self._encoding = session
         if session is None:
             return None
 
@@ -341,6 +355,10 @@ class MediaRecorder:
             self.state.finish_recording(None, error=str(exc))
             play_beep("error", self.config.beeps_enabled)
             return None
+        finally:
+            with self._lock:
+                if self._encoding is session:
+                    self._encoding = None
 
     def abort(self) -> None:
         with self._lock:

@@ -51,6 +51,7 @@ class SkydiveConfig:
     key_pause: str = "f10"
     auto_delete_after_read: bool = True
     auto_delete_grace_sec: float = 2.0
+    auto_delete_delivered_ttl_sec: float = 45.0
     border_enabled: bool = True
     border_exclude_capture: bool = True
     working_hold_sec: float = 8.0
@@ -97,6 +98,9 @@ class SkydiveConfig:
             ),
             auto_delete_grace_sec=_parse_float(
                 os.environ.get("SKYDIVE_AUTO_DELETE_GRACE_SEC"), 2.0, minimum=0.0
+            ),
+            auto_delete_delivered_ttl_sec=_parse_float(
+                os.environ.get("SKYDIVE_AUTO_DELETE_DELIVERED_TTL_SEC"), 45.0, minimum=0.0
             ),
             border_enabled=(
                 _parse_bool(os.environ.get("SKYDIVE_BORDER_OVERLAY"), True)

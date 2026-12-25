@@ -132,3 +132,43 @@ def delete_recording_files(paths: Sequence[str], recordings_dir: Path) -> list[s
         except OSError:
             pass
     return deleted
+
+
+def sweep_recordings_dir(
+    recordings_dir: Path,
+    keep_paths: Sequence[str] = (),
+    include_temp: bool = False,
+) -> list[str]:
+    """Delete untracked .mp3/.mp4 recordings (and optionally stale _tmp_ files) in recordings_dir."""
+    if not recordings_dir.exists():
+        return []
+    keep_norm: set[str] = set()
+    for raw in keep_paths:
+        if not raw:
+            continue
+        try:
+            keep_norm.add(str(Path(raw).resolve()).lower())
+        except OSError:
+            keep_norm.add(raw.lower())
+
+    deleted: list[str] = []
+    for p in recordings_dir.iterdir():
+        if not p.is_file():
+            continue
+        try:
+            resolved = p.resolve()
+        except OSError:
+            continue
+        if str(resolved).lower() in keep_norm:
+            continue
+        suffix = p.suffix.lower()
+        is_clip = suffix in {".mp3", ".mp4"} and not p.name.startswith("_tmp_")
+        is_temp = include_temp and p.name.startswith("_tmp_") and suffix in {".wav", ".mp4"}
+        if not (is_clip or is_temp):
+            continue
+        try:
+            p.unlink(missing_ok=True)
+            deleted.append(str(resolved))
+        except OSError:
+            pass
+    return deleted

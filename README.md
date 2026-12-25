@@ -81,8 +81,9 @@ Manage or toggle the Antigravity plugin anytime at [Skydive at Home](customizati
 | `SKYDIVE_VIDEO_MAX_WIDTH` | `1280` | Max width in pixels for video clips |
 | `SKYDIVE_SCREENSHOT_MAX_WIDTH` | `1280` | Max width in pixels for `screenshot` |
 | `SKYDIVE_MAX_CLIPS` | `30` | Keep latest N clips (older clips auto-pruned) |
-| `SKYDIVE_AUTO_DELETE_AFTER_READ` | `1` | Auto-delete delivered clips after Antigravity reads them |
+| `SKYDIVE_AUTO_DELETE_AFTER_READ` | `1` | Auto-delete delivered clips after read, sweep orphaned clips on startup/start/stop, and run background TTL cleanup |
 | `SKYDIVE_AUTO_DELETE_GRACE_SEC` | `2.0` | Grace period before fallback auto-cleanup on later tool calls |
+| `SKYDIVE_AUTO_DELETE_DELIVERED_TTL_SEC` | `45.0` | Seconds before background watchdog deletes delivered clips without waiting for another tool call (`0` disables) |
 | `SKYDIVE_BORDER_OVERLAY` | `1` | Enable click-through screen border status overlay during sessions |
 | `SKYDIVE_BORDER_EXCLUDE_CAPTURE` | `1` | Hide status border from screenshots/recordings (`WDA_EXCLUDEFROMCAPTURE`) |
 | `SKYDIVE_WORKING_HOLD_SEC` | `8.0` | Seconds Orange `WORKING` border lingers after an action finishes |

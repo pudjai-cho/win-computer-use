@@ -9,7 +9,7 @@ import sys
 
 from mcp.server.mcpserver import MCPServer
 
-from .app import AppContext, ensure_session_active, stop_session
+from .app import AppContext, ensure_session_active, stop_session, sweep_orphaned_recordings
 from .config import SkydiveConfig
 from .media import HotkeyManager, MediaRecorder, WindowsTTS
 from .state import SkydiveState
@@ -48,6 +48,9 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
         uia=uia,
         border=border,
     )
+    swept = sweep_orphaned_recordings(app, include_temp=True)
+    if swept:
+        logger.info("Swept %d orphaned recording(s) on startup", len(swept))
     if config.auto_start_on_boot:
         ensure_session_active(app)
     else:

@@ -14,11 +14,19 @@ import pytest
 
 @pytest.mark.asyncio
 async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
+    rec_dir = tmp_path / "recordings"
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    old_mp3 = rec_dir / "old.mp3"
+    old_mp4 = rec_dir / "old.mp4"
+    stale_tmp = rec_dir / "_tmp_stale.wav"
+    for f in (old_mp3, old_mp4, stale_tmp):
+        f.write_bytes(b"stale")
+
     env = dict(os.environ)
     env["SKYDIVE_DISABLE_HOTKEYS"] = "1"
     env["SKYDIVE_DISABLE_BORDER"] = "1"
     env["SKYDIVE_BEEPS"] = "0"
-    env["SKYDIVE_RECORDINGS_DIR"] = str(tmp_path / "recordings")
+    env["SKYDIVE_RECORDINGS_DIR"] = str(rec_dir)
 
     server_params = StdioServerParameters(
         command=sys.executable,
@@ -60,6 +68,7 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             assert status_data["visual_status"]["mode"] == "inactive"
             assert status_data["auto_delete_after_read"] is True
             assert "F8" in status_data["hotkeys"]["bindings"]
+            assert not old_mp3.exists() and not old_mp4.exists() and not stale_tmp.exists()
 
             start_res = await session.call_tool("start_session", {})
             assert json.loads(start_res.content[0].text)["session_active"] is True
@@ -76,10 +85,13 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             off_res = await session.call_tool("set_status", {"status": "off"})
             assert json.loads(off_res.content[0].text)["session_active"] is False
 
-            # Explicit stop_session keeps server dormant cleanly
+            # Explicit stop_session keeps server dormant cleanly and sweeps stray files
             await session.call_tool("start_session", {})
+            stray_mp4 = rec_dir / "stray.mp4"
+            stray_mp4.write_bytes(b"orphan")
             stop_res = await session.call_tool("stop_session", {})
             assert json.loads(stop_res.content[0].text)["session_active"] is False
+            assert not stray_mp4.exists()
 
             shot_res = await session.call_tool("screenshot", {"monitor": "primary", "max_width": 640})
             assert not shot_res.is_error

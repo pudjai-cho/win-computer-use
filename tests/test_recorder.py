@@ -17,6 +17,7 @@ from skydive_mcp.media.ffmpeg import (
     encode_wav_to_mp3,
     mux_video_and_audio,
     prune_recordings,
+    sweep_recordings_dir,
 )
 
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
@@ -133,3 +134,33 @@ def test_delete_recording_files_safe_scope(tmp_path: Path) -> None:
     assert len(deleted) == 2
     assert not mp3.exists() and not mp4.exists()
     assert txt.exists() and outside.exists()
+
+
+def test_sweep_recordings_dir_respects_keep_paths_and_temp_flag(tmp_path: Path) -> None:
+    rec_dir = tmp_path / "recordings"
+    rec_dir.mkdir()
+    keep_mp3 = rec_dir / "keep.mp3"
+    orphan_mp3 = rec_dir / "orphan.mp3"
+    orphan_mp4 = rec_dir / "orphan.mp4"
+    tmp_wav = rec_dir / "_tmp_stale.wav"
+    tmp_mp4 = rec_dir / "_tmp_stale.mp4"
+    note_txt = rec_dir / "notes.txt"
+    subdir = rec_dir / "nested"
+    subdir.mkdir()
+    for f in (keep_mp3, orphan_mp3, orphan_mp4, tmp_wav, tmp_mp4, note_txt):
+        f.write_bytes(b"data")
+
+    # include_temp=False leaves _tmp_* untouched while removing untracked clips
+    swept = sweep_recordings_dir(rec_dir, keep_paths=[str(keep_mp3)], include_temp=False)
+    assert len(swept) == 2
+    assert keep_mp3.exists()
+    assert not orphan_mp3.exists()
+    assert not orphan_mp4.exists()
+    assert tmp_wav.exists() and tmp_mp4.exists()
+    assert note_txt.exists() and subdir.exists()
+
+    # include_temp=True removes stale temp files while still preserving keep_paths/non-media
+    swept_temp = sweep_recordings_dir(rec_dir, keep_paths=[str(keep_mp3)], include_temp=True)
+    assert len(swept_temp) == 2
+    assert not tmp_wav.exists() and not tmp_mp4.exists()
+    assert keep_mp3.exists() and note_txt.exists() and subdir.exists()
