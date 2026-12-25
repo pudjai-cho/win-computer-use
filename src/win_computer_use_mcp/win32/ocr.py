@@ -3,23 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-import json
-import logging
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
-import threading
 from typing import Any
 
 import mss
 from PIL import Image
 
-from .dpi import region_normalized_to_screen, resolve_monitor
-from .windows import get_foreground_window_info, get_window_rect
-
-logger = logging.getLogger(__name__)
-_CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+from ._ps_worker import PersistentPowerShellWorker
+from .geometry import rect_to_normalized_box, resolve_capture_rect
 
 _PS_OCR_LOOP = r"""
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
@@ -108,29 +100,6 @@ def _union_rect(words: Sequence[dict[str, Any]]) -> tuple[float, float, float, f
     return x1, y1, max(1.0, x2 - x1), max(1.0, y2 - y1)
 
 
-def _to_normalized_box(
-    x: float,
-    y: float,
-    w: float,
-    h: float,
-    origin_x: float,
-    origin_y: float,
-    mon: dict[str, int],
-) -> dict[str, Any]:
-    mw = max(1.0, float(mon["width"]))
-    mh = max(1.0, float(mon["height"]))
-    ml = float(mon["left"])
-    mt = float(mon["top"])
-    nx = round(((origin_x + x - ml) / mw) * 1000.0, 1)
-    ny = round(((origin_y + y - mt) / mh) * 1000.0, 1)
-    nw = round((w / mw) * 1000.0, 1)
-    nh = round((h / mh) * 1000.0, 1)
-    return {
-        "rect_normalized": {"x": nx, "y": ny, "width": nw, "height": nh},
-        "center": [round(nx + nw / 2.0, 1), round(ny + nh / 2.0, 1)],
-    }
-
-
 def _find_matching_spans(line: dict[str, Any], needle: str) -> list[dict[str, Any]]:
     """Return tight word-span matches inside an OCR line for a case-insensitive query."""
     words = line.get("words") or []
@@ -166,80 +135,16 @@ def _find_matching_spans(line: dict[str, Any], needle: str) -> list[dict[str, An
     return matches
 
 
-def _resolve_ocr_rect(
-    monitor: str = "active",
-    hwnd: int | None = None,
-    window_only: bool = False,
-    region: Sequence[float] | None = None,
-) -> tuple[dict[str, int], dict[str, int]]:
-    mon = resolve_monitor(monitor)
-    if region is not None:
-        return mon, region_normalized_to_screen(region, mon)
-    if hwnd or window_only:
-        fg = get_foreground_window_info()
-        target_hwnd = int(hwnd) if hwnd else (int(fg["hwnd"]) if fg else 0)
-        if target_hwnd:
-            wrect = get_window_rect(target_hwnd)
-            if wrect is not None:
-                ml, mt = int(mon["left"]), int(mon["top"])
-                mr, mb = ml + int(mon["width"]), mt + int(mon["height"])
-                left = max(ml, wrect["left"])
-                top = max(mt, wrect["top"])
-                right = min(mr, wrect["left"] + wrect["width"])
-                bottom = min(mb, wrect["top"] + wrect["height"])
-                if right > left and bottom > top:
-                    return mon, {"left": left, "top": top, "width": right - left, "height": bottom - top}
-    return mon, {
-        "left": int(mon["left"]),
-        "top": int(mon["top"]),
-        "width": int(mon["width"]),
-        "height": int(mon["height"]),
-    }
-
-
 class WindowsOCR:
     """Thread-safe offline WinRT OCR worker (`Windows.Media.Ocr`)."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._proc: subprocess.Popen[bytes] | None = None
-
-    def _ensure_started(self) -> subprocess.Popen[bytes] | None:
-        if sys.platform != "win32":
-            return None
-        if self._proc is not None and self._proc.poll() is None:
-            return self._proc
-        try:
-            self._proc = subprocess.Popen(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PS_OCR_LOOP],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                creationflags=_CREATE_NO_WINDOW,
-            )
-            return self._proc
-        except Exception as exc:
-            logger.warning("Failed to start WinRT OCR worker: %s", exc)
-            return None
+        self._worker = PersistentPowerShellWorker(_PS_OCR_LOOP, "Windows OCR", capture_stdout=True)
 
     def ocr_image_file(self, image_path: Path) -> dict[str, Any]:
         """Run OCR directly on a local PNG/image file and return raw line/word geometry."""
         resolved = str(Path(image_path).resolve())
-        with self._lock:
-            proc = self._ensure_started()
-            if proc is None or proc.stdin is None or proc.stdout is None:
-                return {"ok": False, "error": "Windows OCR worker unavailable"}
-            try:
-                proc.stdin.write((json.dumps({"path": resolved}) + "\n").encode("utf-8"))
-                proc.stdin.flush()
-                line = proc.stdout.readline().decode("utf-8", errors="replace").strip()
-                if not line:
-                    self._close_locked()
-                    return {"ok": False, "error": "OCR worker exited unexpectedly"}
-                return json.loads(line)
-            except Exception as exc:
-                self._close_locked()
-                return {"ok": False, "error": f"OCR query failed: {exc}"}
+        return self._worker.request({"path": resolved})
 
     def ocr_capture(
         self,
@@ -251,7 +156,7 @@ class WindowsOCR:
         max_results: int = 100,
     ) -> dict[str, Any]:
         """Capture screen/window/region and return OCR lines (and exact query matches) in 0..1000 coords."""
-        mon, capture_rect = _resolve_ocr_rect(
+        mon, capture_rect, _ = resolve_capture_rect(
             monitor=monitor, hwnd=hwnd, window_only=window_only, region=region
         )
         with tempfile.TemporaryDirectory(prefix="wcu_ocr_") as td:
@@ -279,12 +184,12 @@ class WindowsOCR:
             if not words:
                 continue
             lx, ly, lw, lh = _union_rect(words)
-            norm_box = _to_normalized_box(lx, ly, lw, lh, origin_x, origin_y, mon)
+            norm_box = rect_to_normalized_box(lx, ly, lw, lh, mon, origin_x=origin_x, origin_y=origin_y)
             lines_out.append({"text": str(line.get("text") or ""), **norm_box})
             if needle:
                 for span in _find_matching_spans(line, needle):
                     sx, sy, sw, sh = span["rect"]
-                    sbox = _to_normalized_box(sx, sy, sw, sh, origin_x, origin_y, mon)
+                    sbox = rect_to_normalized_box(sx, sy, sw, sh, mon, origin_x=origin_x, origin_y=origin_y)
                     matches_out.append(
                         {
                             "text": span["text"],
@@ -314,26 +219,5 @@ class WindowsOCR:
             result["lines"] = lines_out[:cap_limit]
         return result
 
-    def _close_locked(self) -> None:
-        proc = self._proc
-        self._proc = None
-        if proc is None:
-            return
-        try:
-            if proc.stdin is not None and not proc.stdin.closed:
-                proc.stdin.write(b'{"cmd":"quit"}\n')
-                proc.stdin.flush()
-                proc.stdin.close()
-        except Exception:
-            pass
-        try:
-            proc.wait(timeout=1.5)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-
     def close(self) -> None:
-        with self._lock:
-            self._close_locked()
+        self._worker.close()

@@ -6,7 +6,7 @@ import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
 
-from .overlay import hex_to_colorref
+from ._gdi_window import hex_to_colorref
 
 TRACK_BORDER_HEX = "#1E293B"
 TRACK_BG_HEX = "#0F172A"

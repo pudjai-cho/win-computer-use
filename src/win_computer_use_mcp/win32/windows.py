@@ -28,6 +28,26 @@ _IGNORED_CLASSES = {
 }
 
 _EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+_KERNEL32: ctypes.WinDLL | None = None
+
+
+def _get_kernel32() -> ctypes.WinDLL:
+    global _KERNEL32
+    if _KERNEL32 is None:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        _KERNEL32 = k32
+    return _KERNEL32
 
 
 def _is_window_cloaked(hwnd: int) -> bool:
@@ -68,22 +88,11 @@ def get_window_process_name(hwnd: int) -> str:
         return ""
     try:
         user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = _get_kernel32()
         pid = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
         if not pid.value:
             return ""
-        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.QueryFullProcessImageNameW.argtypes = [
-            wintypes.HANDLE,
-            wintypes.DWORD,
-            wintypes.LPWSTR,
-            ctypes.POINTER(wintypes.DWORD),
-        ]
-        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
         if not handle:
             return ""

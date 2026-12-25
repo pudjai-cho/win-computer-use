@@ -6,7 +6,7 @@ import time
 from typing import Any, Literal
 
 from mcp.server.mcpserver import Context, MCPServer
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult
 from pydantic import BaseModel, ConfigDict
 
 from ..app import (
@@ -15,7 +15,6 @@ from ..app import (
     cleanup_read_clips,
     ensure_session_active,
     get_app,
-    json_response,
 )
 from ..media import grab_thumbnail, resolve_capture_rect
 from ..win32 import (
@@ -34,10 +33,13 @@ from ..win32 import (
     show_click_pulse,
     window_op,
 )
-from ._common import format_maybe_screenshot, poll_for_change
+from ._common import MouseOps, execute_mouse_op, format_maybe_screenshot, poll_for_change, text_result
 
 MAX_SEQUENCE_STEPS = 15
 NON_MUTATING_OPS = frozenset({"focus", "wait", "wait_for_change"})
+MOUSE_OPS = frozenset(
+    {"move", "click", "double_click", "right_click", "middle_click", "drag", "scroll"}
+)
 
 StepOp = Literal[
     "click",
@@ -193,13 +195,194 @@ def _blocked_payload(
     return payload
 
 
-def _should_stop_keys(app: AppContext) -> bool:
-    return (
-        app.state.paused
-        or app.state.cancelled_by_user
-        or app.state.recording_mode is not None
-        or app.state.encoding_in_progress
+def _current_mouse_ops() -> MouseOps:
+    """Bind module-level symbols at call time so monkeypatches in tests take effect."""
+    return MouseOps(
+        resolve_monitor=resolve_monitor,
+        normalized_to_screen=normalized_to_screen,
+        get_cursor_pos=get_cursor_pos,
+        mouse_move=mouse_move,
+        mouse_click=mouse_click,
+        mouse_drag=mouse_drag,
+        mouse_scroll=mouse_scroll,
+        show_click_pulse=show_click_pulse,
     )
+
+
+def _capture_before_thumb(
+    *,
+    monitor: str,
+    hwnd: int | None,
+    window_only: bool,
+    region: list[float] | None,
+) -> Any:
+    try:
+        _, rect, _ = resolve_capture_rect(
+            monitor=monitor,
+            hwnd=hwnd,
+            window_only=window_only,
+            region=region,
+        )
+        return grab_thumbnail(rect)
+    except Exception:
+        return None
+
+
+def _run_step(
+    app: AppContext,
+    step: ActionStep,
+    idx: int,
+    *,
+    eff_mon: str,
+    eff_win_only: bool,
+    eff_hwnd: int | None,
+    eff_require_change: bool,
+) -> tuple[dict[str, Any], int | None, str | None, dict[str, Any] | None]:
+    """Execute one sequence step. Returns `(step_res, new_hwnd, stop_reason, interrupt_res)`."""
+    step_res: dict[str, Any] = {"index": idx, "op": step.op, "ok": True}
+    new_hwnd: int | None = None
+
+    if step.op in MOUSE_OPS:
+        fields, _mon, err = execute_mouse_op(
+            step.op,
+            x=step.x,
+            y=step.y,
+            x2=step.x2,
+            y2=step.y2,
+            scroll_delta=step.scroll_delta,
+            scroll_x=step.scroll_x,
+            modifiers=step.modifiers,
+            duration_ms=step.duration_ms,
+            monitor=eff_mon,
+            click_feedback=app.config.click_feedback,
+            ops=_current_mouse_ops(),
+        )
+        step_res.update(fields)
+        if err is not None:
+            step_res["ok"] = False
+            step_res["error"] = err
+            return step_res, None, "step_error", None
+        return step_res, None, None, None
+
+    if step.op == "type":
+        keyboard_type(step.text)
+        step_res["length"] = len(step.text)
+    elif step.op == "press":
+        sent = keyboard_press(
+            step.keys,
+            repeat=step.repeat,
+            should_stop=app.state.should_stop_input,
+        )
+        step_res["keys"] = step.keys
+        step_res["repeat_sent"] = sent
+    elif step.op == "hotkey":
+        keyboard_hotkey(step.keys)
+        step_res["keys"] = step.keys
+    elif step.op == "paste":
+        res = paste_text(step.text)
+        step_res.update(res)
+        if not res.get("ok"):
+            step_res["ok"] = False
+            return step_res, None, "step_error", None
+    elif step.op == "clipboard_set":
+        res = set_clipboard_text(step.text)
+        step_res.update(res)
+        if not res.get("ok"):
+            step_res["ok"] = False
+            return step_res, None, "step_error", None
+    elif step.op == "focus":
+        res = window_op(
+            action="focus",
+            hwnd=step.hwnd,
+            title=step.title,
+            process=step.process,
+        )
+        step_res.update(res)
+        if not res.get("ok"):
+            step_res["ok"] = False
+            return step_res, None, "step_error", None
+        win_info = res.get("window")
+        if isinstance(win_info, dict) and win_info.get("hwnd"):
+            new_hwnd = int(win_info["hwnd"])
+    elif step.op == "wait":
+        wait_res = app.state.interruptible_wait(step.seconds)
+        if wait_res.get("status") != "completed":
+            return step_res, None, None, wait_res
+        step_res["elapsed_sec"] = wait_res.get("elapsed_sec")
+    elif step.op == "wait_for_change":
+        change_res, int_res = poll_for_change(
+            app,
+            timeout_sec=step.timeout_sec if step.timeout_sec is not None else 3.0,
+            threshold=step.threshold,
+            settle_ms=step.settle_ms,
+            monitor=eff_mon,
+            hwnd=eff_hwnd,
+            window_only=eff_win_only,
+            region=step.region,
+        )
+        if int_res is not None:
+            return step_res, None, None, int_res
+        step_res["status"] = change_res["status"]
+        step_res["changed"] = change_res["changed"]
+        step_res["diff_pct"] = change_res["diff_pct"]
+        step_res["elapsed_sec"] = change_res["elapsed_sec"]
+        if eff_require_change and not change_res["changed"]:
+            step_res["ok"] = False
+            return step_res, None, "no_change", None
+
+    return step_res, new_hwnd, None, None
+
+
+def _verify_step_change(
+    app: AppContext,
+    step: ActionStep,
+    step_res: dict[str, Any],
+    *,
+    before_thumb: Any,
+    eff_mon: str,
+    eff_hwnd: int | None,
+    eff_win_only: bool,
+) -> tuple[str | None, dict[str, Any] | None]:
+    change_res, int_res = poll_for_change(
+        app,
+        timeout_sec=step.timeout_sec if step.timeout_sec is not None else 0.8,
+        threshold=step.threshold,
+        settle_ms=0,
+        monitor=eff_mon,
+        hwnd=eff_hwnd,
+        window_only=eff_win_only,
+        region=step.region,
+        base_thumb=before_thumb,
+    )
+    if int_res is not None:
+        return None, int_res
+    step_res["screen_changed"] = change_res["changed"]
+    step_res["diff_pct"] = change_res["diff_pct"]
+    if not change_res["changed"]:
+        step_res["ok"] = False
+        return "no_change", None
+    return None, None
+
+
+def _sleep_between_steps(
+    app: AppContext,
+    step: ActionStep,
+    default_delay_ms: int,
+) -> dict[str, Any] | None:
+    if step.delay_after_ms is not None:
+        delay_ms = max(0, min(5000, int(step.delay_after_ms)))
+    elif step.op in ("wait", "wait_for_change"):
+        delay_ms = 0
+    else:
+        delay_ms = max(0, min(5000, int(default_delay_ms)))
+
+    if delay_ms >= 50:
+        wait_res = app.state.interruptible_wait(delay_ms / 1000.0)
+        if wait_res.get("status") != "completed":
+            return wait_res
+    elif delay_ms > 0:
+        time.sleep(delay_ms / 1000.0)
+    return None
 
 
 def execute_action_sequence(
@@ -216,7 +399,7 @@ def execute_action_sequence(
 ) -> CallToolResult:
     blocked = app.state.cancel_blocker()
     if blocked is not None:
-        return CallToolResult(content=[TextContent(type="text", text=json_response(blocked))])
+        return text_result(blocked)
 
     err = validate_steps(steps)
     if err is not None:
@@ -228,7 +411,7 @@ def execute_action_sequence(
             "results": [],
         }
         cleanup_and_attach_pending(payload, app)
-        return CallToolResult(content=[TextContent(type="text", text=json_response(payload))])
+        return text_result(payload)
 
     ensure_session_active(app)
     cleanup_read_clips(app)
@@ -242,23 +425,10 @@ def execute_action_sequence(
 
     with app.state.track_working(f"sequence 1/{total}", hold_sec=app.config.working_hold_sec):
         for idx, step in enumerate(steps):
-            is_mutating = step.op not in NON_MUTATING_OPS
-            blocked = app.state.guard_action(mutating=is_mutating)
+            blocked = app.state.guard_action(mutating=(step.op not in NON_MUTATING_OPS))
             if blocked is not None:
-                return CallToolResult(
-                    content=[
-                        TextContent(
-                            type="text",
-                            text=json_response(
-                                _blocked_payload(
-                                    blocked,
-                                    results=results,
-                                    total=total,
-                                    stopped_at=idx,
-                                )
-                            ),
-                        )
-                    ]
+                return text_result(
+                    _blocked_payload(blocked, results=results, total=total, stopped_at=idx)
                 )
 
             with app.state.track_working(
@@ -273,221 +443,55 @@ def execute_action_sequence(
                     if step.require_change is None
                     else bool(step.require_change)
                 )
-
-                before_thumb = None
-                if eff_require_change and step.op != "wait_for_change":
-                    try:
-                        _, rect, _ = resolve_capture_rect(
-                            monitor=eff_mon,
-                            hwnd=eff_hwnd,
-                            window_only=eff_win_only,
-                            region=step.region,
-                        )
-                        before_thumb = grab_thumbnail(rect)
-                    except Exception:
-                        before_thumb = None
-
-                step_res: dict[str, Any] = {"index": idx, "op": step.op, "ok": True}
-
-                if step.op in (
-                    "move",
-                    "click",
-                    "double_click",
-                    "right_click",
-                    "middle_click",
-                    "drag",
-                    "scroll",
-                ):
-                    mon = resolve_monitor(eff_mon)
-                    if step.x is not None and step.y is not None:
-                        px, py = normalized_to_screen(step.x, step.y, mon)
-                        mouse_move(px, py)
-                        step_res["screen_pos"] = {"x": px, "y": py}
-                        step_res["normalized_pos"] = {"x": step.x, "y": step.y}
-                    else:
-                        px, py = get_cursor_pos()
-
-                    if step.modifiers:
-                        step_res["modifiers"] = step.modifiers
-
-                    if step.op == "click":
-                        if app.config.click_feedback:
-                            show_click_pulse(px, py, button="left")
-                        mouse_click("left", clicks=1, modifiers=step.modifiers)
-                    elif step.op == "double_click":
-                        if app.config.click_feedback:
-                            show_click_pulse(px, py, button="left")
-                        mouse_click("left", clicks=2, modifiers=step.modifiers)
-                    elif step.op == "right_click":
-                        if app.config.click_feedback:
-                            show_click_pulse(px, py, button="right")
-                        mouse_click("right", clicks=1, modifiers=step.modifiers)
-                    elif step.op == "middle_click":
-                        if app.config.click_feedback:
-                            show_click_pulse(px, py, button="middle")
-                        mouse_click("middle", clicks=1, modifiers=step.modifiers)
-                    elif step.op == "drag":
-                        assert step.x2 is not None and step.y2 is not None
-                        px2, py2 = normalized_to_screen(step.x2, step.y2, mon)
-                        mouse_drag(
-                            px, py, px2, py2,
-                            duration_ms=step.duration_ms,
-                            modifiers=step.modifiers,
-                        )
-                        step_res["end_screen_pos"] = {"x": px2, "y": py2}
-                        step_res["end_normalized_pos"] = {"x": step.x2, "y": step.y2}
-                    elif step.op == "scroll":
-                        mouse_scroll(delta_y=step.scroll_delta, delta_x=step.scroll_x)
-                        step_res["scroll_delta"] = step.scroll_delta
-                        step_res["scroll_x"] = step.scroll_x
-
-                elif step.op == "type":
-                    keyboard_type(step.text)
-                    step_res["length"] = len(step.text)
-
-                elif step.op == "press":
-                    sent = keyboard_press(
-                        step.keys,
-                        repeat=step.repeat,
-                        should_stop=lambda: _should_stop_keys(app),
-                    )
-                    step_res["keys"] = step.keys
-                    step_res["repeat_sent"] = sent
-
-                elif step.op == "hotkey":
-                    keyboard_hotkey(step.keys)
-                    step_res["keys"] = step.keys
-
-                elif step.op == "paste":
-                    res = paste_text(step.text)
-                    step_res.update(res)
-                    if not res.get("ok"):
-                        step_res["ok"] = False
-                        results.append(step_res)
-                        stop_reason = "step_error"
-                        stopped_at = idx
-                        break
-
-                elif step.op == "clipboard_set":
-                    res = set_clipboard_text(step.text)
-                    step_res.update(res)
-                    if not res.get("ok"):
-                        step_res["ok"] = False
-                        results.append(step_res)
-                        stop_reason = "step_error"
-                        stopped_at = idx
-                        break
-
-                elif step.op == "focus":
-                    res = window_op(
-                        action="focus",
-                        hwnd=step.hwnd,
-                        title=step.title,
-                        process=step.process,
-                    )
-                    step_res.update(res)
-                    if not res.get("ok"):
-                        step_res["ok"] = False
-                        results.append(step_res)
-                        stop_reason = "step_error"
-                        stopped_at = idx
-                        break
-                    win_info = res.get("window")
-                    if isinstance(win_info, dict) and win_info.get("hwnd"):
-                        active_hwnd = int(win_info["hwnd"])
-
-                elif step.op == "wait":
-                    wait_res = app.state.interruptible_wait(step.seconds)
-                    if wait_res.get("status") != "completed":
-                        return CallToolResult(
-                            content=[
-                                TextContent(
-                                    type="text",
-                                    text=json_response(
-                                        _interrupt_payload(
-                                            wait_res,
-                                            results=results,
-                                            total=total,
-                                            stopped_at=idx,
-                                        )
-                                    ),
-                                )
-                            ]
-                        )
-                    step_res["elapsed_sec"] = wait_res.get("elapsed_sec")
-
-                elif step.op == "wait_for_change":
-                    change_res, int_res = poll_for_change(
-                        app,
-                        timeout_sec=step.timeout_sec if step.timeout_sec is not None else 3.0,
-                        threshold=step.threshold,
-                        settle_ms=step.settle_ms,
+                before_thumb = (
+                    _capture_before_thumb(
                         monitor=eff_mon,
                         hwnd=eff_hwnd,
                         window_only=eff_win_only,
                         region=step.region,
                     )
-                    if int_res is not None:
-                        return CallToolResult(
-                            content=[
-                                TextContent(
-                                    type="text",
-                                    text=json_response(
-                                        _interrupt_payload(
-                                            int_res,
-                                            results=results,
-                                            total=total,
-                                            stopped_at=idx,
-                                        )
-                                    ),
-                                )
-                            ]
-                        )
-                    step_res["status"] = change_res["status"]
-                    step_res["changed"] = change_res["changed"]
-                    step_res["diff_pct"] = change_res["diff_pct"]
-                    step_res["elapsed_sec"] = change_res["elapsed_sec"]
-                    if eff_require_change and not change_res["changed"]:
-                        step_res["ok"] = False
-                        results.append(step_res)
-                        stop_reason = "no_change"
-                        stopped_at = idx
-                        break
+                    if eff_require_change and step.op != "wait_for_change"
+                    else None
+                )
+
+                step_res, new_hwnd, step_stop, int_res = _run_step(
+                    app,
+                    step,
+                    idx,
+                    eff_mon=eff_mon,
+                    eff_win_only=eff_win_only,
+                    eff_hwnd=eff_hwnd,
+                    eff_require_change=eff_require_change,
+                )
+                if int_res is not None:
+                    return text_result(
+                        _interrupt_payload(int_res, results=results, total=total, stopped_at=idx)
+                    )
+                if new_hwnd is not None:
+                    active_hwnd = new_hwnd
+                if step_stop is not None:
+                    results.append(step_res)
+                    stop_reason = step_stop
+                    stopped_at = idx
+                    break
 
                 if eff_require_change and step.op != "wait_for_change" and before_thumb is not None:
-                    change_res, int_res = poll_for_change(
+                    verify_stop, int_res = _verify_step_change(
                         app,
-                        timeout_sec=step.timeout_sec if step.timeout_sec is not None else 0.8,
-                        threshold=step.threshold,
-                        settle_ms=0,
-                        monitor=eff_mon,
-                        hwnd=eff_hwnd,
-                        window_only=eff_win_only,
-                        region=step.region,
-                        base_thumb=before_thumb,
+                        step,
+                        step_res,
+                        before_thumb=before_thumb,
+                        eff_mon=eff_mon,
+                        eff_hwnd=eff_hwnd,
+                        eff_win_only=eff_win_only,
                     )
                     if int_res is not None:
-                        return CallToolResult(
-                            content=[
-                                TextContent(
-                                    type="text",
-                                    text=json_response(
-                                        _interrupt_payload(
-                                            int_res,
-                                            results=results,
-                                            total=total,
-                                            stopped_at=idx,
-                                        )
-                                    ),
-                                )
-                            ]
+                        return text_result(
+                            _interrupt_payload(int_res, results=results, total=total, stopped_at=idx)
                         )
-                    step_res["screen_changed"] = change_res["changed"]
-                    step_res["diff_pct"] = change_res["diff_pct"]
-                    if not change_res["changed"]:
-                        step_res["ok"] = False
+                    if verify_stop is not None:
                         results.append(step_res)
-                        stop_reason = "no_change"
+                        stop_reason = verify_stop
                         stopped_at = idx
                         break
 
@@ -495,51 +499,22 @@ def execute_action_sequence(
                 last_op = step.op
 
             if idx < total - 1 and stop_reason is None:
-                if step.delay_after_ms is not None:
-                    delay_ms = max(0, min(5000, int(step.delay_after_ms)))
-                elif step.op in ("wait", "wait_for_change"):
-                    delay_ms = 0
-                else:
-                    delay_ms = max(0, min(5000, int(default_delay_ms)))
-
-                if delay_ms >= 50:
-                    wait_res = app.state.interruptible_wait(delay_ms / 1000.0)
-                    if wait_res.get("status") != "completed":
-                        return CallToolResult(
-                            content=[
-                                TextContent(
-                                    type="text",
-                                    text=json_response(
-                                        _interrupt_payload(
-                                            wait_res,
-                                            results=results,
-                                            total=total,
-                                            stopped_at=idx + 1,
-                                        )
-                                    ),
-                                )
-                            ]
-                        )
-                elif delay_ms > 0:
-                    time.sleep(delay_ms / 1000.0)
+                int_res = _sleep_between_steps(app, step, default_delay_ms)
+                if int_res is not None:
+                    return text_result(
+                        _interrupt_payload(int_res, results=results, total=total, stopped_at=idx + 1)
+                    )
 
     completed_count = sum(1 for r in results if r.get("ok"))
-    if stop_reason is None:
-        final_payload: dict[str, Any] = {
-            "ok": True,
-            "completed_count": completed_count,
-            "total_count": total,
-            "results": results,
-        }
-    else:
-        final_payload = {
-            "ok": False,
-            "completed_count": completed_count,
-            "total_count": total,
-            "stopped_at": stopped_at,
-            "stop_reason": stop_reason,
-            "results": results,
-        }
+    final_payload: dict[str, Any] = {
+        "ok": stop_reason is None,
+        "completed_count": completed_count,
+        "total_count": total,
+        "results": results,
+    }
+    if stop_reason is not None:
+        final_payload["stopped_at"] = stopped_at
+        final_payload["stop_reason"] = stop_reason
 
     final_delay_ms = (
         0 if (stop_reason is not None or last_op in ("wait", "wait_for_change")) else after_delay_ms

@@ -14,6 +14,7 @@ import threading
 from ..config import ComputerUseConfig
 from ..state import SessionState
 from ..win32 import parse_key_token
+from ..win32._gdi_window import post_thread_quit
 from .beeps import play_beep
 from .ffmpeg import delete_recording_files
 from .recorder import MediaRecorder
@@ -25,7 +26,6 @@ WM_KEYDOWN = 0x0100
 WM_KEYUP = 0x0101
 WM_SYSKEYDOWN = 0x0104
 WM_SYSKEYUP = 0x0105
-WM_QUIT = 0x0012
 PM_NOREMOVE = 0x0000
 
 ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
@@ -101,18 +101,6 @@ def parse_hotkey_spec(
             sorted(fallback_modifiers),
         )
         return HotkeySpec(vk=fallback_vk, modifiers=fallback_modifiers)
-
-
-def _post_thread_quit(thread_id: int) -> None:
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    user32.PostThreadMessageW.argtypes = [
-        wintypes.DWORD,
-        wintypes.UINT,
-        wintypes.WPARAM,
-        wintypes.LPARAM,
-    ]
-    user32.PostThreadMessageW.restype = wintypes.BOOL
-    user32.PostThreadMessageW(wintypes.DWORD(thread_id), WM_QUIT, 0, 0)
 
 
 def _get_active_modifiers(user32: object) -> frozenset[str]:
@@ -276,8 +264,10 @@ class HotkeyManager:
                 logger.error("Hotkey command error (%s %s): %s", event, action, exc)
 
     def _hook_loop(self) -> None:
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentThreadId.argtypes = []
+        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
         user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
         user32.CallNextHookEx.restype = LRESULT
         user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
@@ -286,6 +276,13 @@ class HotkeyManager:
         user32.UnhookWindowsHookEx.restype = wintypes.BOOL
         user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
         user32.GetAsyncKeyState.restype = wintypes.SHORT
+        user32.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT]
+        user32.PeekMessageW.restype = wintypes.BOOL
+        user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+        user32.GetMessageW.restype = wintypes.BOOL
+        user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+        user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+        user32.DispatchMessageW.restype = LRESULT
 
         self._hook_thread_id = int(kernel32.GetCurrentThreadId())
         msg = wintypes.MSG()
@@ -384,7 +381,7 @@ class HotkeyManager:
         tid = self._hook_thread_id
         if sys.platform == "win32" and tid:
             try:
-                _post_thread_quit(tid)
+                post_thread_quit(tid)
             except Exception:
                 pass
         if hook_thread is not None and threading.current_thread() is not hook_thread:

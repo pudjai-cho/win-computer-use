@@ -5,33 +5,31 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 import threading
 import time
 from typing import Any, Literal
 
+from .guidance_queue import GuidanceClip, GuidanceQueue
+
+__all__ = ["GuidanceClip", "SessionState", "utc_now_iso"]
+
+_CANCELLED_TASK_MSG = (
+    "User pressed the Stop hotkey (Shift+F10) to cancel all current tasks. "
+    "Abandon the previous task immediately and call wait_for_guidance() to "
+    "wait for a new F8/F9 recording (or start_session() only if the user "
+    "gives a new task in chat)."
+)
+_CANCELLED_WAIT_MSG = (
+    "User pressed the Stop hotkey to cancel all current tasks. "
+    "Abandon the current task immediately and call "
+    "wait_for_guidance() to wait for a new F8/F9 recording."
+)
+_READ_GUIDANCE_MSG = "Call read_file on each path in pending_guidance before acting."
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-@dataclass(frozen=True)
-class GuidanceClip:
-    id: str
-    kind: Literal["audio", "video"]
-    path: str
-    duration_sec: float
-    created_at: str
-    monitor: dict[str, Any] | None = None
-    note: str = ""
-    audio_peak_db: float | None = None
-    audio_rms_db: float | None = None
-    audio_silent: bool = False
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
 
 
 class SessionState:
@@ -39,7 +37,6 @@ class SessionState:
 
     def __init__(self, max_recent: int = 20) -> None:
         self._cond = threading.Condition()
-        self._max_recent = max_recent
         self.paused: bool = False
         self.guide_only: bool = False
         self.cancelled_by_user: bool = False
@@ -50,9 +47,7 @@ class SessionState:
         self._recording_audio_level: float = 0.0
         self._recording_audio_peak: float = 0.0
         self._recording_had_signal: bool = False
-        self._pending: list[GuidanceClip] = []
-        self._delivered: dict[str, tuple[GuidanceClip, float]] = {}
-        self._recent: list[GuidanceClip] = []
+        self._clips = GuidanceQueue(max_recent=max_recent)
         self._working_depth: int = 0
         self._working_until: float = 0.0
         self._working_detail: str = ""
@@ -62,6 +57,61 @@ class SessionState:
         self.session_active: bool = False
         self.last_activity_at: float = 0.0
         self._listeners: list[Callable[[], None]] = []
+
+    def _reset_recording_metrics_locked(self) -> None:
+        self._recording_started_at = 0.0
+        self._recording_audio_level = 0.0
+        self._recording_audio_peak = 0.0
+        self._recording_had_signal = False
+
+    def _reset_working_locked(self) -> None:
+        self._working_depth = 0
+        self._working_until = 0.0
+        self._working_detail = ""
+
+    def _snapshot_listeners_locked(self) -> list[Callable[[], None]]:
+        return list(self._listeners)
+
+    def _notify_listeners(self, callbacks: list[Callable[[], None]]) -> None:
+        for cb in callbacks:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def _wait_recording_idle_locked(self, timeout_sec: float = 60.0) -> None:
+        deadline = time.monotonic() + max(0.1, timeout_sec)
+        while self.recording_mode is not None or self.encoding_in_progress:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self._cond.wait(timeout=remaining)
+
+    def _enter_listening_locked(self) -> tuple[int, list[Callable[[], None]]]:
+        self._listen_epoch += 1
+        self._listening = True
+        self._explicit_ready = False
+        self._working_until = 0.0
+        self._working_detail = ""
+        self.last_activity_at = time.monotonic()
+        self._cond.notify_all()
+        return self._listen_epoch, self._snapshot_listeners_locked()
+
+    def _exit_listening_locked(
+        self, my_epoch: int, received: bool
+    ) -> list[Callable[[], None]]:
+        updated = False
+        if self._listen_epoch == my_epoch:
+            self._listening = False
+            updated = True
+        now = time.monotonic()
+        self.last_activity_at = now
+        if received:
+            self._explicit_ready = False
+            self._working_until = now + 8.0
+            self._working_detail = "reading guidance"
+            updated = True
+        return self._snapshot_listeners_locked() if updated else []
 
     def activate_session(self, guide_only: bool | None = None) -> bool:
         """Mark session active (border visible + hotkeys active)."""
@@ -119,13 +169,8 @@ class SessionState:
             self._listening = False
             self._explicit_ready = False
             self._listen_epoch += 1
-            self._recording_started_at = 0.0
-            self._recording_audio_level = 0.0
-            self._recording_audio_peak = 0.0
-            self._recording_had_signal = False
-            self._working_depth = 0
-            self._working_until = 0.0
-            self._working_detail = ""
+            self._reset_recording_metrics_locked()
+            self._reset_working_locked()
             self._cond.notify_all()
             listeners = self._snapshot_listeners_locked()
         if changed or was_listening:
@@ -138,23 +183,23 @@ class SessionState:
             self.cancelled_by_user = True
             self.paused = False
             self._explicit_ready = False
-            self._recording_started_at = 0.0
-            self._recording_audio_level = 0.0
-            self._recording_audio_peak = 0.0
-            self._recording_had_signal = False
-            self._working_depth = 0
-            self._working_until = 0.0
-            self._working_detail = ""
+            self._reset_recording_metrics_locked()
+            self._reset_working_locked()
             self.last_activity_at = time.monotonic()
-            dropped = list(self._pending)
-            self._pending.clear()
-            if dropped:
-                dropped_ids = {c.id for c in dropped}
-                self._recent = [c for c in self._recent if c.id not in dropped_ids]
+            dropped = self._clips.drop_pending()
             self._cond.notify_all()
             listeners = self._snapshot_listeners_locked()
         self._notify_listeners(listeners)
         return dropped
+
+    def should_stop_input(self) -> bool:
+        """Return True when ongoing multi-step input (e.g. key repeat) must halt immediately."""
+        return (
+            self.paused
+            or self.cancelled_by_user
+            or self.recording_mode is not None
+            or self.encoding_in_progress
+        )
 
     def touch_activity(self) -> None:
         with self._cond:
@@ -198,26 +243,14 @@ class SessionState:
                 return False
             return self._listening or self.cancelled_by_user or self._explicit_ready
 
-    def _notify_listeners(self, callbacks: list[Callable[[], None]]) -> None:
-        for cb in callbacks:
-            try:
-                cb()
-            except Exception:
-                pass
-
-    def _snapshot_listeners_locked(self) -> list[Callable[[], None]]:
-        return list(self._listeners)
-
     def begin_recording(self, mode: Literal["audio", "video"]) -> bool:
         with self._cond:
             if self.recording_mode is not None:
                 return False
             now = time.monotonic()
             self.recording_mode = mode
+            self._reset_recording_metrics_locked()
             self._recording_started_at = now
-            self._recording_audio_level = 0.0
-            self._recording_audio_peak = 0.0
-            self._recording_had_signal = False
             self.last_activity_at = now
             self._cond.notify_all()
             listeners = self._snapshot_listeners_locked()
@@ -264,18 +297,12 @@ class SessionState:
         with self._cond:
             self.recording_mode = None
             self.encoding_in_progress = False
-            self._recording_started_at = 0.0
-            self._recording_audio_level = 0.0
-            self._recording_audio_peak = 0.0
-            self._recording_had_signal = False
+            self._reset_recording_metrics_locked()
             self.last_error = error
             self.last_activity_at = time.monotonic()
             if clip is not None:
                 self.cancelled_by_user = False
-                self._pending.append(clip)
-                self._recent.append(clip)
-                if len(self._recent) > self._max_recent:
-                    self._recent = self._recent[-self._max_recent :]
+                self._clips.add(clip)
             self._cond.notify_all()
             listeners = self._snapshot_listeners_locked()
         self._notify_listeners(listeners)
@@ -383,7 +410,9 @@ class SessionState:
             "mode": mode,
             "detail": self._working_detail if has_detail else "",
             "working_expires_in_sec": (
-                round(rem, 2) if (mode == "working" and self._working_depth == 0 and rem > 0.0) else None
+                round(rem, 2)
+                if (mode == "working" and self._working_depth == 0 and rem > 0.0)
+                else None
             ),
             "guide_only": self.guide_only,
         }
@@ -399,14 +428,7 @@ class SessionState:
             return self._visual_status_locked()
 
     def _drain_and_mark_delivered_locked(self) -> list[dict[str, Any]]:
-        if not self._pending:
-            return []
-        now = time.monotonic()
-        clips = list(self._pending)
-        self._pending.clear()
-        for c in clips:
-            self._delivered[c.id] = (c, now)
-        return [c.to_dict() for c in clips]
+        return self._clips.drain_to_delivered(time.monotonic())
 
     def drain_pending(self) -> list[dict[str, Any]]:
         with self._cond:
@@ -415,7 +437,7 @@ class SessionState:
     def peek_pending(self) -> list[dict[str, Any]]:
         """Non-destructive snapshot of pending clips (for strictly read-only status calls)."""
         with self._cond:
-            return [c.to_dict() for c in self._pending]
+            return self._clips.peek_pending()
 
     def pop_delivered_for_cleanup(
         self,
@@ -424,51 +446,23 @@ class SessionState:
     ) -> list[GuidanceClip]:
         """Remove delivered clips eligible for deletion (by target id/path or grace age)."""
         with self._cond:
-            if not self._delivered:
-                return []
-            popped: list[GuidanceClip] = []
-            if targets:
-                target_ids = {t.strip() for t in targets if t and t.strip()}
-                target_paths: set[str] = set()
-                for t in target_ids:
-                    try:
-                        target_paths.add(str(Path(t).resolve()).lower())
-                    except OSError:
-                        pass
-                for cid, (clip, _ts) in list(self._delivered.items()):
-                    try:
-                        clip_path_norm = str(Path(clip.path).resolve()).lower()
-                    except OSError:
-                        clip_path_norm = clip.path.lower()
-                    if cid in target_ids or clip_path_norm in target_paths:
-                        popped.append(clip)
-                        del self._delivered[cid]
-            else:
-                now = time.monotonic()
-                threshold = max(0.0, float(min_age_sec))
-                for cid, (clip, delivered_at) in list(self._delivered.items()):
-                    if (now - delivered_at) >= threshold:
-                        popped.append(clip)
-                        del self._delivered[cid]
-
-            if popped:
-                removed_ids = {c.id for c in popped}
-                self._recent = [c for c in self._recent if c.id not in removed_ids]
-            return popped
+            return self._clips.pop_delivered_for_cleanup(
+                targets=targets,
+                min_age_sec=min_age_sec,
+                now=time.monotonic(),
+            )
 
     def pending_count(self) -> int:
         with self._cond:
-            return len(self._pending)
+            return self._clips.pending_count
 
     def tracked_clip_paths(self) -> list[str]:
         with self._cond:
-            return [c.path for c in self._pending] + [
-                c.path for c, _ts in self._delivered.values()
-            ]
+            return self._clips.tracked_paths()
 
     def recent_clips(self) -> list[dict[str, Any]]:
         with self._cond:
-            return [c.to_dict() for c in self._recent]
+            return self._clips.recent_dicts()
 
     def snapshot(self) -> dict[str, Any]:
         with self._cond:
@@ -478,8 +472,8 @@ class SessionState:
                 "cancelled_by_user": self.cancelled_by_user,
                 "recording_mode": self.recording_mode,
                 "encoding_in_progress": self.encoding_in_progress,
-                "pending_count": len(self._pending),
-                "delivered_count": len(self._delivered),
+                "pending_count": self._clips.pending_count,
+                "delivered_count": self._clips.delivered_count,
                 "session_active": self.session_active,
                 "visual_mode": self._visual_status_locked()["mode"],
                 "last_error": self.last_error,
@@ -490,21 +484,14 @@ class SessionState:
             "blocked": True,
             "cancelled": True,
             "reason": "cancelled_by_user",
-            "message": (
-                "User pressed the Stop hotkey (Shift+F10) to cancel all current tasks. "
-                "Abandon the previous task immediately and call wait_for_guidance() to "
-                "wait for a new F8/F9 recording (or start_session() only if the user "
-                "gives a new task in chat)."
-            ),
+            "message": _CANCELLED_TASK_MSG,
             "pending_guidance": [],
         }
 
     def cancel_blocker(self) -> dict[str, Any] | None:
         """Return a blocker payload when the user cancelled the current task."""
         with self._cond:
-            if self.cancelled_by_user:
-                return self._cancelled_blocker_locked()
-            return None
+            return self._cancelled_blocker_locked() if self.cancelled_by_user else None
 
     def guard_action(
         self,
@@ -524,12 +511,7 @@ class SessionState:
                     "pending_guidance": self._drain_and_mark_delivered_locked(),
                 }
             if self.recording_mode is not None or self.encoding_in_progress:
-                deadline = time.monotonic() + max(0.1, wait_recording_timeout)
-                while self.recording_mode is not None or self.encoding_in_progress:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    self._cond.wait(timeout=remaining)
+                self._wait_recording_idle_locked(wait_recording_timeout)
                 if self.cancelled_by_user:
                     return self._cancelled_blocker_locked()
                 return {
@@ -541,7 +523,7 @@ class SessionState:
                     ),
                     "pending_guidance": self._drain_and_mark_delivered_locked(),
                 }
-            if not allow_when_pending and self._pending:
+            if not allow_when_pending and self._clips.has_pending:
                 return {
                     "blocked": True,
                     "reason": "pending_guidance_must_be_read_first",
@@ -565,8 +547,8 @@ class SessionState:
                 }
             return None
 
+    @staticmethod
     def _format_guidance_result(
-        self,
         *,
         received: bool,
         superseded: bool,
@@ -605,15 +587,7 @@ class SessionState:
     def wait_for_guidance(self, timeout_sec: float = 120.0) -> dict[str, Any]:
         """Block until a guidance clip arrives or timeout expires (never cuts off mid-sentence)."""
         with self._cond:
-            self._listen_epoch += 1
-            my_epoch = self._listen_epoch
-            self._listening = True
-            self._explicit_ready = False
-            self._working_until = 0.0
-            self._working_detail = ""
-            self.last_activity_at = time.monotonic()
-            self._cond.notify_all()
-            listeners = self._snapshot_listeners_locked()
+            my_epoch, listeners = self._enter_listening_locked()
         self._notify_listeners(listeners)
 
         received = False
@@ -624,7 +598,7 @@ class SessionState:
             with self._cond:
                 deadline = time.monotonic() + max(0.0, timeout_sec)
                 while True:
-                    if self._pending:
+                    if self._clips.has_pending:
                         break
                     if self._listen_epoch != my_epoch:
                         superseded = True
@@ -635,14 +609,14 @@ class SessionState:
                             ext_deadline = time.monotonic() + 60.0
                             while (
                                 (self.recording_mode is not None or self.encoding_in_progress)
-                                and not self._pending
+                                and not self._clips.has_pending
                                 and self._listen_epoch == my_epoch
                             ):
                                 ext_rem = ext_deadline - time.monotonic()
                                 if ext_rem <= 0:
                                     break
                                 self._cond.wait(timeout=ext_rem)
-                            if not self._pending and self._listen_epoch != my_epoch:
+                            if not self._clips.has_pending and self._listen_epoch != my_epoch:
                                 superseded = True
                         break
                     self._cond.wait(timeout=remaining)
@@ -651,29 +625,13 @@ class SessionState:
                     received = bool(clips)
                 paused = self.paused
         finally:
-            listeners = []
             with self._cond:
-                updated = False
-                if self._listen_epoch == my_epoch:
-                    self._listening = False
-                    updated = True
-                now = time.monotonic()
-                self.last_activity_at = now
-                if received:
-                    self._explicit_ready = False
-                    self._working_until = now + 8.0
-                    self._working_detail = "reading guidance"
-                    updated = True
-                if updated:
-                    listeners = self._snapshot_listeners_locked()
+                listeners = self._exit_listening_locked(my_epoch, received)
             if listeners:
                 self._notify_listeners(listeners)
 
         return self._format_guidance_result(
-            received=received,
-            superseded=superseded,
-            paused=paused,
-            clips=clips,
+            received=received, superseded=superseded, paused=paused, clips=clips
         )
 
     async def wait_for_guidance_async(self, timeout_sec: float = 120.0) -> dict[str, Any]:
@@ -688,16 +646,9 @@ class SessionState:
                 pass
 
         with self._cond:
-            self._listen_epoch += 1
-            my_epoch = self._listen_epoch
-            self._listening = True
-            self._explicit_ready = False
-            self._working_until = 0.0
-            self._working_detail = ""
-            self.last_activity_at = time.monotonic()
+            my_epoch, listeners = self._enter_listening_locked()
             if _on_change not in self._listeners:
                 self._listeners.append(_on_change)
-            self._cond.notify_all()
             listeners = self._snapshot_listeners_locked()
         self._notify_listeners(listeners)
 
@@ -710,7 +661,7 @@ class SessionState:
             ext_deadline: float | None = None
             while True:
                 with self._cond:
-                    if self._pending:
+                    if self._clips.has_pending:
                         clips = self._drain_and_mark_delivered_locked()
                         received = bool(clips)
                         paused = self.paused
@@ -739,30 +690,36 @@ class SessionState:
                     pass
         finally:
             self.remove_listener(_on_change)
-            listeners = []
             with self._cond:
-                updated = False
-                if self._listen_epoch == my_epoch:
-                    self._listening = False
-                    updated = True
-                now = time.monotonic()
-                self.last_activity_at = now
-                if received:
-                    self._explicit_ready = False
-                    self._working_until = now + 8.0
-                    self._working_detail = "reading guidance"
-                    updated = True
-                if updated:
-                    listeners = self._snapshot_listeners_locked()
+                listeners = self._exit_listening_locked(my_epoch, received)
             if listeners:
                 self._notify_listeners(listeners)
 
         return self._format_guidance_result(
-            received=received,
-            superseded=superseded,
-            paused=paused,
-            clips=clips,
+            received=received, superseded=superseded, paused=paused, clips=clips
         )
+
+    @staticmethod
+    def _wait_cancelled_payload(start: float) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "status": "cancelled_by_user",
+            "cancelled": True,
+            "elapsed_sec": round(time.monotonic() - start, 3),
+            "paused": False,
+            "pending_guidance": [],
+            "instruction": _CANCELLED_WAIT_MSG,
+        }
+
+    def _wait_guidance_payload_locked(self, start: float) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "status": "interrupted_by_guidance",
+            "elapsed_sec": round(time.monotonic() - start, 3),
+            "paused": self.paused,
+            "pending_guidance": self._drain_and_mark_delivered_locked(),
+            "instruction": _READ_GUIDANCE_MSG,
+        }
 
     def interruptible_wait(self, seconds: float = 1.5) -> dict[str, Any]:
         """Sleep up to `seconds`, waking immediately on pause, cancel, or F8/F9 guidance."""
@@ -772,57 +729,14 @@ class SessionState:
         with self._cond:
             while True:
                 if self.cancelled_by_user:
-                    return {
-                        "ok": True,
-                        "status": "cancelled_by_user",
-                        "cancelled": True,
-                        "elapsed_sec": round(time.monotonic() - start, 3),
-                        "paused": False,
-                        "pending_guidance": [],
-                        "instruction": (
-                            "User pressed the Stop hotkey to cancel all current tasks. "
-                            "Abandon the current task immediately and call "
-                            "wait_for_guidance() to wait for a new F8/F9 recording."
-                        ),
-                    }
+                    return self._wait_cancelled_payload(start)
                 if self.recording_mode is not None or self.encoding_in_progress:
-                    ext_deadline = time.monotonic() + 60.0
-                    while self.recording_mode is not None or self.encoding_in_progress:
-                        ext_rem = ext_deadline - time.monotonic()
-                        if ext_rem <= 0:
-                            break
-                        self._cond.wait(timeout=ext_rem)
+                    self._wait_recording_idle_locked(60.0)
                     if self.cancelled_by_user:
-                        return {
-                            "ok": True,
-                            "status": "cancelled_by_user",
-                            "cancelled": True,
-                            "elapsed_sec": round(time.monotonic() - start, 3),
-                            "paused": False,
-                            "pending_guidance": [],
-                            "instruction": (
-                                "User pressed the Stop hotkey to cancel all current tasks. "
-                                "Abandon the current task immediately and call "
-                                "wait_for_guidance() to wait for a new F8/F9 recording."
-                            ),
-                        }
-                    return {
-                        "ok": True,
-                        "status": "interrupted_by_guidance",
-                        "elapsed_sec": round(time.monotonic() - start, 3),
-                        "paused": self.paused,
-                        "pending_guidance": self._drain_and_mark_delivered_locked(),
-                        "instruction": "Call read_file on each path in pending_guidance before acting.",
-                    }
-                if self._pending:
-                    return {
-                        "ok": True,
-                        "status": "interrupted_by_guidance",
-                        "elapsed_sec": round(time.monotonic() - start, 3),
-                        "paused": self.paused,
-                        "pending_guidance": self._drain_and_mark_delivered_locked(),
-                        "instruction": "Call read_file on each path in pending_guidance before acting.",
-                    }
+                        return self._wait_cancelled_payload(start)
+                    return self._wait_guidance_payload_locked(start)
+                if self._clips.has_pending:
+                    return self._wait_guidance_payload_locked(start)
                 if self.paused:
                     return {
                         "ok": True,

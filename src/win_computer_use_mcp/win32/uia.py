@@ -2,18 +2,11 @@
 
 from __future__ import annotations
 
-import json
-import logging
-import subprocess
-import sys
-import threading
 from typing import Any
 
+from ._ps_worker import PersistentPowerShellWorker
 from .dpi import resolve_monitor
-
-logger = logging.getLogger(__name__)
-
-_CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+from .geometry import rect_to_normalized_box
 
 _PS_UIA_LOOP = r"""
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
@@ -136,26 +129,7 @@ class WindowsUIA:
     """Thread-safe Windows UI Automation inspector using a persistent PowerShell worker."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._proc: subprocess.Popen[bytes] | None = None
-
-    def _ensure_started(self) -> subprocess.Popen[bytes] | None:
-        if sys.platform != "win32":
-            return None
-        if self._proc is not None and self._proc.poll() is None:
-            return self._proc
-        try:
-            self._proc = subprocess.Popen(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PS_UIA_LOOP],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                creationflags=_CREATE_NO_WINDOW,
-            )
-            return self._proc
-        except Exception as exc:
-            logger.warning("Failed to start UIA worker: %s", exc)
-            return None
+        self._worker = PersistentPowerShellWorker(_PS_UIA_LOOP, "Windows UIA", capture_stdout=True)
 
     def inspect(
         self,
@@ -176,37 +150,14 @@ class WindowsUIA:
             "query": clean_query,
             "timeout_ms": max(300, min(8000, int(timeout_ms))),
         }
-        with self._lock:
-            proc = self._ensure_started()
-            if proc is None or proc.stdin is None or proc.stdout is None:
-                return {"ok": False, "error": "Windows UIA worker unavailable"}
-            try:
-                proc.stdin.write((json.dumps(req) + "\n").encode("utf-8"))
-                proc.stdin.flush()
-                line = proc.stdout.readline().decode("utf-8", errors="replace").strip()
-                if not line:
-                    self._close_locked()
-                    return {"ok": False, "error": "UIA worker exited unexpectedly"}
-                data = json.loads(line)
-            except Exception as exc:
-                self._close_locked()
-                return {"ok": False, "error": f"UIA query failed: {exc}"}
-
+        data = self._worker.request(req)
         if not data.get("ok"):
             return data
 
         mon = resolve_monitor(monitor)
-        mw = max(1.0, float(mon["width"]))
-        mh = max(1.0, float(mon["height"]))
-        ml = float(mon["left"])
-        mt = float(mon["top"])
-
         normalized: list[dict[str, Any]] = []
         for el in data.get("elements") or []:
-            x = round(((el["left"] - ml) / mw) * 1000.0, 1)
-            y = round(((el["top"] - mt) / mh) * 1000.0, 1)
-            w = round((el["width"] / mw) * 1000.0, 1)
-            h = round((el["height"] / mh) * 1000.0, 1)
+            norm_box = rect_to_normalized_box(el["left"], el["top"], el["width"], el["height"], mon)
             normalized.append(
                 {
                     "type": el["type"],
@@ -214,8 +165,7 @@ class WindowsUIA:
                     "automation_id": el.get("automation_id", ""),
                     "enabled": bool(el.get("enabled", True)),
                     "depth": int(el.get("depth", 1)),
-                    "center": [round(x + w / 2.0, 1), round(y + h / 2.0, 1)],
-                    "rect_normalized": {"x": x, "y": y, "width": w, "height": h},
+                    **norm_box,
                 }
             )
         uia_sparse = len(normalized) <= 4 and interactive_only and not clean_query
@@ -236,26 +186,5 @@ class WindowsUIA:
             )
         return result
 
-    def _close_locked(self) -> None:
-        proc = self._proc
-        self._proc = None
-        if proc is None:
-            return
-        try:
-            if proc.stdin is not None and not proc.stdin.closed:
-                proc.stdin.write(b'{"cmd":"quit"}\n')
-                proc.stdin.flush()
-                proc.stdin.close()
-        except Exception:
-            pass
-        try:
-            proc.wait(timeout=1.5)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-
     def close(self) -> None:
-        with self._lock:
-            self._close_locked()
+        self._worker.close()

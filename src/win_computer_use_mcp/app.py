@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+import json
 import logging
 import threading
 from typing import Any
@@ -46,8 +47,6 @@ def get_app(ctx: Context) -> AppContext:
 
 
 def json_response(payload: dict[str, Any]) -> str:
-    import json
-
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 

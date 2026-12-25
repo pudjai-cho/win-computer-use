@@ -21,6 +21,7 @@ from ..win32 import (
     normalized_to_screen,
     resolve_monitor,
 )
+from ._common import guard_tool_call
 
 
 def register_session_tools(mcp: MCPServer) -> None:
@@ -61,10 +62,9 @@ def register_session_tools(mcp: MCPServer) -> None:
     def set_guide_only(ctx: Context, enabled: bool) -> str:
         """Toggle guide-only mode (allows screenshot, ocr_screen, inspect_ui, highlight, speak, focus; blocks clicks/typing/clipboard-write/launch)."""
         app = get_app(ctx)
-        blocked = app.state.cancel_blocker()
+        blocked = guard_tool_call(app)
         if blocked is not None:
             return json_response(blocked)
-        ensure_session_active(app)
         new_val = app.state.set_guide_only(enabled)
         payload: dict[str, Any] = {
             "ok": True,
@@ -78,11 +78,9 @@ def register_session_tools(mcp: MCPServer) -> None:
     def wait(ctx: Context, seconds: float = 1.5) -> str:
         """Wait up to `seconds` (0.05..30) for UI/app loading; wakes immediately on pause, stop/cancel, or guidance."""
         app = get_app(ctx)
-        blocked = app.state.cancel_blocker()
+        blocked = guard_tool_call(app, cleanup_clips=True)
         if blocked is not None:
             return json_response(blocked)
-        ensure_session_active(app)
-        cleanup_read_clips(app)
         with app.state.track_working("waiting", hold_sec=app.config.working_hold_sec):
             result = app.state.interruptible_wait(seconds=seconds)
         return json_response(result)
@@ -196,10 +194,9 @@ def register_session_tools(mcp: MCPServer) -> None:
     def speak(ctx: Context, text: str, rate: int = 1, interrupt: bool = True) -> str:
         """Speak a brief status update or question aloud using offline Windows SAPI TTS (non-blocking)."""
         app = get_app(ctx)
-        blocked = app.state.cancel_blocker()
+        blocked = guard_tool_call(app)
         if blocked is not None:
             return json_response(blocked)
-        ensure_session_active(app)
         with app.state.track_working("speaking", hold_sec=app.config.working_hold_sec):
             ok = app.tts.speak(text=text, rate=rate, interrupt=interrupt)
         payload: dict[str, Any] = {"ok": ok, "spoken": text}
@@ -231,10 +228,9 @@ def register_session_tools(mcp: MCPServer) -> None:
             cleanup_and_attach_pending(payload, app)
             return json_response(payload)
 
-        blocked = app.state.cancel_blocker()
+        blocked = guard_tool_call(app)
         if blocked is not None:
             return json_response(blocked)
-        ensure_session_active(app)
 
         if box is not None:
             if len(box) != 4:
@@ -281,10 +277,9 @@ def register_session_tools(mcp: MCPServer) -> None:
     def set_paused(ctx: Context, paused: bool) -> str:
         """Explicitly pause or resume agent mouse/keyboard/window input (same state toggled by pause hotkey)."""
         app = get_app(ctx)
-        blocked = app.state.cancel_blocker()
+        blocked = guard_tool_call(app)
         if blocked is not None:
             return json_response(blocked)
-        ensure_session_active(app)
         new_state = app.state.set_paused(paused)
         payload: dict[str, Any] = {"ok": True, "paused": new_state}
         cleanup_and_attach_pending(payload, app)

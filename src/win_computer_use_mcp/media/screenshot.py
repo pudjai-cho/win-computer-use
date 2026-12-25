@@ -14,57 +14,19 @@ from ..win32 import (
     VK_LBUTTON,
     VK_RBUTTON,
     get_cursor_pos,
-    get_foreground_window_info,
-    get_window_rect,
     is_mouse_button_down,
-    region_normalized_to_screen,
-    resolve_monitor,
     screen_to_normalized,
 )
+from ..win32.geometry import resolve_capture_rect
 
-
-def _clamp_rect_to_monitor(rect: dict[str, int], mon: dict[str, int]) -> dict[str, int] | None:
-    ml, mt = int(mon["left"]), int(mon["top"])
-    mr, mb = ml + int(mon["width"]), mt + int(mon["height"])
-    left = max(ml, int(rect["left"]))
-    top = max(mt, int(rect["top"]))
-    right = min(mr, int(rect["left"]) + int(rect["width"]))
-    bottom = min(mb, int(rect["top"]) + int(rect["height"]))
-    if right <= left or bottom <= top:
-        return None
-    return {"left": left, "top": top, "width": right - left, "height": bottom - top}
-
-
-def resolve_capture_rect(
-    monitor: str = "active",
-    hwnd: int | None = None,
-    window_only: bool = False,
-    region: Sequence[float] | None = None,
-) -> tuple[dict[str, Any], dict[str, int], dict[str, Any] | None]:
-    """Resolve `(monitor_info, capture_rect, window_info)` clamped to monitor bounds."""
-    mon = resolve_monitor(monitor)
-    fg = get_foreground_window_info()
-
-    if region is not None:
-        return mon, region_normalized_to_screen(region, mon), fg
-
-    if hwnd or window_only:
-        target_hwnd = int(hwnd) if hwnd else (int(fg["hwnd"]) if fg else 0)
-        if target_hwnd:
-            wrect = get_window_rect(target_hwnd)
-            if wrect is not None:
-                clamped = _clamp_rect_to_monitor(wrect, mon)
-                if clamped is not None:
-                    win_info = fg if (fg and int(fg["hwnd"]) == target_hwnd) else {"hwnd": target_hwnd, "rect": wrect}
-                    return mon, clamped, win_info
-
-    full_rect = {
-        "left": int(mon["left"]),
-        "top": int(mon["top"]),
-        "width": int(mon["width"]),
-        "height": int(mon["height"]),
-    }
-    return mon, full_rect, fg
+__all__ = [
+    "capture_screenshot",
+    "draw_coordinate_grid",
+    "draw_cursor_overlay",
+    "grab_thumbnail",
+    "resolve_capture_rect",
+    "thumbnail_diff",
+]
 
 
 def draw_cursor_overlay(

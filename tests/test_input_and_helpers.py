@@ -1,0 +1,157 @@
+"""Regression tests for scroll bug fix, GuidanceQueue, and geometry helpers."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from mcp.server.mcpserver import MCPServer
+
+from win_computer_use_mcp.app import AppContext
+from win_computer_use_mcp.config import ComputerUseConfig
+from win_computer_use_mcp.guidance_queue import GuidanceClip, GuidanceQueue
+from win_computer_use_mcp.state import SessionState, utc_now_iso
+from win_computer_use_mcp.tools import input as input_mod
+from win_computer_use_mcp.win32.geometry import clamp_rect_to_monitor, rect_to_normalized_box
+
+
+class _StubObj:
+    def start(self) -> bool:
+        return True
+
+    def stop(self) -> None:
+        pass
+
+    def abort(self) -> None:
+        pass
+
+    def active_paths(self) -> list[str]:
+        return []
+
+
+class _FakeCtx:
+    def __init__(self, app: AppContext) -> None:
+        self.request_context = type("RC", (), {"lifespan_context": app})()
+
+
+def _make_app(tmp_path: Path) -> AppContext:
+    cfg = ComputerUseConfig(
+        recordings_dir=tmp_path,
+        ffmpeg_path="ffmpeg",
+        disable_hotkeys=True,
+        border_enabled=False,
+        click_feedback=False,
+        session_idle_timeout_sec=0.0,
+    )
+    stub = _StubObj()
+    return AppContext(
+        config=cfg,
+        state=SessionState(),
+        recorder=stub,  # type: ignore[arg-type]
+        hotkeys=stub,  # type: ignore[arg-type]
+        tts=stub,  # type: ignore[arg-type]
+        uia=stub,  # type: ignore[arg-type]
+    )
+
+
+def test_mouse_action_scroll_succeeds_without_name_error(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    mcp = MCPServer("test-input")
+    captured_tools: dict[str, Any] = {}
+    orig_tool = mcp.tool
+
+    def _capture_tool(*args: Any, **kwargs: Any) -> Any:
+        dec = orig_tool(*args, **kwargs)
+
+        def _wrap(fn: Any) -> Any:
+            captured_tools[fn.__name__] = fn
+            return dec(fn)
+
+        return _wrap
+
+    monkeypatch.setattr(mcp, "tool", _capture_tool)
+    input_mod.register_input_tools(mcp)
+
+    thumbs = iter([np.zeros((10, 10), dtype=np.float32), np.ones((10, 10), dtype=np.float32)])
+    scroll_calls: list[tuple[int, int]] = []
+    slept: list[float] = []
+
+    monkeypatch.setattr(
+        input_mod,
+        "resolve_capture_rect",
+        lambda **_kw: ({}, {"left": 0, "top": 0, "width": 100, "height": 100}, None),
+    )
+    monkeypatch.setattr(input_mod, "grab_thumbnail", lambda _rect: next(thumbs))
+    monkeypatch.setattr(input_mod.time, "sleep", lambda s: slept.append(s))
+
+    from win_computer_use_mcp.tools import _common as common_mod
+
+    monkeypatch.setattr(
+        common_mod,
+        "_DEFAULT_MOUSE_OPS",
+        common_mod.MouseOps(
+            resolve_monitor=lambda _m: {"index": 1, "left": 0, "top": 0, "width": 1000, "height": 1000},
+            normalized_to_screen=lambda x, y, _mon: (int(x), int(y)),
+            get_cursor_pos=lambda: (50, 50),
+            mouse_move=lambda _x, _y: None,
+            mouse_click=lambda *_a, **_k: None,
+            mouse_drag=lambda *_a, **_k: None,
+            mouse_scroll=lambda delta_y=0, delta_x=0: scroll_calls.append((delta_y, delta_x)),
+            show_click_pulse=lambda *_a, **_k: True,
+        ),
+    )
+
+    res = captured_tools["mouse_action"](_FakeCtx(app), action="scroll", scroll_delta=-3)
+    payload = json.loads(res.content[0].text)
+    assert payload["ok"] is True
+    assert payload["action"] == "scroll"
+    assert payload["screen_changed"] is True
+    assert scroll_calls == [(-3, 0)]
+    assert slept == [0.12]
+
+
+def test_guidance_queue_lifecycle(tmp_path: Path) -> None:
+    q = GuidanceQueue(max_recent=2)
+    c1 = GuidanceClip(id="c1", kind="audio", path=str(tmp_path / "c1.mp3"), duration_sec=1.0, created_at=utc_now_iso())
+    c2 = GuidanceClip(id="c2", kind="audio", path=str(tmp_path / "c2.mp3"), duration_sec=1.0, created_at=utc_now_iso())
+    c3 = GuidanceClip(id="c3", kind="video", path=str(tmp_path / "c3.mp4"), duration_sec=2.0, created_at=utc_now_iso())
+
+    q.add(c1)
+    q.add(c2)
+    q.add(c3)
+    assert q.pending_count == 3
+    assert [c["id"] for c in q.recent_dicts()] == ["c2", "c3"]
+
+    delivered = q.drain_to_delivered(now=100.0)
+    assert [c["id"] for c in delivered] == ["c1", "c2", "c3"]
+    assert q.pending_count == 0
+    assert q.delivered_count == 3
+
+    popped_by_id = q.pop_delivered_for_cleanup(targets=["c2"], now=101.0)
+    assert [c.id for c in popped_by_id] == ["c2"]
+    assert q.delivered_count == 2
+
+    assert q.pop_delivered_for_cleanup(min_age_sec=10.0, now=105.0) == []
+    popped_aged = q.pop_delivered_for_cleanup(min_age_sec=10.0, now=110.0)
+    assert {c.id for c in popped_aged} == {"c1", "c3"}
+    assert q.delivered_count == 0
+    assert q.recent_dicts() == []
+
+
+def test_geometry_clamp_and_normalize() -> None:
+    mon = {"index": 1, "left": 100, "top": 200, "width": 1000, "height": 500}
+    assert clamp_rect_to_monitor({"left": 50, "top": 250, "width": 300, "height": 500}, mon) == {
+        "left": 100,
+        "top": 250,
+        "width": 250,
+        "height": 450,
+    }
+    assert clamp_rect_to_monitor({"left": 2000, "top": 2000, "width": 100, "height": 100}, mon) is None
+
+    box = rect_to_normalized_box(50, 100, 200, 100, mon, origin_x=150, origin_y=200)
+    assert box == {
+        "rect_normalized": {"x": 100.0, "y": 200.0, "width": 200.0, "height": 200.0},
+        "center": [200.0, 300.0],
+    }

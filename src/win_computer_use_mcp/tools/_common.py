@@ -1,15 +1,137 @@
-"""Shared helpers for desktop and sequence tools."""
+"""Shared helpers for desktop, capture, input, session, and sequence tools."""
 
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 import time
 from typing import Any
 
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from ..app import AppContext, cleanup_and_attach_pending, json_response
+from ..app import (
+    AppContext,
+    cleanup_and_attach_pending,
+    cleanup_read_clips,
+    ensure_session_active,
+    json_response,
+)
 from ..media import capture_screenshot, grab_thumbnail, resolve_capture_rect, thumbnail_diff
+from ..win32 import (
+    get_cursor_pos,
+    mouse_click,
+    mouse_drag,
+    mouse_move,
+    mouse_scroll,
+    normalized_to_screen,
+    resolve_monitor,
+    show_click_pulse,
+)
+
+
+def text_result(payload: dict[str, Any]) -> CallToolResult:
+    """Wrap a JSON-serializable dict payload in a single-text CallToolResult."""
+    return CallToolResult(
+        content=[TextContent(type="text", text=json_response(payload))]
+    )
+
+
+def guard_tool_call(
+    app: AppContext,
+    *,
+    mutating: bool | None = None,
+    cleanup_clips: bool = False,
+) -> dict[str, Any] | None:
+    """Run the standard cancel check, session activation, optional clip cleanup, and action guard."""
+    blocked = app.state.cancel_blocker()
+    if blocked is not None:
+        return blocked
+    ensure_session_active(app)
+    if cleanup_clips:
+        cleanup_read_clips(app)
+    if mutating is not None:
+        return app.state.guard_action(mutating=mutating)
+    return None
+
+
+@dataclass(frozen=True)
+class MouseOps:
+    """Injectable mouse primitives so tests can monkeypatch callers cleanly."""
+
+    resolve_monitor: Callable[[str], dict[str, Any]] = resolve_monitor
+    normalized_to_screen: Callable[[float, float, dict[str, Any]], tuple[int, int]] = normalized_to_screen
+    get_cursor_pos: Callable[[], tuple[int, int]] = get_cursor_pos
+    mouse_move: Callable[[int, int], Any] = mouse_move
+    mouse_click: Callable[..., Any] = mouse_click
+    mouse_drag: Callable[..., Any] = mouse_drag
+    mouse_scroll: Callable[..., Any] = mouse_scroll
+    show_click_pulse: Callable[..., Any] = show_click_pulse
+
+
+_DEFAULT_MOUSE_OPS = MouseOps()
+_CLICK_SPEC: dict[str, tuple[str, int, str]] = {
+    "click": ("left", 1, "left"),
+    "double_click": ("left", 2, "left"),
+    "right_click": ("right", 1, "right"),
+    "middle_click": ("middle", 1, "middle"),
+}
+
+
+def execute_mouse_op(
+    action: str,
+    *,
+    x: float | None = None,
+    y: float | None = None,
+    x2: float | None = None,
+    y2: float | None = None,
+    scroll_delta: int = 0,
+    scroll_x: int = 0,
+    modifiers: Sequence[str] | None = None,
+    duration_ms: int = 180,
+    monitor: str = "active",
+    click_feedback: bool = True,
+    ops: MouseOps | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], str | None]:
+    """Execute one mouse operation and return `(result_fields, monitor_info, error_message)`."""
+    m = ops or _DEFAULT_MOUSE_OPS
+    mon = m.resolve_monitor(monitor)
+    fields: dict[str, Any] = {}
+
+    if x is not None and y is not None:
+        px, py = m.normalized_to_screen(x, y, mon)
+        m.mouse_move(px, py)
+        fields["screen_pos"] = {"x": px, "y": py}
+        fields["normalized_pos"] = {"x": x, "y": y}
+    else:
+        px, py = m.get_cursor_pos()
+
+    if modifiers:
+        fields["modifiers"] = list(modifiers)
+
+    if action == "move":
+        if x is None or y is None:
+            return fields, mon, "x and y are required for move"
+    elif action in _CLICK_SPEC:
+        btn, clicks, pulse_btn = _CLICK_SPEC[action]
+        if click_feedback:
+            m.show_click_pulse(px, py, button=pulse_btn)
+        m.mouse_click(btn, clicks=clicks, modifiers=modifiers)
+    elif action == "drag":
+        if x is None or y is None or x2 is None or y2 is None:
+            return fields, mon, "x, y, x2, y2 are required for drag"
+        px2, py2 = m.normalized_to_screen(x2, y2, mon)
+        m.mouse_drag(px, py, px2, py2, duration_ms=duration_ms, modifiers=modifiers)
+        fields["end_screen_pos"] = {"x": px2, "y": py2}
+        fields["end_normalized_pos"] = {"x": x2, "y": y2}
+    elif action == "scroll":
+        m.mouse_scroll(delta_y=scroll_delta, delta_x=scroll_x)
+        fields["scroll_delta"] = scroll_delta
+        fields["scroll_x"] = scroll_x
+    else:
+        return fields, mon, f"Unknown mouse action: {action!r}"
+
+    return fields, mon, None
 
 
 def format_maybe_screenshot(
@@ -25,9 +147,7 @@ def format_maybe_screenshot(
 ) -> CallToolResult:
     if not screenshot_after:
         cleanup_and_attach_pending(payload, app)
-        return CallToolResult(
-            content=[TextContent(type="text", text=json_response(payload))]
-        )
+        return text_result(payload)
     delay_sec = max(0.0, min(5.0, float(after_delay_ms) / 1000.0))
     if delay_sec >= 0.05:
         wait_res = app.state.interruptible_wait(delay_sec)
@@ -36,9 +156,7 @@ def format_maybe_screenshot(
             payload["pending_guidance"] = wait_res.get("pending_guidance", [])
             if wait_res.get("instruction"):
                 payload["instruction"] = wait_res["instruction"]
-            return CallToolResult(
-                content=[TextContent(type="text", text=json_response(payload))]
-            )
+            return text_result(payload)
     jpeg_bytes, meta = capture_screenshot(
         monitor=monitor,
         max_width=app.config.screenshot_max_width,
