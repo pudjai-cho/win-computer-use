@@ -36,15 +36,21 @@ Whenever `pending_guidance` is non-empty:
 6. Use `speak("...")` for brief 1-sentence spoken updates and `highlight(x, y, width, height, label="...")` to visually point at UI elements without clicking.
 7. In an ongoing live session when waiting for the user's next instruction, call `wait_for_guidance(timeout_sec=120)`.
 
+## Session Lifecycle (Dormant by Default)
+
+On Antigravity startup, the screen border overlay and global `F8`/`F9`/`F10` hotkeys stay **OFF** so nothing records or overlays before you enter a Skydive session.
+- **Start:** Call `start_session()` (or any active desktop/steering tool like `screenshot` or `wait_for_guidance`) when beginning a Skydive session.
+- **End:** Always call `stop_session()` (or `set_status("off")`) when the user ends Skydive mode or finishes a one-off desktop task so the border disappears and `F8`/`F9`/`F10` release immediately. Sessions also auto-stop after 5 minutes of inactivity.
+
 ## Hotkeys, Screen Border & Safety
 
-The always-on click-through screen border shows live status (hidden from screenshots/recordings):
+While a session is active, the click-through screen border shows live status (hidden from screenshots/recordings):
 - **Green**: Ready (`SKYDIVE · READY`) or waiting in `wait_for_guidance` (`LISTENING`)
 - **Orange**: Antigravity is actively working (`WORKING`)
 - **Blue**: Holding **F8** (audio `.mp3`), holding **F9** (video+audio `.mp4`), or saving clip
 - **Red**: Paused (**F10**)
 
-When you finish a task and are **not** immediately calling `wait_for_guidance`, call `set_status("ready")` so the border returns to Green immediately.
+When you finish a task while keeping the session open (and are **not** immediately calling `wait_for_guidance`), call `set_status("ready")` so the border returns to Green. When you are done with Skydive mode altogether, call `stop_session()`.
 
 - **Hold `F8`** (configurable via `SKYDIVE_KEY_AUDIO`): Push-to-talk audio → `.mp3`
 - **Hold `F9`** (configurable via `SKYDIVE_KEY_VIDEO`): Push-to-talk screen + cursor + audio → `.mp4`

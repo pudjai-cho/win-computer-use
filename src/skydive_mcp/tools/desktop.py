@@ -8,7 +8,13 @@ from typing import Any, Literal
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from ..app import cleanup_and_attach_pending, cleanup_read_clips, get_app, json_response
+from ..app import (
+    cleanup_and_attach_pending,
+    cleanup_read_clips,
+    ensure_session_active,
+    get_app,
+    json_response,
+)
 from ..media import capture_screenshot
 from ..win32 import (
     get_clipboard_text,
@@ -40,6 +46,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
     ) -> CallToolResult:
         """Capture a Windows desktop screenshot (JPEG) with optional zoomed `region=[x, y, width, height]` (0..1000)."""
         app = get_app(ctx)
+        ensure_session_active(app)
         effective_max_w = max_width if max_width > 0 else app.config.screenshot_max_width
         detail = "zoom" if region is not None else "screenshot"
         with app.state.track_working(detail, hold_sec=app.config.working_hold_sec):
@@ -75,6 +82,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
     ) -> str:
         """Perform a DPI-aware mouse action using normalized 0..1000 coords, optional modifiers, and H/V scroll."""
         app = get_app(ctx)
+        ensure_session_active(app)
         cleanup_read_clips(app)
         blocked = app.state.guard_action()
         if blocked is not None:
@@ -132,6 +140,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
     ) -> str:
         """Type Unicode text, press a key (with optional repeat 1..50), or trigger paced hotkeys (supports ctrl+-, ctrl++)."""
         app = get_app(ctx)
+        ensure_session_active(app)
         cleanup_read_clips(app)
         blocked = app.state.guard_action()
         if blocked is not None:
@@ -175,6 +184,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
         """List visible Windows apps or focus/minimize/maximize/restore/close one by title substring or hwnd."""
         app = get_app(ctx)
         if action != "list":
+            ensure_session_active(app)
             cleanup_read_clips(app)
             blocked = app.state.guard_action()
             if blocked is not None:
@@ -198,6 +208,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
         if action == "get":
             result = get_clipboard_text(max_chars=max_chars)
         elif action == "set":
+            ensure_session_active(app)
             cleanup_read_clips(app)
             blocked = app.state.guard_action()
             if blocked is not None:
@@ -205,6 +216,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
             with app.state.track_working("clipboard set", hold_sec=app.config.working_hold_sec):
                 result = set_clipboard_text(text)
         elif action == "paste":
+            ensure_session_active(app)
             cleanup_read_clips(app)
             blocked = app.state.guard_action()
             if blocked is not None:
@@ -220,6 +232,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
     def open_target(ctx: Context, target: str, args: str = "") -> str:
         """Launch an app, file, folder, or URL directly via Windows ShellExecute (faster than Win+R)."""
         app = get_app(ctx)
+        ensure_session_active(app)
         cleanup_read_clips(app)
         blocked = app.state.guard_action()
         if blocked is not None:
@@ -240,6 +253,7 @@ def register_desktop_tools(mcp: MCPServer) -> None:
     ) -> str:
         """Inspect active window controls via Windows UI Automation, returning normalized 0..1000 boxes."""
         app = get_app(ctx)
+        ensure_session_active(app)
         with app.state.track_working("inspect UI", hold_sec=app.config.working_hold_sec):
             result = app.uia.inspect(
                 monitor=monitor,

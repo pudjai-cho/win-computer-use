@@ -1,4 +1,4 @@
-"""Tests for visual border state priority, appearance mapping, and overlay lifecycle."""
+"""Tests for dormant-on-boot session lifecycle, visual border states, and overlay restarts."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from skydive_mcp.win32.status_border import StatusBorderOverlay, resolve_border_
 
 
 def test_border_appearance_colors_and_custom_keys() -> None:
+    inactive = resolve_border_appearance({"mode": "inactive"})
+    assert inactive.mode == "inactive" and inactive.border_px == 0 and inactive.label == ""
     assert resolve_border_appearance({"mode": "ready"}).color_hex == "#22C55E"
     assert resolve_border_appearance({"mode": "listening"}, key_audio="f6", key_video="f7").label == (
         "SKYDIVE · LISTENING (F6 / F7)"
@@ -24,11 +26,17 @@ def test_border_appearance_colors_and_custom_keys() -> None:
     assert resolve_border_appearance({"mode": "paused"}).color_hex == "#EF4444"
 
 
-def test_visual_status_priority_and_working_decay() -> None:
+def test_visual_status_priority_and_session_lifecycle() -> None:
     state = SkydiveState()
     events: list[str] = []
     state.add_listener(lambda: events.append(state.visual_status()["mode"]))
 
+    # Dormant by default until a session is activated
+    assert state.session_active is False
+    assert state.visual_status()["mode"] == "inactive"
+    assert state.is_idle_expired(0.01) is False
+
+    assert state.activate_session() is True
     assert state.visual_status()["mode"] == "ready"
     with state.track_working("typing", hold_sec=0.05):
         assert state.visual_status()["mode"] == "working"
@@ -46,24 +54,32 @@ def test_visual_status_priority_and_working_decay() -> None:
     assert state.visual_status()["mode"] == "working"
     time.sleep(0.08)
     assert state.visual_status()["mode"] == "ready"
-    assert "recording_video" in events and "paused" in events
+    assert state.is_idle_expired(0.02) is True
+
+    assert state.deactivate_session() is True
+    assert state.session_active is False
+    assert state.visual_status()["mode"] == "inactive"
+    assert "recording_video" in events and "inactive" in events
 
 
-def test_status_border_overlay_lifecycle_smoke() -> None:
+def test_status_border_overlay_restart_cycle_smoke() -> None:
     cfg = SkydiveConfig.from_env()
     state = SkydiveState()
     border = StatusBorderOverlay(state=state, config=cfg)
     state.add_listener(border.notify_state_changed)
-    try:
-        assert border.start() is True
-        assert border.is_running is True
-        state.set_visual_activity("working", "smoke", hold_sec=1.0)
-        time.sleep(0.08)
-        state.set_paused(True)
-        time.sleep(0.08)
-        state.set_paused(False)
-        state.set_visual_activity("ready")
-        time.sleep(0.08)
-    finally:
-        border.stop()
-    assert border.is_running is False
+    for _ in range(2):
+        state.activate_session()
+        try:
+            assert border.start() is True
+            assert border.is_running is True
+            state.set_visual_activity("working", "smoke", hold_sec=1.0)
+            time.sleep(0.05)
+            state.set_paused(True)
+            time.sleep(0.05)
+            state.set_paused(False)
+            state.set_visual_activity("ready")
+            time.sleep(0.05)
+        finally:
+            border.stop()
+            state.deactivate_session()
+        assert border.is_running is False

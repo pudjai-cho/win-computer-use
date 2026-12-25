@@ -66,6 +66,8 @@ def resolve_border_appearance(
     detail = str(visual_status.get("detail") or "").strip()
     ka, kv, kp = key_audio.upper(), key_video.upper(), key_pause.upper()
 
+    if mode == "inactive":
+        return BorderAppearance("inactive", "#22C55E", 0, "")
     if mode == "recording_audio":
         return BorderAppearance(mode, "#3B82F6", 7, f"REC {ka} · AUDIO")
     if mode == "recording_video":

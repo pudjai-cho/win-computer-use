@@ -91,6 +91,11 @@ class HotkeyManager:
             return True
         self._ready.clear()
         self._startup_error = None
+        self._cmd_queue = queue.Queue()
+        self._held_ptt = None
+        self._pause_down = False
+        self._hook_thread_id = 0
+        self._hook_handle = 0
         self._worker_thread = threading.Thread(target=self._command_worker, daemon=True, name="skydive-hotkey-worker")
         self._worker_thread.start()
         self._hook_thread = threading.Thread(target=self._hook_loop, daemon=True, name="skydive-hotkey-hook")

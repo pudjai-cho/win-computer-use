@@ -39,6 +39,8 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
                 "clipboard_action",
                 "open_target",
                 "inspect_ui",
+                "start_session",
+                "stop_session",
                 "wait",
                 "wait_for_guidance",
                 "ack_guidance",
@@ -54,8 +56,14 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             assert not status_res.is_error
             status_data = json.loads(status_res.content[0].text)
             assert status_data["ok"] is True
+            assert status_data["session_active"] is False
+            assert status_data["visual_status"]["mode"] == "inactive"
             assert status_data["auto_delete_after_read"] is True
             assert "F8" in status_data["hotkeys"]["bindings"]
+
+            start_res = await session.call_tool("start_session", {})
+            assert json.loads(start_res.content[0].text)["session_active"] is True
+            assert json.loads(start_res.content[0].text)["visual_status"]["mode"] == "ready"
 
             ack_res = await session.call_tool("ack_guidance", {})
             assert not ack_res.is_error
@@ -65,6 +73,13 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             assert json.loads(ws_res.content[0].text)["visual_status"]["mode"] == "working"
             rs_res = await session.call_tool("set_status", {"status": "ready"})
             assert json.loads(rs_res.content[0].text)["visual_status"]["mode"] == "ready"
+            off_res = await session.call_tool("set_status", {"status": "off"})
+            assert json.loads(off_res.content[0].text)["session_active"] is False
+
+            # Explicit stop_session keeps server dormant cleanly
+            await session.call_tool("start_session", {})
+            stop_res = await session.call_tool("stop_session", {})
+            assert json.loads(stop_res.content[0].text)["session_active"] is False
 
             shot_res = await session.call_tool("screenshot", {"monitor": "primary", "max_width": 640})
             assert not shot_res.is_error

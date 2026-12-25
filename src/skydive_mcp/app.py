@@ -1,10 +1,11 @@
-"""Shared AppContext, response formatting, and post-read clip cleanup helpers."""
+"""Shared AppContext, session activation/teardown, and post-read clip cleanup helpers."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
-import json
+from dataclasses import dataclass, field
+import logging
+import threading
 from typing import Any
 
 from mcp.server.mcpserver import Context
@@ -13,6 +14,8 @@ from .config import SkydiveConfig
 from .media import HotkeyManager, MediaRecorder, WindowsTTS, delete_recording_files
 from .state import SkydiveState
 from .win32 import StatusBorderOverlay, WindowsUIA
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -24,6 +27,9 @@ class AppContext:
     tts: WindowsTTS
     uia: WindowsUIA
     border: StatusBorderOverlay | None = None
+    _session_lock: threading.Lock = field(default_factory=threading.Lock)
+    _watchdog_stop: threading.Event | None = None
+    _watchdog_thread: threading.Thread | None = None
 
 
 def get_app(ctx: Context) -> AppContext:
@@ -31,6 +37,8 @@ def get_app(ctx: Context) -> AppContext:
 
 
 def json_response(payload: dict[str, Any]) -> str:
+    import json
+
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
@@ -52,6 +60,69 @@ def cleanup_read_clips(
     if not popped:
         return []
     return delete_recording_files([c.path for c in popped], app.config.recordings_dir)
+
+
+def _start_idle_watchdog_locked(app: AppContext) -> None:
+    timeout_sec = app.config.session_idle_timeout_sec
+    if timeout_sec <= 0:
+        return
+    stop_evt = threading.Event()
+    app._watchdog_stop = stop_evt
+
+    def _loop() -> None:
+        while not stop_evt.wait(timeout=5.0):
+            if app.state.is_idle_expired(timeout_sec):
+                logger.info("Skydive idle for %.0fs; stopping session automatically", timeout_sec)
+                stop_session(app, cleanup_clips=True)
+                return
+
+    t = threading.Thread(target=_loop, daemon=True, name="skydive-idle-watchdog")
+    app._watchdog_thread = t
+    t.start()
+
+
+def ensure_session_active(app: AppContext) -> bool:
+    """Activate border overlay, hotkeys, and idle watchdog on first session action."""
+    with app._session_lock:
+        app.state.touch_activity()
+        if app.state.session_active:
+            return False
+        app.state.activate_session()
+        if not app.config.disable_hotkeys:
+            if not app.hotkeys.start():
+                logger.warning("Hotkeys did not start: %s", app.hotkeys.startup_error)
+        if app.border is not None and app.config.border_enabled:
+            if not app.border.start():
+                logger.warning("Status border did not start: %s", app.border.startup_error)
+        _start_idle_watchdog_locked(app)
+        logger.info("Skydive session activated")
+        return True
+
+
+def stop_session(app: AppContext, cleanup_clips: bool = True) -> dict[str, Any]:
+    """Deactivate border overlay, unhook global hotkeys, and optionally delete read clips."""
+    with app._session_lock:
+        if app._watchdog_stop is not None:
+            app._watchdog_stop.set()
+            app._watchdog_stop = None
+        wt = app._watchdog_thread
+        app._watchdog_thread = None
+        if wt is not None and threading.current_thread() is not wt:
+            wt.join(timeout=1.0)
+
+        app.recorder.abort()
+        app.hotkeys.stop()
+        if app.border is not None:
+            app.border.stop()
+        app.state.deactivate_session()
+
+        deleted: list[str] = []
+        if cleanup_clips and app.config.auto_delete_after_read:
+            app.state.drain_pending()
+            deleted = cleanup_read_clips(app, min_age_sec=0.0, force=True)
+
+        logger.info("Skydive session stopped (dormant)")
+        return {"ok": True, "session_active": False, "deleted": deleted}
 
 
 def attach_pending(payload: dict[str, Any], state: SkydiveState) -> dict[str, Any]:

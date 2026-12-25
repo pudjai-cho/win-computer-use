@@ -1,4 +1,4 @@
-"""Session, timing, steering, voice (TTS), border status, and screen highlight tools."""
+"""Session lifecycle, timing, steering, voice (TTS), border status, and screen highlight tools."""
 
 from __future__ import annotations
 
@@ -6,16 +6,60 @@ from typing import Any, Literal
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from ..app import cleanup_and_attach_pending, cleanup_read_clips, get_app, json_response
+from ..app import (
+    cleanup_and_attach_pending,
+    cleanup_read_clips,
+    ensure_session_active,
+    get_app,
+    json_response,
+    stop_session as stop_session_ctrl,
+)
 from ..media import get_default_input_device_info
-from ..win32 import get_dpi_awareness_mode, list_monitors, normalized_to_screen, resolve_monitor, show_highlight
+from ..win32 import (
+    get_dpi_awareness_mode,
+    list_monitors,
+    normalized_to_screen,
+    resolve_monitor,
+    show_highlight,
+)
 
 
 def register_session_tools(mcp: MCPServer) -> None:
     @mcp.tool()
+    def start_session(ctx: Context) -> str:
+        """Start a live Skydive session: show the screen border overlay and enable F8/F9/F10 hotkeys."""
+        app = get_app(ctx)
+        newly_started = ensure_session_active(app)
+        payload: dict[str, Any] = {
+            "ok": True,
+            "session_active": app.state.session_active,
+            "newly_started": newly_started,
+            "visual_status": app.state.visual_status(),
+            "border_overlay": {
+                "enabled": app.config.border_enabled,
+                "running": bool(app.border and app.border.is_running),
+            },
+            "hotkeys": {
+                "enabled": not app.config.disable_hotkeys,
+                "running": app.hotkeys.is_running,
+                "error": app.hotkeys.startup_error,
+            },
+        }
+        cleanup_and_attach_pending(payload, app)
+        return json_response(payload)
+
+    @mcp.tool()
+    def stop_session(ctx: Context) -> str:
+        """End the live Skydive session: hide the screen border overlay, release F8/F9/F10, and clean read clips."""
+        app = get_app(ctx)
+        result = stop_session_ctrl(app, cleanup_clips=True)
+        return json_response(result)
+
+    @mcp.tool()
     def wait(ctx: Context, seconds: float = 1.5) -> str:
         """Wait up to `seconds` (0.05..30) for UI/app loading; wakes immediately on pause or PTT guidance."""
         app = get_app(ctx)
+        ensure_session_active(app)
         cleanup_read_clips(app)
         with app.state.track_working("waiting", hold_sec=app.config.working_hold_sec):
             result = app.state.interruptible_wait(seconds=seconds)
@@ -25,6 +69,7 @@ def register_session_tools(mcp: MCPServer) -> None:
     def wait_for_guidance(ctx: Context, timeout_sec: float = 120.0) -> str:
         """Block until the user finishes a push-to-talk audio (.mp3) or video+audio (.mp4) clip."""
         app = get_app(ctx)
+        ensure_session_active(app)
         cleanup_read_clips(app)
         result = app.state.wait_for_guidance(timeout_sec=max(1.0, min(600.0, timeout_sec)))
         return json_response(result)
@@ -41,11 +86,14 @@ def register_session_tools(mcp: MCPServer) -> None:
     @mcp.tool()
     def set_status(
         ctx: Context,
-        status: Literal["ready", "working"],
+        status: Literal["ready", "working", "off"],
         detail: str = "",
     ) -> str:
-        """Explicitly set the screen border to Green ('ready') when done or Orange ('working')."""
+        """Set border status: Green ('ready'), Orange ('working'), or hide & deactivate ('off')."""
         app = get_app(ctx)
+        if status == "off":
+            return json_response(stop_session_ctrl(app, cleanup_clips=True))
+        ensure_session_active(app)
         vs = app.state.set_visual_activity(
             status=status,
             detail=detail,
@@ -57,13 +105,15 @@ def register_session_tools(mcp: MCPServer) -> None:
 
     @mcp.tool()
     def get_status(ctx: Context) -> str:
-        """Report pause state, visual border state, hotkeys, monitors, active mic, and queued clips."""
+        """Read-only status: session state, visual border, hotkeys, monitors, active mic, and queued clips."""
         app = get_app(ctx)
         ka = app.config.key_audio.upper()
         kv = app.config.key_video.upper()
         kp = app.config.key_pause.upper()
         payload: dict[str, Any] = {
             "ok": True,
+            "session_active": app.state.session_active,
+            "session_idle_timeout_sec": app.config.session_idle_timeout_sec,
             "dpi_awareness": get_dpi_awareness_mode(),
             "state": app.state.snapshot(),
             "visual_status": app.state.visual_status(),
@@ -96,6 +146,7 @@ def register_session_tools(mcp: MCPServer) -> None:
     def speak(ctx: Context, text: str, rate: int = 1, interrupt: bool = True) -> str:
         """Speak a brief status update or question aloud using offline Windows SAPI TTS (non-blocking)."""
         app = get_app(ctx)
+        ensure_session_active(app)
         with app.state.track_working("speaking", hold_sec=app.config.working_hold_sec):
             ok = app.tts.speak(text=text, rate=rate, interrupt=interrupt)
         payload: dict[str, Any] = {"ok": ok, "spoken": text}
@@ -116,6 +167,7 @@ def register_session_tools(mcp: MCPServer) -> None:
     ) -> str:
         """Draw a temporary transparent click-through highlight box on screen using normalized 0..1000 coords."""
         app = get_app(ctx)
+        ensure_session_active(app)
         with app.state.track_working("highlight", hold_sec=app.config.working_hold_sec):
             mon = resolve_monitor(monitor)
             px, py = normalized_to_screen(x, y, mon)
@@ -138,6 +190,7 @@ def register_session_tools(mcp: MCPServer) -> None:
     def set_paused(ctx: Context, paused: bool) -> str:
         """Explicitly pause or resume agent mouse/keyboard/window input (same state toggled by pause hotkey)."""
         app = get_app(ctx)
+        ensure_session_active(app)
         new_state = app.state.set_paused(paused)
         payload: dict[str, Any] = {"ok": True, "paused": new_state}
         cleanup_and_attach_pending(payload, app)

@@ -47,7 +47,55 @@ class SkydiveState:
         self._working_until: float = 0.0
         self._working_detail: str = ""
         self._listening: bool = False
+        self.session_active: bool = False
+        self.last_activity_at: float = 0.0
         self._listeners: list[Callable[[], None]] = []
+
+    def activate_session(self) -> bool:
+        """Mark Skydive session active (border visible + hotkeys active)."""
+        with self._cond:
+            changed = not self.session_active
+            self.session_active = True
+            self.last_activity_at = time.monotonic()
+            listeners = self._snapshot_listeners_locked()
+        if changed:
+            self._notify_listeners(listeners)
+        return changed
+
+    def deactivate_session(self) -> bool:
+        """Mark Skydive session inactive (dormant: border hidden + hotkeys released)."""
+        with self._cond:
+            changed = self.session_active
+            self.session_active = False
+            self.paused = False
+            self._listening = False
+            self._working_depth = 0
+            self._working_until = 0.0
+            self._working_detail = ""
+            self._cond.notify_all()
+            listeners = self._snapshot_listeners_locked()
+        if changed:
+            self._notify_listeners(listeners)
+        return changed
+
+    def touch_activity(self) -> None:
+        with self._cond:
+            self.last_activity_at = time.monotonic()
+
+    def is_idle_expired(self, idle_timeout_sec: float) -> bool:
+        if idle_timeout_sec <= 0:
+            return False
+        with self._cond:
+            if not self.session_active:
+                return False
+            if (
+                self._listening
+                or self.recording_mode is not None
+                or self.encoding_in_progress
+                or self._working_depth > 0
+            ):
+                return False
+            return (time.monotonic() - self.last_activity_at) >= idle_timeout_sec
 
     def add_listener(self, callback: Callable[[], None]) -> None:
         with self._cond:
@@ -69,6 +117,7 @@ class SkydiveState:
             if self.recording_mode is not None:
                 return False
             self.recording_mode = mode
+            self.last_activity_at = time.monotonic()
             self._cond.notify_all()
             listeners = self._snapshot_listeners_locked()
         self._notify_listeners(listeners)
@@ -91,6 +140,7 @@ class SkydiveState:
             self.recording_mode = None
             self.encoding_in_progress = False
             self.last_error = error
+            self.last_activity_at = time.monotonic()
             if clip is not None:
                 self._pending.append(clip)
                 self._recent.append(clip)
@@ -123,6 +173,7 @@ class SkydiveState:
         """Mark the agent as actively working (Orange border) during a tool call and briefly after."""
         with self._cond:
             self._working_depth += 1
+            self.last_activity_at = time.monotonic()
             if detail:
                 self._working_detail = detail
             listeners = self._snapshot_listeners_locked()
@@ -132,7 +183,9 @@ class SkydiveState:
         finally:
             with self._cond:
                 self._working_depth = max(0, self._working_depth - 1)
-                self._working_until = time.monotonic() + max(0.0, float(hold_sec))
+                now = time.monotonic()
+                self.last_activity_at = now
+                self._working_until = now + max(0.0, float(hold_sec))
                 if detail:
                     self._working_detail = detail
                 listeners = self._snapshot_listeners_locked()
@@ -146,6 +199,7 @@ class SkydiveState:
     ) -> dict[str, Any]:
         """Explicitly set border visual activity back to ready or keep working."""
         with self._cond:
+            self.last_activity_at = time.monotonic()
             if status == "ready":
                 self._working_until = 0.0
                 self._working_detail = detail
@@ -158,6 +212,12 @@ class SkydiveState:
         return vs
 
     def _visual_status_locked(self) -> dict[str, Any]:
+        if not self.session_active:
+            return {
+                "mode": "inactive",
+                "detail": "",
+                "working_expires_in_sec": None,
+            }
         now = time.monotonic()
         rem = max(0.0, self._working_until - now)
         if self.recording_mode == "audio":
@@ -253,6 +313,7 @@ class SkydiveState:
                 "encoding_in_progress": self.encoding_in_progress,
                 "pending_count": len(self._pending),
                 "delivered_count": len(self._delivered),
+                "session_active": self.session_active,
                 "visual_mode": self._visual_status_locked()["mode"],
                 "last_error": self.last_error,
             }
@@ -304,6 +365,7 @@ class SkydiveState:
         with self._cond:
             self._listening = True
             self._working_until = 0.0
+            self.last_activity_at = time.monotonic()
             listeners = self._snapshot_listeners_locked()
         self._notify_listeners(listeners)
 
@@ -332,8 +394,10 @@ class SkydiveState:
         finally:
             with self._cond:
                 self._listening = False
+                now = time.monotonic()
+                self.last_activity_at = now
                 if received:
-                    self._working_until = time.monotonic() + 8.0
+                    self._working_until = now + 8.0
                     self._working_detail = "reading guidance"
                 listeners = self._snapshot_listeners_locked()
             self._notify_listeners(listeners)
