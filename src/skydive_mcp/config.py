@@ -49,6 +49,8 @@ class SkydiveConfig:
     key_audio: str = "f8"
     key_video: str = "f9"
     key_pause: str = "f10"
+    key_stop: str = "shift+f10"
+    recording_mode: str = "toggle"
     auto_delete_after_read: bool = True
     auto_delete_grace_sec: float = 2.0
     auto_delete_delivered_ttl_sec: float = 45.0
@@ -77,6 +79,9 @@ class SkydiveConfig:
             stripped = raw_audio.strip()
             audio_device = int(stripped) if stripped.isdigit() else stripped
 
+        raw_rec_mode = (os.environ.get("SKYDIVE_RECORDING_MODE") or "toggle").strip().lower()
+        recording_mode = raw_rec_mode if raw_rec_mode in {"toggle", "hold"} else "toggle"
+
         return cls(
             recordings_dir=recordings_dir,
             ffmpeg_path=ffmpeg_path,
@@ -93,6 +98,8 @@ class SkydiveConfig:
             key_audio=(os.environ.get("SKYDIVE_KEY_AUDIO") or "f8").strip().lower(),
             key_video=(os.environ.get("SKYDIVE_KEY_VIDEO") or "f9").strip().lower(),
             key_pause=(os.environ.get("SKYDIVE_KEY_PAUSE") or "f10").strip().lower(),
+            key_stop=(os.environ.get("SKYDIVE_KEY_STOP") or "shift+f10").strip().lower(),
+            recording_mode=recording_mode,
             auto_delete_after_read=_parse_bool(
                 os.environ.get("SKYDIVE_AUTO_DELETE_AFTER_READ"), True
             ),

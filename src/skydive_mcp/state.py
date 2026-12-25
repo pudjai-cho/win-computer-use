@@ -37,6 +37,7 @@ class SkydiveState:
         self._cond = threading.Condition()
         self._max_recent = max_recent
         self.paused: bool = False
+        self.cancelled_by_user: bool = False
         self.recording_mode: Literal["audio", "video"] | None = None
         self.encoding_in_progress: bool = False
         self.last_error: str | None = None
@@ -55,8 +56,23 @@ class SkydiveState:
         """Mark Skydive session active (border visible + hotkeys active)."""
         with self._cond:
             changed = not self.session_active
+            was_cancelled = self.cancelled_by_user
             self.session_active = True
+            self.cancelled_by_user = False
             self.last_activity_at = time.monotonic()
+            listeners = self._snapshot_listeners_locked()
+        if changed or was_cancelled:
+            self._notify_listeners(listeners)
+        return changed
+
+    def clear_cancel(self) -> bool:
+        """Clear the user-cancelled latch without stopping or restarting the session."""
+        with self._cond:
+            changed = self.cancelled_by_user
+            self.cancelled_by_user = False
+            if changed:
+                self.last_activity_at = time.monotonic()
+                self._cond.notify_all()
             listeners = self._snapshot_listeners_locked()
         if changed:
             self._notify_listeners(listeners)
@@ -68,6 +84,7 @@ class SkydiveState:
             changed = self.session_active
             self.session_active = False
             self.paused = False
+            self.cancelled_by_user = False
             self._listening = False
             self._working_depth = 0
             self._working_until = 0.0
@@ -77,6 +94,25 @@ class SkydiveState:
         if changed:
             self._notify_listeners(listeners)
         return changed
+
+    def cancel_current_task(self) -> list[GuidanceClip]:
+        """Cancel all active work, clear pause/pending clips, and stay ready for a new recording."""
+        with self._cond:
+            self.cancelled_by_user = True
+            self.paused = False
+            self._working_depth = 0
+            self._working_until = 0.0
+            self._working_detail = ""
+            self.last_activity_at = time.monotonic()
+            dropped = list(self._pending)
+            self._pending.clear()
+            if dropped:
+                dropped_ids = {c.id for c in dropped}
+                self._recent = [c for c in self._recent if c.id not in dropped_ids]
+            self._cond.notify_all()
+            listeners = self._snapshot_listeners_locked()
+        self._notify_listeners(listeners)
+        return dropped
 
     def touch_activity(self) -> None:
         with self._cond:
@@ -142,6 +178,7 @@ class SkydiveState:
             self.last_error = error
             self.last_activity_at = time.monotonic()
             if clip is not None:
+                self.cancelled_by_user = False
                 self._pending.append(clip)
                 self._recent.append(clip)
                 if len(self._recent) > self._max_recent:
@@ -230,6 +267,8 @@ class SkydiveState:
             mode = "paused"
         elif self._listening:
             mode = "listening"
+        elif self.cancelled_by_user:
+            mode = "stopped"
         elif self._working_depth > 0 or rem > 0.0:
             mode = "working"
         else:
@@ -315,6 +354,7 @@ class SkydiveState:
         with self._cond:
             return {
                 "paused": self.paused,
+                "cancelled_by_user": self.cancelled_by_user,
                 "recording_mode": self.recording_mode,
                 "encoding_in_progress": self.encoding_in_progress,
                 "pending_count": len(self._pending),
@@ -324,6 +364,27 @@ class SkydiveState:
                 "last_error": self.last_error,
             }
 
+    def _cancelled_blocker_locked(self) -> dict[str, Any]:
+        return {
+            "blocked": True,
+            "cancelled": True,
+            "reason": "cancelled_by_user",
+            "message": (
+                "User pressed the Stop hotkey (Shift+F10) to cancel all current tasks. "
+                "Abandon the previous task immediately and call wait_for_guidance() to "
+                "wait for a new F8/F9 recording (or start_session() only if the user "
+                "gives a new task in chat)."
+            ),
+            "pending_guidance": [],
+        }
+
+    def cancel_blocker(self) -> dict[str, Any] | None:
+        """Return a blocker payload when the user cancelled the current task."""
+        with self._cond:
+            if self.cancelled_by_user:
+                return self._cancelled_blocker_locked()
+            return None
+
     def guard_action(
         self,
         allow_when_pending: bool = False,
@@ -331,6 +392,8 @@ class SkydiveState:
     ) -> dict[str, Any] | None:
         """Return None if safe to proceed, else a blocker payload explaining why."""
         with self._cond:
+            if self.cancelled_by_user:
+                return self._cancelled_blocker_locked()
             if self.paused:
                 return {
                     "blocked": True,
@@ -345,6 +408,8 @@ class SkydiveState:
                     if remaining <= 0:
                         break
                     self._cond.wait(timeout=remaining)
+                if self.cancelled_by_user:
+                    return self._cancelled_blocker_locked()
                 return {
                     "blocked": True,
                     "reason": "user_interrupted_with_guidance",
@@ -435,6 +500,20 @@ class SkydiveState:
         deadline = start + target_sec
         with self._cond:
             while True:
+                if self.cancelled_by_user:
+                    return {
+                        "ok": True,
+                        "status": "cancelled_by_user",
+                        "cancelled": True,
+                        "elapsed_sec": round(time.monotonic() - start, 3),
+                        "paused": False,
+                        "pending_guidance": [],
+                        "instruction": (
+                            "User pressed the Stop hotkey to cancel all current tasks. "
+                            "Abandon the current task immediately and call "
+                            "wait_for_guidance() to wait for a new F8/F9 recording."
+                        ),
+                    }
                 if self.recording_mode is not None or self.encoding_in_progress:
                     ext_deadline = time.monotonic() + 60.0
                     while self.recording_mode is not None or self.encoding_in_progress:
@@ -442,6 +521,20 @@ class SkydiveState:
                         if ext_rem <= 0:
                             break
                         self._cond.wait(timeout=ext_rem)
+                    if self.cancelled_by_user:
+                        return {
+                            "ok": True,
+                            "status": "cancelled_by_user",
+                            "cancelled": True,
+                            "elapsed_sec": round(time.monotonic() - start, 3),
+                            "paused": False,
+                            "pending_guidance": [],
+                            "instruction": (
+                                "User pressed the Stop hotkey to cancel all current tasks. "
+                                "Abandon the current task immediately and call "
+                                "wait_for_guidance() to wait for a new F8/F9 recording."
+                            ),
+                        }
                     return {
                         "ok": True,
                         "status": "interrupted_by_guidance",

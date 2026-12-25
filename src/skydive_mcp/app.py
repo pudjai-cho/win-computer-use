@@ -120,11 +120,13 @@ def _start_idle_watchdog_locked(app: AppContext) -> None:
     t.start()
 
 
-def ensure_session_active(app: AppContext) -> bool:
+def ensure_session_active(app: AppContext, *, clear_cancel: bool = False) -> bool:
     """Activate border overlay, hotkeys, and idle watchdog on first session action."""
     with app._session_lock:
         app.state.touch_activity()
         if app.state.session_active:
+            if clear_cancel:
+                app.state.clear_cancel()
             return False
         app.state.activate_session()
         swept = sweep_orphaned_recordings(app, include_temp=True)

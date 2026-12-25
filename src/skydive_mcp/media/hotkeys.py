@@ -1,9 +1,11 @@
-"""Configurable Win32 WH_KEYBOARD_LL global hotkey daemon (default F8/F9/F10)."""
+"""Configurable Win32 WH_KEYBOARD_LL global hotkey daemon (F8/F9/F10/Shift+F10)."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import ctypes
 from ctypes import wintypes
+from dataclasses import dataclass
 import logging
 import queue
 import sys
@@ -13,6 +15,7 @@ from ..config import SkydiveConfig
 from ..state import SkydiveState
 from ..win32 import parse_key_token
 from .beeps import play_beep
+from .ffmpeg import delete_recording_files
 from .recorder import MediaRecorder
 
 logger = logging.getLogger(__name__)
@@ -28,6 +31,26 @@ PM_NOREMOVE = 0x0000
 ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
 LRESULT = ctypes.c_longlong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_long
 
+_MODIFIER_ALIASES: dict[str, str] = {
+    "shift": "shift",
+    "lshift": "shift",
+    "rshift": "shift",
+    "ctrl": "ctrl",
+    "control": "ctrl",
+    "lctrl": "ctrl",
+    "rctrl": "ctrl",
+    "alt": "alt",
+    "menu": "alt",
+    "lalt": "alt",
+    "ralt": "alt",
+}
+
+_MODIFIER_VKS: dict[str, tuple[int, ...]] = {
+    "shift": (0x10, 0xA0, 0xA1),
+    "ctrl": (0x11, 0xA2, 0xA3),
+    "alt": (0x12, 0xA4, 0xA5),
+}
+
 
 class KBDLLHOOKSTRUCT(ctypes.Structure):
     _fields_ = [
@@ -42,28 +65,91 @@ class KBDLLHOOKSTRUCT(ctypes.Structure):
 HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
 
 
-def _resolve_vk(key_name: str, fallback_vk: int) -> int:
+@dataclass(frozen=True)
+class HotkeySpec:
+    vk: int
+    modifiers: frozenset[str] = frozenset()
+
+
+def parse_hotkey_spec(
+    spec: str,
+    fallback_vk: int,
+    fallback_modifiers: frozenset[str] = frozenset(),
+) -> HotkeySpec:
+    """Parse a single key or modifier combo (e.g. 'f8', 'shift+f10') into a HotkeySpec."""
     try:
-        vk, _ = parse_key_token(key_name)
-        return vk
+        tokens = [tok.strip().lower() for tok in (spec or "").split("+") if tok.strip()]
+        if not tokens:
+            raise ValueError("Empty hotkey spec")
+        mods: set[str] = set()
+        main_tokens: list[str] = []
+        for tok in tokens:
+            mod = _MODIFIER_ALIASES.get(tok)
+            if mod is not None:
+                mods.add(mod)
+            else:
+                main_tokens.append(tok)
+        if len(main_tokens) != 1:
+            raise ValueError(f"Expected exactly 1 main key in {spec!r}")
+        vk, _ = parse_key_token(main_tokens[0])
+        return HotkeySpec(vk=vk, modifiers=frozenset(mods))
     except Exception:
-        logger.warning("Invalid hotkey %r; falling back to VK 0x%X", key_name, fallback_vk)
-        return fallback_vk
+        logger.warning(
+            "Invalid hotkey %r; falling back to VK 0x%X with modifiers %s",
+            spec,
+            fallback_vk,
+            sorted(fallback_modifiers),
+        )
+        return HotkeySpec(vk=fallback_vk, modifiers=fallback_modifiers)
+
+
+def _get_active_modifiers(user32: object) -> frozenset[str]:
+    active: set[str] = set()
+    get_state = user32.GetAsyncKeyState  # type: ignore[attr-defined]
+    for mod_name, vks in _MODIFIER_VKS.items():
+        if any(get_state(vk) & 0x8000 for vk in vks):
+            active.add(mod_name)
+    return frozenset(active)
 
 
 class HotkeyManager:
-    """Listens globally for configurable audio PTT, video+audio PTT, and pause/resume keys."""
+    """Listens globally for audio, video+audio, pause/resume, and stop/cancel hotkeys."""
 
-    def __init__(self, recorder: MediaRecorder, state: SkydiveState, config: SkydiveConfig) -> None:
+    def __init__(
+        self,
+        recorder: MediaRecorder,
+        state: SkydiveState,
+        config: SkydiveConfig,
+        on_stop: Callable[[], None] | None = None,
+    ) -> None:
         self.recorder = recorder
         self.state = state
         self.config = config
-        self.vk_audio = _resolve_vk(config.key_audio, 0x77)   # F8
-        self.vk_video = _resolve_vk(config.key_video, 0x78)   # F9
-        self.vk_pause = _resolve_vk(config.key_pause, 0x79)   # F10
-        self._watched = (self.vk_audio, self.vk_video, self.vk_pause)
+        self._on_stop = on_stop
 
-        self._cmd_queue: queue.Queue[tuple[str, int] | None] = queue.Queue()
+        self.spec_audio = parse_hotkey_spec(config.key_audio, 0x77)  # F8
+        self.spec_video = parse_hotkey_spec(config.key_video, 0x78)  # F9
+        self.spec_pause = parse_hotkey_spec(config.key_pause, 0x79)  # F10
+        self.spec_stop = parse_hotkey_spec(config.key_stop, 0x79, frozenset({"shift"}))  # Shift+F10
+
+        self.vk_audio = self.spec_audio.vk
+        self.vk_video = self.spec_video.vk
+        self.vk_pause = self.spec_pause.vk
+        self.vk_stop = self.spec_stop.vk
+
+        # Sort most-specific modifier combos first so Shift+F10 wins over bare F10.
+        self._bindings: list[tuple[str, HotkeySpec]] = sorted(
+            [
+                ("audio", self.spec_audio),
+                ("video", self.spec_video),
+                ("pause", self.spec_pause),
+                ("stop", self.spec_stop),
+            ],
+            key=lambda item: len(item[1].modifiers),
+            reverse=True,
+        )
+
+        self._cmd_queue: queue.Queue[tuple[str, str] | None] = queue.Queue()
         self._hook_thread: threading.Thread | None = None
         self._worker_thread: threading.Thread | None = None
         self._hook_thread_id = 0
@@ -71,9 +157,15 @@ class HotkeyManager:
         self._hook_proc: HOOKPROC | None = None
         self._ready = threading.Event()
         self._started = False
-        self._held_ptt: int | None = None
-        self._pause_down = False
+        self._held_ptt: str | None = None
+        self._active_down: dict[int, str] = {}
         self._startup_error: str | None = None
+
+    def _match_binding(self, vk: int, active_mods: frozenset[str]) -> str | None:
+        for action, spec in self._bindings:
+            if spec.vk == vk and spec.modifiers == active_mods:
+                return action
+        return None
 
     @property
     def is_running(self) -> bool:
@@ -93,34 +185,71 @@ class HotkeyManager:
         self._startup_error = None
         self._cmd_queue = queue.Queue()
         self._held_ptt = None
-        self._pause_down = False
+        self._active_down.clear()
         self._hook_thread_id = 0
         self._hook_handle = 0
-        self._worker_thread = threading.Thread(target=self._command_worker, daemon=True, name="skydive-hotkey-worker")
+        self._worker_thread = threading.Thread(
+            target=self._command_worker,
+            daemon=True,
+            name="skydive-hotkey-worker",
+        )
         self._worker_thread.start()
-        self._hook_thread = threading.Thread(target=self._hook_loop, daemon=True, name="skydive-hotkey-hook")
+        self._hook_thread = threading.Thread(
+            target=self._hook_loop,
+            daemon=True,
+            name="skydive-hotkey-hook",
+        )
         self._hook_thread.start()
         self._ready.wait(timeout=3.0)
         self._started = self._startup_error is None and self._hook_handle != 0
         return self._started
+
+    def _handle_command(self, event: str, action: str) -> None:
+        if event == "toggle" and action in ("audio", "video"):
+            current = self.state.recording_mode
+            if current is None:
+                self.recorder.start(action)  # type: ignore[arg-type]
+            elif current == action:
+                self.recorder.stop()
+            else:
+                logger.debug(
+                    "Ignoring %s toggle while %s recording is active", action, current
+                )
+        elif action in ("audio", "video") and event in ("down", "up"):
+            if event == "down":
+                self.recorder.start(action)  # type: ignore[arg-type]
+            else:
+                self.recorder.stop()
+        elif action == "pause" and event == "down":
+            paused = self.state.toggle_pause()
+            play_beep("paused" if paused else "resumed", self.config.beeps_enabled)
+            logger.info("Skydive paused=%s (%s)", paused, self.config.key_pause.upper())
+        elif action == "stop" and event == "down":
+            self.recorder.abort()
+            dropped = self.state.cancel_current_task()
+            if dropped:
+                delete_recording_files(
+                    [c.path for c in dropped], self.config.recordings_dir
+                )
+            play_beep("stopped", self.config.beeps_enabled)
+            logger.info(
+                "Skydive cancelled current task (%s); dropped %d pending clip(s)",
+                self.config.key_stop.upper(),
+                len(dropped),
+            )
+            if self._on_stop is not None:
+                self._on_stop()
 
     def _command_worker(self) -> None:
         while True:
             item = self._cmd_queue.get()
             if item is None:
                 break
-            event, vk = item
+            event, action = item
             try:
-                if vk == self.vk_audio:
-                    self.recorder.start("audio") if event == "down" else self.recorder.stop()
-                elif vk == self.vk_video:
-                    self.recorder.start("video") if event == "down" else self.recorder.stop()
-                elif vk == self.vk_pause and event == "down":
-                    paused = self.state.toggle_pause()
-                    play_beep("paused" if paused else "resumed", self.config.beeps_enabled)
-                    logger.info("Skydive paused=%s (%s)", paused, self.config.key_pause.upper())
+                self._handle_command(event, action)
             except Exception as exc:
-                logger.error("Hotkey command error (%s %s): %s", event, vk, exc)
+                logger.error("Hotkey command error (%s %s): %s", event, action, exc)
 
     def _hook_loop(self) -> None:
         user32 = ctypes.windll.user32
@@ -131,41 +260,53 @@ class HotkeyManager:
         user32.SetWindowsHookExW.restype = wintypes.HHOOK
         user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
         user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+        user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        user32.GetAsyncKeyState.restype = wintypes.SHORT
 
         self._hook_thread_id = int(kernel32.GetCurrentThreadId())
         msg = wintypes.MSG()
         user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_NOREMOVE)
 
+        is_toggle = self.config.recording_mode == "toggle"
+
         def _proc(n_code: int, w_param: int, l_param: int) -> int:
             if n_code >= 0:
                 vk = int(ctypes.cast(l_param, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents.vkCode)
-                if vk in self._watched:
-                    is_down = w_param in (WM_KEYDOWN, WM_SYSKEYDOWN)
-                    is_up = w_param in (WM_KEYUP, WM_SYSKEYUP)
-                    if vk in (self.vk_audio, self.vk_video):
-                        if is_down:
-                            if self._held_ptt is None:
-                                self._held_ptt = vk
-                                self._cmd_queue.put_nowait(("down", vk))
-                            if self.config.swallow_hotkeys:
-                                return 1
-                        elif is_up:
-                            if self._held_ptt == vk:
+                is_down = w_param in (WM_KEYDOWN, WM_SYSKEYDOWN)
+                is_up = w_param in (WM_KEYUP, WM_SYSKEYUP)
+                if is_down:
+                    if vk in self._active_down:
+                        if self.config.swallow_hotkeys:
+                            return 1
+                    else:
+                        active_mods = _get_active_modifiers(user32)
+                        action = self._match_binding(vk, active_mods)
+                        if action is not None:
+                            self._active_down[vk] = action
+                            if action in ("audio", "video"):
+                                if is_toggle:
+                                    self._cmd_queue.put_nowait(("toggle", action))
+                                elif self._held_ptt is None:
+                                    self._held_ptt = action
+                                    self._cmd_queue.put_nowait(("down", action))
+                            elif action == "stop":
                                 self._held_ptt = None
-                                self._cmd_queue.put_nowait(("up", vk))
+                                self._cmd_queue.put_nowait(("down", action))
+                            else:
+                                self._cmd_queue.put_nowait(("down", action))
                             if self.config.swallow_hotkeys:
                                 return 1
-                    elif vk == self.vk_pause:
-                        if is_down:
-                            if not self._pause_down:
-                                self._pause_down = True
-                                self._cmd_queue.put_nowait(("down", vk))
-                            if self.config.swallow_hotkeys:
-                                return 1
-                        elif is_up:
-                            self._pause_down = False
-                            if self.config.swallow_hotkeys:
-                                return 1
+                elif is_up and vk in self._active_down:
+                    action = self._active_down.pop(vk)
+                    if (
+                        not is_toggle
+                        and action in ("audio", "video")
+                        and self._held_ptt == action
+                    ):
+                        self._held_ptt = None
+                        self._cmd_queue.put_nowait(("up", action))
+                    if self.config.swallow_hotkeys:
+                        return 1
             return int(user32.CallNextHookEx(self._hook_handle, n_code, w_param, l_param))
 
         self._hook_proc = HOOKPROC(_proc)
@@ -178,10 +319,12 @@ class HotkeyManager:
 
         self._hook_handle = int(hook)
         logger.info(
-            "Global hotkeys registered: %s=audio, %s=video+audio, %s=pause/resume",
+            "Global hotkeys registered (%s mode): %s=audio, %s=video+audio, %s=pause/resume, %s=stop/cancel",
+            self.config.recording_mode,
             self.config.key_audio.upper(),
             self.config.key_video.upper(),
             self.config.key_pause.upper(),
+            self.config.key_stop.upper(),
         )
         self._ready.set()
         try:
@@ -197,13 +340,21 @@ class HotkeyManager:
         if not self._started:
             return
         self._started = False
+        self._active_down.clear()
+        self._held_ptt = None
         if sys.platform == "win32" and self._hook_thread_id:
             try:
                 ctypes.windll.user32.PostThreadMessageW(self._hook_thread_id, WM_QUIT, 0, 0)
             except Exception:
                 pass
-        if self._hook_thread is not None:
+        if (
+            self._hook_thread is not None
+            and threading.current_thread() is not self._hook_thread
+        ):
             self._hook_thread.join(timeout=2.0)
         self._cmd_queue.put(None)
-        if self._worker_thread is not None:
+        if (
+            self._worker_thread is not None
+            and threading.current_thread() is not self._worker_thread
+        ):
             self._worker_thread.join(timeout=2.0)

@@ -16,6 +16,9 @@ def test_border_appearance_colors_and_custom_keys() -> None:
     assert resolve_border_appearance({"mode": "listening"}, key_audio="f6", key_video="f7").label == (
         "SKYDIVE · LISTENING (F6 / F7)"
     )
+    stopped = resolve_border_appearance({"mode": "stopped"})
+    assert stopped.color_hex == "#22C55E"
+    assert stopped.label == "STOPPED · READY (F8 / F9)"
     w = resolve_border_appearance({"mode": "working", "detail": "click"})
     assert w.color_hex == "#F97316"
     assert "click" in w.label

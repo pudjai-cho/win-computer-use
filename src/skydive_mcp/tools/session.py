@@ -27,9 +27,9 @@ from ..win32 import (
 def register_session_tools(mcp: MCPServer) -> None:
     @mcp.tool()
     def start_session(ctx: Context) -> str:
-        """Start a live Skydive session: show the screen border overlay and enable F8/F9/F10 hotkeys."""
+        """Start a live Skydive session: show the screen border overlay and enable F8/F9 toggle, F10 pause, and Shift+F10 stop hotkeys."""
         app = get_app(ctx)
-        newly_started = ensure_session_active(app)
+        newly_started = ensure_session_active(app, clear_cancel=True)
         payload: dict[str, Any] = {
             "ok": True,
             "session_active": app.state.session_active,
@@ -50,15 +50,18 @@ def register_session_tools(mcp: MCPServer) -> None:
 
     @mcp.tool()
     def stop_session(ctx: Context) -> str:
-        """End the live Skydive session: hide the screen border overlay, release F8/F9/F10, and clean read clips."""
+        """End the live Skydive session: hide the screen border overlay, release F8/F9/F10/Shift+F10, and clean read clips."""
         app = get_app(ctx)
         result = stop_session_ctrl(app, cleanup_clips=True)
         return json_response(result)
 
     @mcp.tool()
     def wait(ctx: Context, seconds: float = 1.5) -> str:
-        """Wait up to `seconds` (0.05..30) for UI/app loading; wakes immediately on pause or PTT guidance."""
+        """Wait up to `seconds` (0.05..30) for UI/app loading; wakes immediately on pause, stop/cancel, or guidance."""
         app = get_app(ctx)
+        blocked = app.state.cancel_blocker()
+        if blocked is not None:
+            return json_response(blocked)
         ensure_session_active(app)
         cleanup_read_clips(app)
         with app.state.track_working("waiting", hold_sec=app.config.working_hold_sec):
@@ -67,7 +70,7 @@ def register_session_tools(mcp: MCPServer) -> None:
 
     @mcp.tool()
     def wait_for_guidance(ctx: Context, timeout_sec: float = 120.0) -> str:
-        """Block until the user finishes a push-to-talk audio (.mp3) or video+audio (.mp4) clip."""
+        """Block until the user finishes a toggle/push-to-talk audio (.mp3) or video+audio (.mp4) clip."""
         app = get_app(ctx)
         ensure_session_active(app)
         cleanup_read_clips(app)
@@ -93,6 +96,10 @@ def register_session_tools(mcp: MCPServer) -> None:
         app = get_app(ctx)
         if status == "off":
             return json_response(stop_session_ctrl(app, cleanup_clips=True))
+        if status == "working":
+            blocked = app.state.cancel_blocker()
+            if blocked is not None:
+                return json_response(blocked)
         ensure_session_active(app)
         vs = app.state.set_visual_activity(
             status=status,
@@ -110,6 +117,9 @@ def register_session_tools(mcp: MCPServer) -> None:
         ka = app.config.key_audio.upper()
         kv = app.config.key_video.upper()
         kp = app.config.key_pause.upper()
+        ks = app.config.key_stop.upper()
+        is_toggle = app.config.recording_mode == "toggle"
+        rec_verb = "tap to start/stop recording" if is_toggle else "hold to record"
         payload: dict[str, Any] = {
             "ok": True,
             "session_active": app.state.session_active,
@@ -126,10 +136,12 @@ def register_session_tools(mcp: MCPServer) -> None:
                 "enabled": not app.config.disable_hotkeys,
                 "running": app.hotkeys.is_running,
                 "error": app.hotkeys.startup_error,
+                "recording_mode": app.config.recording_mode,
                 "bindings": {
-                    ka: "hold to record audio (.mp3)",
-                    kv: "hold to record screen + cursor + audio (.mp4)",
+                    ka: f"{rec_verb} audio (.mp3)",
+                    kv: f"{rec_verb} screen + cursor + audio (.mp4)",
                     kp: "tap to pause / resume agent input",
+                    ks: "tap to cancel current task and wait for new recording",
                 },
             },
             "monitor_mode": app.config.monitor_mode,
@@ -146,6 +158,9 @@ def register_session_tools(mcp: MCPServer) -> None:
     def speak(ctx: Context, text: str, rate: int = 1, interrupt: bool = True) -> str:
         """Speak a brief status update or question aloud using offline Windows SAPI TTS (non-blocking)."""
         app = get_app(ctx)
+        blocked = app.state.cancel_blocker()
+        if blocked is not None:
+            return json_response(blocked)
         ensure_session_active(app)
         with app.state.track_working("speaking", hold_sec=app.config.working_hold_sec):
             ok = app.tts.speak(text=text, rate=rate, interrupt=interrupt)
@@ -167,6 +182,9 @@ def register_session_tools(mcp: MCPServer) -> None:
     ) -> str:
         """Draw a temporary transparent click-through highlight box on screen using normalized 0..1000 coords."""
         app = get_app(ctx)
+        blocked = app.state.cancel_blocker()
+        if blocked is not None:
+            return json_response(blocked)
         ensure_session_active(app)
         with app.state.track_working("highlight", hold_sec=app.config.working_hold_sec):
             mon = resolve_monitor(monitor)
@@ -190,6 +208,9 @@ def register_session_tools(mcp: MCPServer) -> None:
     def set_paused(ctx: Context, paused: bool) -> str:
         """Explicitly pause or resume agent mouse/keyboard/window input (same state toggled by pause hotkey)."""
         app = get_app(ctx)
+        blocked = app.state.cancel_blocker()
+        if blocked is not None:
+            return json_response(blocked)
         ensure_session_active(app)
         new_state = app.state.set_paused(paused)
         payload: dict[str, Any] = {"ok": True, "paused": new_state}

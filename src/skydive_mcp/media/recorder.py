@@ -63,6 +63,7 @@ class _ActiveSession:
         temp_video: Path | None,
         final_path: Path,
         monitor: dict[str, Any] | None,
+        cancel_gen: int = 0,
     ) -> None:
         self.mode = mode
         self.clip_id = clip_id
@@ -71,6 +72,7 @@ class _ActiveSession:
         self.temp_video = temp_video
         self.final_path = final_path
         self.monitor = monitor
+        self.cancel_gen = cancel_gen
         self.stop_event = threading.Event()
         self.audio_lock = threading.Lock()
         self.audio_stream: sd.InputStream | None = None
@@ -93,6 +95,7 @@ class MediaRecorder:
         self._lock = threading.Lock()
         self._active: _ActiveSession | None = None
         self._encoding: _ActiveSession | None = None
+        self._cancel_gen: int = 0
 
     def active_paths(self) -> list[str]:
         paths: list[str] = []
@@ -133,7 +136,10 @@ class MediaRecorder:
                     logger.warning("Monitor resolve fallback to primary: %s", exc)
                     monitor = resolve_monitor("primary")
 
-            session = _ActiveSession(mode, clip_id, time.monotonic(), temp_wav, temp_video, final_path, monitor)
+            session = _ActiveSession(
+                mode, clip_id, time.monotonic(), temp_wav, temp_video, final_path, monitor,
+                cancel_gen=self._cancel_gen,
+            )
             self._start_audio(session)
             if mode == "audio" and session.audio_stream is None:
                 self._cleanup_audio(session)
@@ -337,6 +343,13 @@ class MediaRecorder:
 
             self._safe_unlink(session.temp_wav)
             self._safe_unlink(session.temp_video)
+            with self._lock:
+                cancelled = self._cancel_gen != session.cancel_gen
+            if cancelled:
+                self._safe_unlink(session.final_path)
+                self.state.finish_recording(None)
+                logger.info("Discarded %s clip due to cancel (%s)", session.mode, session.clip_id)
+                return None
             prune_recordings(self.config.recordings_dir, self.config.max_clips)
 
             clip = GuidanceClip(
@@ -362,6 +375,7 @@ class MediaRecorder:
 
     def abort(self) -> None:
         with self._lock:
+            self._cancel_gen += 1
             session = self._active
             self._active = None
         if session is None:
@@ -371,6 +385,15 @@ class MediaRecorder:
         if session.video_proc is not None:
             try:
                 session.video_proc.kill()
+            except Exception:
+                pass
+            try:
+                session.video_proc.wait(timeout=2.0)
+            except Exception:
+                pass
+        if session.video_thread is not None:
+            try:
+                session.video_thread.join(timeout=2.0)
             except Exception:
                 pass
         self._safe_unlink(session.temp_wav)

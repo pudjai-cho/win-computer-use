@@ -1,24 +1,25 @@
 # Skydive at Home
 
-A modular, Windows 11-native **Skydive-style** computer-use MCP server for Antigravity with real-time push-to-talk steering:
+A modular, Windows 11-native **Skydive-style** computer-use MCP server for Antigravity with real-time voice & video steering:
 
-- **Hold `F8`** *(configurable)*: Record voice only → `.mp3` (16 kHz mono, 64 kbps)
-- **Hold `F9`** *(configurable)*: Record screen (monitor under cursor, live cursor + click rings) + mic → `.mp4` (H.264 + AAC, 5 FPS, max 1280px wide)
+- **Tap `F8`** *(configurable, toggle by default)*: Tap once to start recording voice → `.mp3` (16 kHz mono, 64 kbps), tap again to stop & save
+- **Tap `F9`** *(configurable, toggle by default)*: Tap once to start recording screen (monitor under cursor, live cursor + click rings) + mic → `.mp4` (H.264 + AAC, 5 FPS, max 1280px wide), tap again to stop & save
 - **Tap `F10`** *(configurable)*: Emergency **Pause / Resume** all agent input
+- **Tap `Shift+F10`** *(configurable)*: **Stop / Cancel** all current tasks & in-flight recordings, staying in standby for a new `F8`/`F9` recording
 
-Antigravity's `read_file` natively supports both `.mp3` and `.mp4`. When you release `F8` or `F9`, the MCP server queues the clip and returns it on the next tool call (aborting stale mid-flight actions) or wakes up `wait` / `wait_for_guidance`.
+Antigravity's `read_file` natively supports both `.mp3` and `.mp4`. When you toggle `F8` or `F9` off (or release them in `hold` mode), the MCP server queues the clip and returns it on the next tool call (aborting stale mid-flight actions) or wakes up `wait` / `wait_for_guidance`.
 
 ## Screen Border Status Overlay (Active Only During a Session)
 
-On Antigravity boot, Skydive stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10` are **not** hooked until you start a Skydive session in chat (`start_session` or any active desktop/steering tool). Calling `stop_session()` / `set_status("off")` (or 5 min idle) hides the border and releases the hotkeys.
+On Antigravity boot, Skydive stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10`/`Shift+F10` are **not** hooked until you start a Skydive session in chat (`start_session` or any active desktop/steering tool). Calling `stop_session()` / `set_status("off")` (or 5 min idle) hides the border and releases the hotkeys.
 
 While active, the click-through screen border + compact top-center pill displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
 
 | Color | State | Meaning |
 | :--- | :--- | :--- |
-| **Green** (`#22C55E` / `#10B981`) | Ready / Listening | Session active & ready, or waiting in `wait_for_guidance` |
+| **Green** (`#22C55E` / `#10B981`) | Ready / Listening / Stopped | Session active & ready, waiting in `wait_for_guidance`, or cancelled via `Shift+F10` (`STOPPED · READY`) |
 | **Orange** (`#F97316`) | Working | Antigravity is running an action (auto-returns to Green after hold) |
-| **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | Holding `F8` (audio), holding `F9` (video+audio), or encoding clip |
+| **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | Recording `F8` (audio), recording `F9` (video+audio), or encoding clip |
 | **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` |
 
 ## Tools (17 total)
@@ -37,9 +38,9 @@ While active, the click-through screen border + compact top-center pill displays
 ### Session & Steering (`tools/session.py`)
 | Tool | Purpose |
 | :--- | :--- |
-| `start_session` | Show screen border overlay and enable global `F8`/`F9`/`F10` hotkeys |
-| `stop_session` | Hide screen border overlay, release `F8`/`F9`/`F10`, and clean read clips |
-| `wait` | Interruptible wait (0.05–30s); wakes immediately on pause or F8/F9 guidance |
+| `start_session` | Show screen border overlay and enable global `F8`/`F9`/`F10`/`Shift+F10` hotkeys |
+| `stop_session` | Hide screen border overlay, release `F8`/`F9`/`F10`/`Shift+F10`, and clean read clips |
+| `wait` | Interruptible wait (0.05–30s); wakes immediately on pause, stop/cancel, or F8/F9 guidance |
 | `wait_for_guidance` | Block until the user finishes an audio (`.mp3`) or video+audio (`.mp4`) clip |
 | `ack_guidance` | Delete delivered `.mp3`/`.mp4` clips immediately after reading them via `read_file` |
 | `get_status` | Read-only status: session state, visual border, hotkeys, monitors, active mic, recent clips |
@@ -74,9 +75,11 @@ Manage or toggle the Antigravity plugin anytime at [Skydive at Home](customizati
 | :--- | :--- | :--- |
 | `SKYDIVE_RECORDINGS_DIR` | `./recordings` | Where `.mp3`/`.mp4` clips are saved |
 | `SKYDIVE_MONITOR` | `cursor` | `cursor` (default), `primary`, `all`, or monitor index (`1`, `2`, ...) |
-| `SKYDIVE_KEY_AUDIO` | `f8` | Push-to-talk audio hotkey |
-| `SKYDIVE_KEY_VIDEO` | `f9` | Push-to-talk screen+audio hotkey |
+| `SKYDIVE_KEY_AUDIO` | `f8` | Audio recording hotkey |
+| `SKYDIVE_KEY_VIDEO` | `f9` | Screen+audio recording hotkey |
 | `SKYDIVE_KEY_PAUSE` | `f10` | Pause/resume toggle hotkey |
+| `SKYDIVE_KEY_STOP` | `shift+f10` | Cancel current task & wait for a new recording hotkey |
+| `SKYDIVE_RECORDING_MODE` | `toggle` | `toggle` (tap once to start, tap again to stop) or `hold` (push-to-talk) |
 | `SKYDIVE_VIDEO_FPS` | `5` | Capture FPS for video clips |
 | `SKYDIVE_VIDEO_MAX_WIDTH` | `1280` | Max width in pixels for video clips |
 | `SKYDIVE_SCREENSHOT_MAX_WIDTH` | `1280` | Max width in pixels for `screenshot` |

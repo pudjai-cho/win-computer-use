@@ -93,7 +93,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[FAIL] FFmpeg not usable at {cfg.ffmpeg_path}")
         return 1
     print(f"[OK] FFmpeg: {(ver.stdout or '').splitlines()[0] if ver.stdout else 'unknown'}")
-    print(f"[OK] Hotkeys: audio={cfg.key_audio.upper()}, video={cfg.key_video.upper()}, pause={cfg.key_pause.upper()}")
+    print(
+        f"[OK] Hotkeys ({cfg.recording_mode}): audio={cfg.key_audio.upper()}, "
+        f"video={cfg.key_video.upper()}, pause={cfg.key_pause.upper()}, "
+        f"stop={cfg.key_stop.upper()}"
+    )
 
     with tempfile.TemporaryDirectory(prefix="skydive_test_") as td:
         tmp = Path(td)

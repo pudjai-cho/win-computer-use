@@ -164,3 +164,67 @@ def test_tracked_clip_paths_includes_pending_and_delivered() -> None:
     state.finish_recording(c2)
     tracked = state.tracked_clip_paths()
     assert set(tracked) == {c1.path, c2.path}
+
+
+def test_cancel_current_task_blocks_actions_and_wakes_wait() -> None:
+    state = SkydiveState()
+    state.activate_session()
+    state.set_paused(True)
+    stale = _clip("stale1", "audio")
+    state.finish_recording(stale)
+
+    dropped = state.cancel_current_task()
+    assert [c.id for c in dropped] == ["stale1"]
+    assert state.session_active is True
+    assert state.paused is False
+    assert state.cancelled_by_user is True
+    assert state.pending_count() == 0
+    assert state.recent_clips() == []
+    assert state.visual_status()["mode"] == "stopped"
+
+    blocker = state.guard_action()
+    assert blocker is not None
+    assert blocker["blocked"] is True
+    assert blocker["cancelled"] is True
+    assert blocker["reason"] == "cancelled_by_user"
+
+    wait_res = state.interruptible_wait(seconds=1.0)
+    assert wait_res["status"] == "cancelled_by_user"
+    assert wait_res["cancelled"] is True
+
+    # finish_recording(None) preserves cancel latch
+    state.finish_recording(None)
+    assert state.cancelled_by_user is True
+
+    # wait_for_guidance still waits for a new clip, and new clip clears cancel latch
+    def _new_recording() -> None:
+        time.sleep(0.06)
+        state.finish_recording(_clip("new1", "video"))
+
+    t = threading.Thread(target=_new_recording)
+    t.start()
+    guided = state.wait_for_guidance(timeout_sec=2.0)
+    t.join(timeout=1.0)
+    assert guided["status"] == "guidance_received"
+    assert [c["id"] for c in guided["pending_guidance"]] == ["new1"]
+    assert state.cancelled_by_user is False
+    assert state.guard_action() is None
+
+
+def test_clear_cancel_and_activate_session_clear_latch() -> None:
+    state = SkydiveState()
+    state.activate_session()
+    state.cancel_current_task()
+    assert state.clear_cancel() is True
+    assert state.cancelled_by_user is False
+    assert state.clear_cancel() is False
+
+    state.cancel_current_task()
+    state.deactivate_session()
+    assert state.cancelled_by_user is False
+
+    state.activate_session()
+    state.cancel_current_task()
+    assert state.activate_session() is False
+    assert state.cancelled_by_user is False
+

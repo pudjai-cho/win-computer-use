@@ -78,6 +78,8 @@ def resolve_border_appearance(
         return BorderAppearance(mode, "#EF4444", 7, f"PAUSED ({kp})")
     if mode == "listening":
         return BorderAppearance(mode, "#10B981", 5, f"SKYDIVE · LISTENING ({ka} / {kv})")
+    if mode == "stopped":
+        return BorderAppearance(mode, "#22C55E", 5, f"STOPPED · READY ({ka} / {kv})")
     if mode == "working":
         label = f"SKYDIVE · WORKING · {detail}" if detail else "SKYDIVE · WORKING"
         if len(label) > 40:
