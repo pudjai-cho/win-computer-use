@@ -1,0 +1,128 @@
+"""Tests for thread-safe SkydiveState (pause, interrupt-before-act, wait_for_guidance)."""
+
+from __future__ import annotations
+
+import threading
+import time
+
+from skydive_mcp.state import GuidanceClip, SkydiveState
+
+
+def _clip(clip_id: str, kind: str = "audio") -> GuidanceClip:
+    ext = "mp3" if kind == "audio" else "mp4"
+    return GuidanceClip(
+        id=clip_id,
+        kind=kind,  # type: ignore[arg-type]
+        path=f"C:/tmp/{clip_id}.{ext}",
+        duration_sec=1.5,
+        created_at="2026-12-25T12:00:00+00:00",
+    )
+
+
+def test_guard_action_allows_when_idle() -> None:
+    state = SkydiveState()
+    assert state.guard_action() is None
+
+
+def test_guard_action_blocks_when_paused_f10() -> None:
+    state = SkydiveState()
+    assert state.toggle_pause() is True
+    blocker = state.guard_action()
+    assert blocker is not None
+    assert blocker["blocked"] is True
+    assert blocker["reason"] == "paused_by_user_f10"
+    assert state.toggle_pause() is False
+    assert state.guard_action() is None
+
+
+def test_guard_action_waits_for_recording_and_drains_clip() -> None:
+    state = SkydiveState()
+    assert state.begin_recording("audio") is True
+
+    result_box: list[dict | None] = []
+
+    def _caller() -> None:
+        result_box.append(state.guard_action(wait_recording_timeout=5.0))
+
+    t = threading.Thread(target=_caller)
+    t.start()
+    time.sleep(0.08)
+    assert t.is_alive()
+
+    state.begin_encoding()
+    time.sleep(0.05)
+    assert t.is_alive()
+
+    state.finish_recording(_clip("c1", "audio"))
+    t.join(timeout=2.0)
+    assert not t.is_alive()
+    assert len(result_box) == 1
+    blocker = result_box[0]
+    assert blocker is not None
+    assert blocker["reason"] == "user_interrupted_with_guidance"
+    assert [c["id"] for c in blocker["pending_guidance"]] == ["c1"]
+    assert state.pending_count() == 0
+
+
+def test_guard_action_blocks_when_pending_unread() -> None:
+    state = SkydiveState()
+    state.finish_recording(_clip("c2", "video"))
+    blocker = state.guard_action()
+    assert blocker is not None
+    assert blocker["reason"] == "pending_guidance_must_be_read_first"
+    assert [c["id"] for c in blocker["pending_guidance"]] == ["c2"]
+    assert state.guard_action() is None
+
+
+def test_wait_for_guidance_wakeup_and_timeout() -> None:
+    state = SkydiveState()
+    timed_out = state.wait_for_guidance(timeout_sec=0.05)
+    assert timed_out["status"] == "timeout"
+    assert timed_out["pending_guidance"] == []
+
+    def _producer() -> None:
+        time.sleep(0.08)
+        state.finish_recording(_clip("c3", "video"))
+
+    t = threading.Thread(target=_producer)
+    t.start()
+    res = state.wait_for_guidance(timeout_sec=2.0)
+    t.join(timeout=1.0)
+    assert res["status"] == "guidance_received"
+    assert [c["id"] for c in res["pending_guidance"]] == ["c3"]
+
+
+def test_interruptible_wait_timeout_pause_and_guidance() -> None:
+    state = SkydiveState()
+    done = state.interruptible_wait(seconds=0.06)
+    assert done["status"] == "completed"
+    assert done["pending_guidance"] == []
+
+    # Wake immediately on F10 pause
+    def _pause() -> None:
+        time.sleep(0.05)
+        state.toggle_pause()
+
+    t1 = threading.Thread(target=_pause)
+    t1.start()
+    paused_res = state.interruptible_wait(seconds=2.0)
+    t1.join(timeout=1.0)
+    assert paused_res["status"] == "interrupted_by_pause"
+    assert paused_res["paused"] is True
+    assert paused_res["elapsed_sec"] < 1.0
+
+    # Reset pause and wake immediately when guidance arrives
+    state.set_paused(False)
+
+    def _speak() -> None:
+        time.sleep(0.05)
+        state.begin_recording("audio")
+        time.sleep(0.05)
+        state.finish_recording(_clip("c4", "audio"))
+
+    t2 = threading.Thread(target=_speak)
+    t2.start()
+    guided_res = state.interruptible_wait(seconds=2.0)
+    t2.join(timeout=1.0)
+    assert guided_res["status"] == "interrupted_by_guidance"
+    assert [c["id"] for c in guided_res["pending_guidance"]] == ["c4"]

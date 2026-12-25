@@ -1,0 +1,72 @@
+# Skydive at Home
+
+A modular, Windows 11-native **Skydive-style** computer-use MCP server for Antigravity with real-time push-to-talk steering:
+
+- **Hold `F8`** *(configurable)*: Record voice only → `.mp3` (16 kHz mono, 64 kbps)
+- **Hold `F9`** *(configurable)*: Record screen (monitor under cursor, live cursor + click rings) + mic → `.mp4` (H.264 + AAC, 5 FPS, max 1280px wide)
+- **Tap `F10`** *(configurable)*: Emergency **Pause / Resume** all agent input
+
+Antigravity's `read_file` natively supports both `.mp3` and `.mp4`. When you release `F8` or `F9`, the MCP server queues the clip and returns it on the next tool call (aborting stale mid-flight actions) or wakes up `wait` / `wait_for_guidance`.
+
+## Tools (13 total)
+
+### Desktop Control (`tools/desktop.py`)
+| Tool | Purpose |
+| :--- | :--- |
+| `screenshot` | Capture JPEG screenshot or zoomed native-res `region=[x, y, w, h]` (`0..1000` coords) |
+| `mouse_action` | `move`, `click`, `double_click`, `right_click`, `middle_click`, `drag`, `scroll` (V+H `scroll_x`, `modifiers`) |
+| `keyboard_action` | `type` (Unicode), `press` (`repeat` 1..50), `hotkey` (scan codes + modifier pacing; supports `ctrl+-`, `ctrl++`) |
+| `window_action` | `list`, `focus`, `minimize`, `maximize`, `restore`, `close` |
+| `clipboard_action` | `get` (read exact copied context), `set`, `paste` (set + `Ctrl+V`) |
+| `open_target` | Launch apps, folders, files, or URLs directly via ShellExecute |
+| `inspect_ui` | Query active window controls via DPI-aware Windows UI Automation (`0..1000` boxes) |
+
+### Session & Steering (`tools/session.py`)
+| Tool | Purpose |
+| :--- | :--- |
+| `wait` | Interruptible wait (0.05–30s); wakes immediately on pause or F8/F9 guidance |
+| `wait_for_guidance` | Block until the user finishes an audio (`.mp3`) or video+audio (`.mp4`) clip |
+| `get_status` | Pause state, recording state, configured hotkeys, monitors, active mic, recent clips |
+| `speak` | Non-blocking offline Windows SAPI text-to-speech |
+| `highlight` | Temporary transparent click-through highlight box + label overlay |
+| `set_paused` | Explicitly set pause state (same state toggled by pause hotkey) |
+
+## Architecture
+
+```text
+src/skydive_mcp/
+├── config.py, state.py, app.py, server.py, selftest.py
+├── win32/     # dpi, send_input, keyboard, mouse, windows, clipboard, launcher, uia, overlay
+├── media/     # beeps, ffmpeg, screenshot, recorder, hotkeys, tts
+└── tools/     # desktop (7 tools), session (6 tools)
+```
+
+## Setup & Self-Test
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\skydive-test.exe
+```
+
+Manage or toggle the Antigravity plugin anytime at [Skydive at Home](customization://skydive-at-home).
+
+## Environment Variables
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `SKYDIVE_RECORDINGS_DIR` | `./recordings` | Where `.mp3`/`.mp4` clips are saved |
+| `SKYDIVE_MONITOR` | `cursor` | `cursor` (default), `primary`, `all`, or monitor index (`1`, `2`, ...) |
+| `SKYDIVE_KEY_AUDIO` | `f8` | Push-to-talk audio hotkey |
+| `SKYDIVE_KEY_VIDEO` | `f9` | Push-to-talk screen+audio hotkey |
+| `SKYDIVE_KEY_PAUSE` | `f10` | Pause/resume toggle hotkey |
+| `SKYDIVE_VIDEO_FPS` | `5` | Capture FPS for video clips |
+| `SKYDIVE_VIDEO_MAX_WIDTH` | `1280` | Max width in pixels for video clips |
+| `SKYDIVE_SCREENSHOT_MAX_WIDTH` | `1280` | Max width in pixels for `screenshot` |
+| `SKYDIVE_MAX_CLIPS` | `30` | Keep latest N clips (older clips auto-pruned) |
+| `SKYDIVE_MIN_HOLD_SEC` | `0.25` | Minimum key hold duration before saving |
+| `SKYDIVE_SWALLOW_HOTKEYS` | `1` | Intercept hotkeys so focused apps don't receive them |
+| `SKYDIVE_DISABLE_HOTKEYS` | `0` | Set `1` to disable global keyboard hook (used in tests) |
+| `SKYDIVE_AUDIO_DEVICE` | *(default mic)* | Optional `sounddevice` input device index or name |
+| `SKYDIVE_BEEPS` | `1` | Subtle audio feedback beeps on record start/stop/pause |
+| `SKYDIVE_FFMPEG_PATH` | *(auto)* | Custom path to `ffmpeg.exe` |

@@ -1,0 +1,87 @@
+"""End-to-end MCP stdio client test verifying all 13 tools and safety guards."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+import pytest
+
+
+@pytest.mark.asyncio
+async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
+    env = dict(os.environ)
+    env["SKYDIVE_DISABLE_HOTKEYS"] = "1"
+    env["SKYDIVE_BEEPS"] = "0"
+    env["SKYDIVE_RECORDINGS_DIR"] = str(tmp_path / "recordings")
+
+    server_params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "skydive_mcp"],
+        env=env,
+    )
+
+    async with stdio_client(server_params) as (read_stream, write_stream):
+        async with ClientSession(read_stream, write_stream) as session:
+            await session.initialize()
+            listed = await session.list_tools()
+            names = {t.name for t in listed.tools}
+            expected = {
+                "screenshot",
+                "mouse_action",
+                "keyboard_action",
+                "window_action",
+                "clipboard_action",
+                "open_target",
+                "inspect_ui",
+                "wait",
+                "wait_for_guidance",
+                "get_status",
+                "speak",
+                "highlight",
+                "set_paused",
+            }
+            assert expected == names
+
+            status_res = await session.call_tool("get_status", {})
+            assert not status_res.is_error
+            status_data = json.loads(status_res.content[0].text)
+            assert status_data["ok"] is True
+            assert "F8" in status_data["hotkeys"]["bindings"]
+
+            shot_res = await session.call_tool("screenshot", {"monitor": "primary", "max_width": 640})
+            assert not shot_res.is_error
+            assert "image" in [c.type for c in shot_res.content]
+
+            zoom_res = await session.call_tool(
+                "screenshot", {"monitor": "primary", "region": [200, 200, 300, 300]}
+            )
+            assert not zoom_res.is_error
+            zoom_meta = json.loads(zoom_res.content[1].text)
+            assert zoom_meta["region_normalized"] == [200.0, 200.0, 300.0, 300.0]
+
+            clip_res = await session.call_tool("clipboard_action", {"action": "get", "max_chars": 200})
+            assert not clip_res.is_error
+            assert json.loads(clip_res.content[0].text)["ok"] is True
+
+            wait_res = await session.call_tool("wait", {"seconds": 0.1})
+            assert not wait_res.is_error
+            assert json.loads(wait_res.content[0].text)["status"] == "completed"
+
+            # Pause guard covers keyboard, clipboard write, and open_target
+            pause_res = await session.call_tool("set_paused", {"paused": True})
+            assert json.loads(pause_res.content[0].text)["paused"] is True
+            for tool, args in [
+                ("keyboard_action", {"action": "press", "keys": "a"}),
+                ("clipboard_action", {"action": "set", "text": "blocked"}),
+                ("open_target", {"target": "notepad.exe"}),
+            ]:
+                blocked = await session.call_tool(tool, args)
+                data = json.loads(blocked.content[0].text)
+                assert data["blocked"] is True
+                assert data["reason"] == "paused_by_user_f10"
+            await session.call_tool("set_paused", {"paused": False})

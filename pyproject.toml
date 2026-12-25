@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "skydive-at-home"
+version = "0.1.0"
+description = "Windows 11 real-time computer-use MCP server with push-to-talk F8 audio (.mp3) and F9 screen+audio (.mp4) steering."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.0.0",
+    "mss>=9.0.1",
+    "Pillow>=10.0.0",
+    "sounddevice>=0.5.0",
+    "numpy>=2.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[project.scripts]
+skydive-mcp = "skydive_mcp.__main__:main"
+skydive-test = "skydive_mcp.selftest:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"

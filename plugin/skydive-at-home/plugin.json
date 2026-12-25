@@ -1,0 +1,14 @@
+{
+  "name": "skydive-at-home",
+  "displayName": "Skydive at Home",
+  "version": "0.1.0",
+  "description": "Windows 11 real-time computer-use MCP server with push-to-talk F8 audio (.mp3) and F9 screen+audio (.mp4) steering, F10 pause, offline TTS, and screen highlight overlays.",
+  "keywords": [
+    "computer-use",
+    "windows",
+    "mcp",
+    "voice",
+    "screen-recording",
+    "skydive"
+  ]
+}

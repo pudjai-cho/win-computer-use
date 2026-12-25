@@ -1,0 +1,88 @@
+"""Environment-driven configuration for skydive-at-home."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import shutil
+
+
+def _parse_bool(value: str | None, default: bool) -> bool:
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_int(value: str | None, default: int, minimum: int = 1) -> int:
+    if value is None or value.strip() == "":
+        return default
+    try:
+        return max(minimum, int(value.strip()))
+    except ValueError:
+        return default
+
+
+def _parse_float(value: str | None, default: float, minimum: float = 0.0) -> float:
+    if value is None or value.strip() == "":
+        return default
+    try:
+        return max(minimum, float(value.strip()))
+    except ValueError:
+        return default
+
+
+@dataclass(frozen=True)
+class SkydiveConfig:
+    recordings_dir: Path
+    ffmpeg_path: str
+    monitor_mode: str = "cursor"
+    video_fps: int = 5
+    video_max_width: int = 1280
+    screenshot_max_width: int = 1280
+    max_clips: int = 30
+    min_hold_sec: float = 0.25
+    swallow_hotkeys: bool = True
+    disable_hotkeys: bool = False
+    audio_device: str | int | None = None
+    beeps_enabled: bool = True
+    key_audio: str = "f8"
+    key_video: str = "f9"
+    key_pause: str = "f10"
+
+    @classmethod
+    def from_env(cls) -> SkydiveConfig:
+        raw_dir = os.environ.get("SKYDIVE_RECORDINGS_DIR")
+        recordings_dir = (
+            Path(raw_dir).expanduser().resolve()
+            if raw_dir
+            else (Path.cwd() / "recordings").resolve()
+        )
+        ffmpeg_path = (
+            os.environ.get("SKYDIVE_FFMPEG_PATH")
+            or shutil.which("ffmpeg")
+            or "ffmpeg"
+        )
+        raw_audio = os.environ.get("SKYDIVE_AUDIO_DEVICE")
+        audio_device: str | int | None = None
+        if raw_audio is not None and raw_audio.strip() != "":
+            stripped = raw_audio.strip()
+            audio_device = int(stripped) if stripped.isdigit() else stripped
+
+        return cls(
+            recordings_dir=recordings_dir,
+            ffmpeg_path=ffmpeg_path,
+            monitor_mode=(os.environ.get("SKYDIVE_MONITOR") or "cursor").strip().lower(),
+            video_fps=_parse_int(os.environ.get("SKYDIVE_VIDEO_FPS"), 5, minimum=1),
+            video_max_width=_parse_int(os.environ.get("SKYDIVE_VIDEO_MAX_WIDTH"), 1280, minimum=320),
+            screenshot_max_width=_parse_int(os.environ.get("SKYDIVE_SCREENSHOT_MAX_WIDTH"), 1280, minimum=320),
+            max_clips=_parse_int(os.environ.get("SKYDIVE_MAX_CLIPS"), 30, minimum=1),
+            min_hold_sec=_parse_float(os.environ.get("SKYDIVE_MIN_HOLD_SEC"), 0.25, minimum=0.0),
+            swallow_hotkeys=_parse_bool(os.environ.get("SKYDIVE_SWALLOW_HOTKEYS"), True),
+            disable_hotkeys=_parse_bool(os.environ.get("SKYDIVE_DISABLE_HOTKEYS"), False),
+            audio_device=audio_device,
+            beeps_enabled=_parse_bool(os.environ.get("SKYDIVE_BEEPS"), True),
+            key_audio=(os.environ.get("SKYDIVE_KEY_AUDIO") or "f8").strip().lower(),
+            key_video=(os.environ.get("SKYDIVE_KEY_VIDEO") or "f9").strip().lower(),
+            key_pause=(os.environ.get("SKYDIVE_KEY_PAUSE") or "f10").strip().lower(),
+        )

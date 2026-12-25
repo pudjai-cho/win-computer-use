@@ -1,0 +1,192 @@
+"""DPI awareness, monitor enumeration, and normalized 0..1000 coordinate math."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+import ctypes
+from ctypes import wintypes
+import sys
+from typing import Any
+
+import mss
+
+SM_XVIRTUALSCREEN = 76
+SM_YVIRTUALSCREEN = 77
+SM_CXVIRTUALSCREEN = 78
+SM_CYVIRTUALSCREEN = 79
+
+_DPI_AWARENESS_MODE = "unknown"
+
+
+def ensure_dpi_awareness() -> str:
+    """Enable Per-Monitor DPI Awareness V2 on Windows so coordinates match pixels."""
+    global _DPI_AWARENESS_MODE
+    if sys.platform != "win32":
+        _DPI_AWARENESS_MODE = "non-windows"
+        return _DPI_AWARENESS_MODE
+    try:
+        user32 = ctypes.windll.user32
+        user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            _DPI_AWARENESS_MODE = "per_monitor_v2"
+            return _DPI_AWARENESS_MODE
+        if ctypes.get_last_error() == 5:
+            _DPI_AWARENESS_MODE = "already_set"
+            return _DPI_AWARENESS_MODE
+    except Exception:
+        pass
+    try:
+        hr = ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        if hr == 0:
+            _DPI_AWARENESS_MODE = "per_monitor_v1"
+        elif hr == -2147024891:  # E_ACCESSDENIED
+            _DPI_AWARENESS_MODE = "already_set"
+        else:
+            _DPI_AWARENESS_MODE = f"hr={hr}"
+    except Exception as exc:
+        _DPI_AWARENESS_MODE = f"error:{exc}"
+    return _DPI_AWARENESS_MODE
+
+
+def get_dpi_awareness_mode() -> str:
+    return _DPI_AWARENESS_MODE
+
+
+if sys.platform == "win32":
+    ensure_dpi_awareness()
+
+
+def normalized_to_screen(x: float, y: float, mon: dict[str, int]) -> tuple[int, int]:
+    """Map normalized 0..1000 coordinates within `mon` to virtual-desktop pixels."""
+    cx = max(0.0, min(1000.0, float(x)))
+    cy = max(0.0, min(1000.0, float(y)))
+    w = max(1, int(mon["width"]))
+    h = max(1, int(mon["height"]))
+    px = int(mon["left"]) + round((cx / 1000.0) * (w - 1))
+    py = int(mon["top"]) + round((cy / 1000.0) * (h - 1))
+    return px, py
+
+
+def screen_to_normalized(px: int, py: int, mon: dict[str, int]) -> tuple[float, float]:
+    """Map virtual-desktop pixels to normalized 0..1000 coordinates within `mon`."""
+    w = max(1, int(mon["width"]) - 1)
+    h = max(1, int(mon["height"]) - 1)
+    nx = ((px - int(mon["left"])) / w) * 1000.0
+    ny = ((py - int(mon["top"])) / h) * 1000.0
+    return round(nx, 1), round(ny, 1)
+
+
+def region_normalized_to_screen(
+    region: Sequence[float],
+    mon: dict[str, int],
+) -> dict[str, int]:
+    """Convert normalized `[x, y, width, height]` (0..1000) to clamped screen rect."""
+    if len(region) != 4:
+        raise ValueError("region must be [x, y, width, height] in 0..1000 coordinates")
+    rx, ry, rw, rh = (float(v) for v in region)
+    if rw <= 0 or rh <= 0:
+        raise ValueError("region width and height must be positive")
+    x1 = max(0.0, min(1000.0, rx))
+    y1 = max(0.0, min(1000.0, ry))
+    x2 = max(x1, min(1000.0, rx + rw))
+    y2 = max(y1, min(1000.0, ry + rh))
+
+    mon_left = int(mon["left"])
+    mon_top = int(mon["top"])
+    mon_w = int(mon["width"])
+    mon_h = int(mon["height"])
+
+    left = mon_left + int(round((x1 / 1000.0) * mon_w))
+    top = mon_top + int(round((y1 / 1000.0) * mon_h))
+    right = mon_left + int(round((x2 / 1000.0) * mon_w))
+    bottom = mon_top + int(round((y2 / 1000.0) * mon_h))
+
+    left = max(mon_left, min(mon_left + mon_w - 1, left))
+    top = max(mon_top, min(mon_top + mon_h - 1, top))
+    width = max(1, min(mon_left + mon_w - left, right - left))
+    height = max(1, min(mon_top + mon_h - top, bottom - top))
+    return {"left": left, "top": top, "width": width, "height": height}
+
+
+def screen_to_virtual_absolute_from_bounds(
+    px: int, py: int, vx: int, vy: int, vw: int, vh: int
+) -> tuple[int, int]:
+    """Map virtual-desktop pixels to 0..65535 SendInput absolute coords."""
+    dw = max(1, vw - 1)
+    dh = max(1, vh - 1)
+    ax = round(((px - vx) * 65535) / dw)
+    ay = round(((py - vy) * 65535) / dh)
+    return max(0, min(65535, ax)), max(0, min(65535, ay))
+
+
+def get_virtual_desktop_bounds() -> tuple[int, int, int, int]:
+    user32 = ctypes.windll.user32
+    return (
+        int(user32.GetSystemMetrics(SM_XVIRTUALSCREEN)),
+        int(user32.GetSystemMetrics(SM_YVIRTUALSCREEN)),
+        int(user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)),
+        int(user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)),
+    )
+
+
+def screen_to_virtual_absolute(px: int, py: int) -> tuple[int, int]:
+    vx, vy, vw, vh = get_virtual_desktop_bounds()
+    return screen_to_virtual_absolute_from_bounds(px, py, vx, vy, vw, vh)
+
+
+def _cursor_xy() -> tuple[int, int]:
+    pt = wintypes.POINT()
+    if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+        return int(pt.x), int(pt.y)
+    return 0, 0
+
+
+def list_monitors() -> list[dict[str, Any]]:
+    """List physical monitors (1-indexed) plus virtual desktop (index 0)."""
+    cx, cy = _cursor_xy()
+    with mss.mss() as sct:
+        result: list[dict[str, Any]] = []
+        for idx, m in enumerate(sct.monitors):
+            contains = (
+                idx > 0
+                and m["left"] <= cx < m["left"] + m["width"]
+                and m["top"] <= cy < m["top"] + m["height"]
+            )
+            result.append(
+                {
+                    "index": idx,
+                    "kind": "virtual_all" if idx == 0 else ("primary" if idx == 1 else "secondary"),
+                    "left": int(m["left"]),
+                    "top": int(m["top"]),
+                    "width": int(m["width"]),
+                    "height": int(m["height"]),
+                    "contains_cursor": contains,
+                }
+            )
+        return result
+
+
+def resolve_monitor(monitor: str = "active") -> dict[str, Any]:
+    """Resolve monitor selector ('active'/'cursor', 'primary', 'all', or '1'/'2'/...)."""
+    monitors = list_monitors()
+    physical = monitors[1:] if len(monitors) > 1 else monitors
+    mode = (monitor or "active").strip().lower()
+
+    if mode in {"active", "cursor"}:
+        cx, cy = _cursor_xy()
+        for m in physical:
+            if m["left"] <= cx < m["left"] + m["width"] and m["top"] <= cy < m["top"] + m["height"]:
+                return m
+        return physical[0]
+    if mode == "primary":
+        return physical[0]
+    if mode == "all":
+        return monitors[0]
+    if mode.isdigit():
+        idx = int(mode)
+        for m in monitors:
+            if m["index"] == idx:
+                return m
+        raise ValueError(f"Monitor index {idx} not found (available: 0..{len(monitors) - 1})")
+    raise ValueError(f"Invalid monitor selector: {monitor!r}")

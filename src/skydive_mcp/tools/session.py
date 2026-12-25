@@ -1,0 +1,106 @@
+"""Session, timing, steering, voice (TTS), and screen highlight tools."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from mcp.server.mcpserver import Context, MCPServer
+
+from ..app import attach_pending, get_app, json_response
+from ..media import get_default_input_device_info
+from ..win32 import get_dpi_awareness_mode, list_monitors, normalized_to_screen, resolve_monitor, show_highlight
+
+
+def register_session_tools(mcp: MCPServer) -> None:
+    @mcp.tool()
+    def wait(ctx: Context, seconds: float = 1.5) -> str:
+        """Wait up to `seconds` (0.05..30) for UI/app loading; wakes immediately on pause or PTT guidance."""
+        app = get_app(ctx)
+        result = app.state.interruptible_wait(seconds=seconds)
+        return json_response(result)
+
+    @mcp.tool()
+    def wait_for_guidance(ctx: Context, timeout_sec: float = 120.0) -> str:
+        """Block until the user finishes a push-to-talk audio (.mp3) or video+audio (.mp4) clip."""
+        app = get_app(ctx)
+        result = app.state.wait_for_guidance(timeout_sec=max(1.0, min(600.0, timeout_sec)))
+        return json_response(result)
+
+    @mcp.tool()
+    def get_status(ctx: Context) -> str:
+        """Report pause state, recording state, configured hotkeys, monitors, active mic, and queued clips."""
+        app = get_app(ctx)
+        ka = app.config.key_audio.upper()
+        kv = app.config.key_video.upper()
+        kp = app.config.key_pause.upper()
+        payload: dict[str, Any] = {
+            "ok": True,
+            "dpi_awareness": get_dpi_awareness_mode(),
+            "state": app.state.snapshot(),
+            "hotkeys": {
+                "enabled": not app.config.disable_hotkeys,
+                "running": app.hotkeys.is_running,
+                "error": app.hotkeys.startup_error,
+                "bindings": {
+                    ka: "hold to record audio (.mp3)",
+                    kv: "hold to record screen + cursor + audio (.mp4)",
+                    kp: "tap to pause / resume agent input",
+                },
+            },
+            "monitor_mode": app.config.monitor_mode,
+            "monitors": list_monitors(),
+            "audio_input": get_default_input_device_info(app.config.audio_device),
+            "recordings_dir": str(app.config.recordings_dir),
+            "recent_clips": app.state.recent_clips(),
+        }
+        attach_pending(payload, app.state)
+        return json_response(payload)
+
+    @mcp.tool()
+    def speak(ctx: Context, text: str, rate: int = 1, interrupt: bool = True) -> str:
+        """Speak a brief status update or question aloud using offline Windows SAPI TTS (non-blocking)."""
+        app = get_app(ctx)
+        ok = app.tts.speak(text=text, rate=rate, interrupt=interrupt)
+        payload: dict[str, Any] = {"ok": ok, "spoken": text}
+        attach_pending(payload, app.state)
+        return json_response(payload)
+
+    @mcp.tool()
+    def highlight(
+        ctx: Context,
+        x: float,
+        y: float,
+        width: float = 80,
+        height: float = 60,
+        label: str = "",
+        color: str = "#FF3B30",
+        duration_ms: int = 2500,
+        monitor: str = "active",
+    ) -> str:
+        """Draw a temporary transparent click-through highlight box on screen using normalized 0..1000 coords."""
+        app = get_app(ctx)
+        mon = resolve_monitor(monitor)
+        px, py = normalized_to_screen(x, y, mon)
+        pw = max(24, round((max(1.0, width) / 1000.0) * mon["width"]))
+        ph = max(24, round((max(1.0, height) / 1000.0) * mon["height"]))
+        ok = show_highlight(
+            px=px, py=py, width=pw, height=ph,
+            label=label, color=color, duration_ms=duration_ms, wait=False,
+        )
+        payload: dict[str, Any] = {
+            "ok": ok,
+            "screen_rect": {"x": px, "y": py, "width": pw, "height": ph},
+            "label": label,
+            "duration_ms": duration_ms,
+        }
+        attach_pending(payload, app.state)
+        return json_response(payload)
+
+    @mcp.tool()
+    def set_paused(ctx: Context, paused: bool) -> str:
+        """Explicitly pause or resume agent mouse/keyboard/window input (same state toggled by pause hotkey)."""
+        app = get_app(ctx)
+        new_state = app.state.set_paused(paused)
+        payload: dict[str, Any] = {"ok": True, "paused": new_state}
+        attach_pending(payload, app.state)
+        return json_response(payload)
