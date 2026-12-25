@@ -14,6 +14,7 @@ from .dpi import (
 )
 from .keyboard import keyboard_hotkey, keyboard_press, keyboard_type, parse_hotkey_combo, parse_key_token
 from .launcher import open_target
+from .meter_bar import MeterBarLayout, MeterSegment, compute_meter_bar_layout
 from .mouse import (
     VK_LBUTTON,
     VK_RBUTTON,
@@ -35,11 +36,14 @@ __all__ = [
     "BorderAppearance",
     "HighlightManager",
     "INPUT",
+    "MeterBarLayout",
+    "MeterSegment",
     "StatusBorderOverlay",
     "VK_LBUTTON",
     "VK_RBUTTON",
     "WindowsOCR",
     "WindowsUIA",
+    "compute_meter_bar_layout",
     "ensure_dpi_awareness",
     "get_clipboard_text",
     "get_cursor_pos",

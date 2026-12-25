@@ -7,7 +7,7 @@ A modular, Windows 11-native computer-use MCP server for Antigravity with offlin
 - **Tap `F10`** *(configurable)*: Emergency **Pause / Resume** all agent input
 - **Tap `Shift+F10`** *(configurable)*: **Stop / Cancel** all current tasks & in-flight recordings, staying in standby for a new `F8`/`F9` recording
 
-Every recording tracks peak/RMS dBFS levels, shows a live elapsed timer + 4-bar mic meter (`▮▮▯▯` or `NO MIC`) on the recording border pill, plays a `silent_warning` cue if silent, and attaches `audio_peak_db`, `audio_rms_db`, and `audio_silent` metadata to the clip.
+Every recording tracks peak/RMS dBFS levels, shows a live elapsed timer + OBS-style green/yellow/red dB meter bar with peak hold (or `NO MIC`) on the recording border pill, plays a `silent_warning` cue if silent, and attaches `audio_peak_db`, `audio_rms_db`, and `audio_silent` metadata to the clip.
 
 ## Screen Border Status Overlay (Active Only During a Session)
 
@@ -17,10 +17,10 @@ While active, the click-through screen border + compact top-center pill displays
 
 | Color | State | Meaning |
 | :--- | :--- | :--- |
-| **Green** (`#22C55E` / `#10B981`) | Ready / Listening / Stopped | Session active & ready, waiting in `wait_for_guidance`, or cancelled via `Shift+F10` (`STOPPED · READY`) |
+| **Green** (`#22C55E` / `#10B981`) | Ready / Listening / Stopped | Session active & ready (`READY · F8 Audio · F9 Screen`), waiting in `wait_for_guidance` (`LISTENING · F8 Audio · F9 Screen`), or cancelled via `Shift+F10` (`STOPPED · F8 Audio · F9 Screen`) |
 | **Teal** (`#14B8A6`) | Guide-Only | Safe mode: observation, OCR, UIA, highlight, speak, and window focus allowed; mutating actions blocked |
 | **Orange** (`#F97316`) | Working | Antigravity is running an action (auto-returns to Green after hold) |
-| **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | Recording `F8` (audio) or `F9` (video+audio) with elapsed timer & mic meter, or encoding clip |
+| **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | Recording `F8` (audio) or `F9` (screen+audio) with elapsed timer & OBS-style dB meter bar (peak hold or `NO MIC`), or encoding clip |
 | **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` |
 
 ## Tools (20 total)

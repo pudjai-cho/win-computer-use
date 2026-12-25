@@ -20,7 +20,7 @@ from win_computer_use_mcp.media.ffmpeg import (
     prune_recordings,
     sweep_recordings_dir,
 )
-from win_computer_use_mcp.media.recorder import compute_audio_stats
+from win_computer_use_mcp.media.recorder import compute_audio_stats, rms_to_meter_level
 
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
 FFPROBE = shutil.which("ffprobe") or "ffprobe"
@@ -51,6 +51,24 @@ def test_compute_audio_stats_silence_and_signal() -> None:
     assert -11.0 <= peak_s <= -9.5
     assert -11.0 <= rms_s <= -9.5
     assert silent_s is False
+
+
+def test_rms_to_meter_level_logarithmic_sensitivity() -> None:
+    assert rms_to_meter_level(0.0) == 0.0
+    assert rms_to_meter_level(-10.0) == 0.0
+    # -60 dBFS ~= 32.77 -> below -56 dBFS floor
+    assert rms_to_meter_level(32768.0 * (10.0 ** (-60.0 / 20.0))) == 0.0
+    # -34 dBFS -> ~0.42 (much more responsive than old linear /6000)
+    lv_34 = rms_to_meter_level(32768.0 * (10.0 ** (-34.0 / 20.0)))
+    assert 0.38 <= lv_34 <= 0.46
+    # -20 dBFS -> ~0.69 (yellow zone)
+    lv_20 = rms_to_meter_level(32768.0 * (10.0 ** (-20.0 / 20.0)))
+    assert 0.65 <= lv_20 <= 0.75
+    # -4 dBFS -> 1.0 ceiling
+    assert rms_to_meter_level(32768.0 * (10.0 ** (-4.0 / 20.0))) == 1.0
+    assert rms_to_meter_level(25000.0) == 1.0
+    # Monotonic across typical speech range
+    assert 0.0 < lv_34 < lv_20 < 1.0
 
 
 def test_compute_even_dimensions() -> None:

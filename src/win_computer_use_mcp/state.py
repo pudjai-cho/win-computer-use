@@ -47,6 +47,7 @@ class SessionState:
         self.last_error: str | None = None
         self._recording_started_at: float = 0.0
         self._recording_audio_level: float = 0.0
+        self._recording_audio_peak: float = 0.0
         self._recording_had_signal: bool = False
         self._pending: list[GuidanceClip] = []
         self._delivered: dict[str, tuple[GuidanceClip, float]] = {}
@@ -112,6 +113,7 @@ class SessionState:
             self._listening = False
             self._recording_started_at = 0.0
             self._recording_audio_level = 0.0
+            self._recording_audio_peak = 0.0
             self._recording_had_signal = False
             self._working_depth = 0
             self._working_until = 0.0
@@ -129,6 +131,7 @@ class SessionState:
             self.paused = False
             self._recording_started_at = 0.0
             self._recording_audio_level = 0.0
+            self._recording_audio_peak = 0.0
             self._recording_had_signal = False
             self._working_depth = 0
             self._working_until = 0.0
@@ -186,6 +189,7 @@ class SessionState:
             self.recording_mode = mode
             self._recording_started_at = now
             self._recording_audio_level = 0.0
+            self._recording_audio_peak = 0.0
             self._recording_had_signal = False
             self.last_activity_at = now
             self._cond.notify_all()
@@ -193,12 +197,24 @@ class SessionState:
         self._notify_listeners(listeners)
         return True
 
-    def update_recording_metrics(self, level: float, had_signal: bool) -> None:
-        """Update live recording mic level (0..1) and signal flag without firing listeners."""
+    def update_recording_metrics(
+        self,
+        level: float,
+        had_signal: bool,
+        peak: float | None = None,
+    ) -> None:
+        """Update live recording mic level/peak (0..1) and signal flag without firing listeners."""
         with self._cond:
             if self.recording_mode is None:
                 return
-            self._recording_audio_level = max(0.0, min(1.0, float(level)))
+            clamped_level = max(0.0, min(1.0, float(level)))
+            clamped_peak = (
+                clamped_level
+                if peak is None
+                else max(clamped_level, min(1.0, float(peak)))
+            )
+            self._recording_audio_level = clamped_level
+            self._recording_audio_peak = clamped_peak
             if had_signal:
                 self._recording_had_signal = True
 
@@ -208,6 +224,7 @@ class SessionState:
             self.encoding_in_progress = True
             self._recording_started_at = 0.0
             self._recording_audio_level = 0.0
+            self._recording_audio_peak = 0.0
             self._cond.notify_all()
             listeners = self._snapshot_listeners_locked()
         self._notify_listeners(listeners)
@@ -222,6 +239,7 @@ class SessionState:
             self.encoding_in_progress = False
             self._recording_started_at = 0.0
             self._recording_audio_level = 0.0
+            self._recording_audio_peak = 0.0
             self._recording_had_signal = False
             self.last_error = error
             self.last_activity_at = time.monotonic()
@@ -330,7 +348,8 @@ class SessionState:
         }
         if mode in ("recording_audio", "recording_video"):
             info["recording_elapsed_sec"] = round(max(0.0, now - self._recording_started_at), 1)
-            info["recording_audio_level"] = round(self._recording_audio_level, 2)
+            info["recording_audio_level"] = round(self._recording_audio_level, 3)
+            info["recording_audio_peak"] = round(self._recording_audio_peak, 3)
             info["recording_had_signal"] = self._recording_had_signal
         return info
 

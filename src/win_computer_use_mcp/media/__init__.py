@@ -10,7 +10,12 @@ from .ffmpeg import (
     sweep_recordings_dir,
 )
 from .hotkeys import HotkeyManager
-from .recorder import MediaRecorder, compute_audio_stats, get_default_input_device_info
+from .recorder import (
+    MediaRecorder,
+    compute_audio_stats,
+    get_default_input_device_info,
+    rms_to_meter_level,
+)
 from .screenshot import (
     capture_screenshot,
     draw_coordinate_grid,
@@ -38,6 +43,7 @@ __all__ = [
     "play_beep",
     "prune_recordings",
     "resolve_capture_rect",
+    "rms_to_meter_level",
     "sweep_recordings_dir",
     "thumbnail_diff",
 ]

@@ -6,6 +6,15 @@ import time
 
 from win_computer_use_mcp.config import ComputerUseConfig
 from win_computer_use_mcp.state import SessionState
+from win_computer_use_mcp.win32.meter_bar import (
+    PEAK_HIGH_HEX,
+    PEAK_LOW_HEX,
+    PEAK_MID_HEX,
+    ZONE_GREEN_HEX,
+    ZONE_RED_HEX,
+    ZONE_YELLOW_HEX,
+    compute_meter_bar_layout,
+)
 from win_computer_use_mcp.win32.status_border import StatusBorderOverlay, resolve_border_appearance
 
 
@@ -14,19 +23,23 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     assert inactive.mode == "inactive" and inactive.border_px == 0 and inactive.label == ""
 
     ready = resolve_border_appearance({"mode": "ready"})
-    assert ready.color_hex == "#22C55E" and ready.label == "COMPUTER USE · READY"
+    assert ready.color_hex == "#22C55E" and ready.label == "READY · F8 Audio · F9 Screen"
+    assert ready.mic_level is None and ready.mic_peak is None and ready.mic_no_signal is False
 
     guide = resolve_border_appearance({"mode": "ready", "guide_only": True})
-    assert guide.color_hex == "#14B8A6" and "GUIDE ONLY" in guide.label
+    assert guide.color_hex == "#14B8A6" and guide.label == "GUIDE ONLY · F8 Audio · F9 Screen"
 
     listening = resolve_border_appearance({"mode": "listening"}, key_audio="f6", key_video="f7")
-    assert listening.label == "LISTENING (F6 / F7)"
+    assert listening.label == "LISTENING · F6 Audio · F7 Screen"
 
     listening_guide = resolve_border_appearance({"mode": "listening", "guide_only": True})
-    assert "GUIDE ONLY" in listening_guide.label and listening_guide.color_hex == "#14B8A6"
+    assert (
+        listening_guide.label == "LISTENING · GUIDE ONLY · F8 Audio · F9 Screen"
+        and listening_guide.color_hex == "#14B8A6"
+    )
 
     stopped = resolve_border_appearance({"mode": "stopped"})
-    assert stopped.color_hex == "#22C55E" and stopped.label == "STOPPED · READY (F8 / F9)"
+    assert stopped.color_hex == "#22C55E" and stopped.label == "STOPPED · F8 Audio · F9 Screen"
 
     working = resolve_border_appearance({"mode": "working", "detail": "click"})
     assert working.color_hex == "#F97316" and "click" in working.label
@@ -34,11 +47,13 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     rec_a = resolve_border_appearance({
         "mode": "recording_audio",
         "recording_elapsed_sec": 5.2,
-        "recording_audio_level": 0.75,
+        "recording_audio_level": 0.55,
+        "recording_audio_peak": 0.82,
         "recording_had_signal": True,
     })
     assert rec_a.color_hex == "#3B82F6"
-    assert "0:05" in rec_a.label and "▮▮▮▯" in rec_a.label
+    assert rec_a.label == "REC F8 · AUDIO 0:05"
+    assert rec_a.mic_level == 0.55 and rec_a.mic_peak == 0.82 and rec_a.mic_no_signal is False
 
     rec_v_silent = resolve_border_appearance({
         "mode": "recording_video",
@@ -47,11 +62,39 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
         "recording_had_signal": False,
     })
     assert rec_v_silent.color_hex == "#0EA5E9"
-    assert "0:03" in rec_v_silent.label and "NO MIC" in rec_v_silent.label
+    assert rec_v_silent.label == "REC F9 · SCREEN 0:03 · NO MIC"
+    assert rec_v_silent.mic_no_signal is True and rec_v_silent.mic_level == 0.0
 
     assert resolve_border_appearance({"mode": "encoding"}).color_hex == "#2563EB"
     assert resolve_border_appearance({"mode": "paused"}, key_pause="f12").label == "PAUSED (F12)"
     assert resolve_border_appearance({"mode": "paused"}).color_hex == "#EF4444"
+
+
+def test_compute_meter_bar_layout_zones_and_peak() -> None:
+    empty = compute_meter_bar_layout(10, 4, 90, 10, level=0.0, peak=0.0)
+    assert empty.inner_x == 11 and empty.inner_y == 5
+    assert empty.inner_w == 88 and empty.inner_h == 8
+    assert empty.segments == ()
+    assert empty.peak_x is None
+
+    green = compute_meter_bar_layout(0, 0, 102, 10, level=0.5, peak=0.5)
+    assert [s.color_hex for s in green.segments] == [ZONE_GREEN_HEX]
+    assert green.segments[0].width == 50
+    assert green.peak_x is not None and green.peak_color_hex == PEAK_LOW_HEX
+
+    yellow = compute_meter_bar_layout(0, 0, 102, 10, level=0.75, peak=0.80)
+    assert [s.color_hex for s in yellow.segments] == [ZONE_GREEN_HEX, ZONE_YELLOW_HEX]
+    assert yellow.segments[0].width == 65
+    assert yellow.segments[1].width == 10
+    assert yellow.peak_x is not None and yellow.peak_color_hex == PEAK_MID_HEX
+
+    red = compute_meter_bar_layout(0, 0, 102, 10, level=0.95, peak=0.98)
+    assert [s.color_hex for s in red.segments] == [ZONE_GREEN_HEX, ZONE_YELLOW_HEX, ZONE_RED_HEX]
+    assert red.segments[0].width == 65
+    assert red.segments[1].width == 20
+    assert red.segments[2].width == 10
+    assert red.peak_x is not None and red.peak_color_hex == PEAK_HIGH_HEX
+    assert red.peak_x + red.peak_w <= red.inner_x + red.inner_w
 
 
 def test_visual_status_priority_and_session_lifecycle() -> None:
@@ -101,6 +144,12 @@ def test_status_border_overlay_restart_cycle_smoke() -> None:
             assert border.is_running is True
             state.set_visual_activity("working", "smoke", hold_sec=1.0)
             time.sleep(0.05)
+            assert state.begin_recording("audio") is True
+            state.update_recording_metrics(0.55, True, peak=0.82)
+            time.sleep(0.07)
+            state.update_recording_metrics(0.92, True, peak=0.96)
+            time.sleep(0.07)
+            state.finish_recording(None)
             state.set_guide_only(True)
             state.set_visual_activity("ready")
             time.sleep(0.05)

@@ -75,11 +75,20 @@ def test_recording_live_telemetry_in_visual_status() -> None:
     vs = state.visual_status()
     assert vs["mode"] == "recording_video"
     assert vs["recording_audio_level"] == 0.75
+    assert vs["recording_audio_peak"] == 0.75
     assert vs["recording_had_signal"] is True
     assert vs["recording_elapsed_sec"] >= 0.0
+
+    state.update_recording_metrics(0.5, False, peak=0.92)
+    vs_peak = state.visual_status()
+    assert vs_peak["recording_audio_level"] == 0.5
+    assert vs_peak["recording_audio_peak"] == 0.92
+    assert vs_peak["recording_had_signal"] is True
+
     state.finish_recording(None)
     vs_after = state.visual_status()
     assert "recording_audio_level" not in vs_after
+    assert "recording_audio_peak" not in vs_after
 
 
 def test_guard_action_waits_for_recording_and_drains_clip() -> None:

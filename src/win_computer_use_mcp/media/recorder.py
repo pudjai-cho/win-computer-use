@@ -41,6 +41,18 @@ logger = logging.getLogger(__name__)
 _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 
+def rms_to_meter_level(rms: float, min_db: float = -56.0, max_db: float = -4.0) -> float:
+    """Map 16-bit PCM RMS (0..32768) to a sensitive OBS-style 0.0..1.0 logarithmic dB meter level."""
+    if rms <= 0.0:
+        return 0.0
+    db = 20.0 * math.log10(rms / 32768.0)
+    if db <= min_db:
+        return 0.0
+    if db >= max_db:
+        return 1.0
+    return max(0.0, min(1.0, (db - min_db) / (max_db - min_db)))
+
+
 def compute_audio_stats(
     peak_abs: int,
     sum_sq: float,
@@ -103,6 +115,9 @@ class _ActiveSession:
         self.peak_abs = 0
         self.sum_sq = 0.0
         self.smoothed_level = 0.0
+        self.peak_level = 0.0
+        self.peak_hold_until = 0.0
+        self.last_audio_time = start_time
         self.had_signal = False
         self.last_metric_push = 0.0
         self.audio_error: str | None = None
@@ -220,7 +235,7 @@ class MediaRecorder:
                 arr_f = arr.astype(np.float64)
                 chunk_sum_sq = float(np.dot(arr_f, arr_f)) if arr_f.size else 0.0
                 chunk_rms = math.sqrt(chunk_sum_sq / float(arr.size)) if arr.size else 0.0
-                chunk_level = min(1.0, chunk_rms / 6000.0)
+                chunk_level = rms_to_meter_level(chunk_rms)
                 chunk_peak_db = (
                     20.0 * math.log10(chunk_peak / 32768.0) if chunk_peak > 0 else -96.0
                 )
@@ -235,16 +250,26 @@ class MediaRecorder:
                         session.sum_sq += chunk_sum_sq
                         if chunk_peak_db >= threshold_db:
                             session.had_signal = True
+                        dt = min(0.25, max(0.0, now - session.last_audio_time))
+                        session.last_audio_time = now
                         session.smoothed_level = max(
-                            chunk_level, session.smoothed_level * 0.65
+                            chunk_level, max(0.0, session.smoothed_level - dt * 1.8)
                         )
-                        if (now - session.last_metric_push) >= 0.15:
+                        if chunk_level >= session.peak_level:
+                            session.peak_level = chunk_level
+                            session.peak_hold_until = now + 0.65
+                        elif now > session.peak_hold_until:
+                            session.peak_level = max(
+                                session.smoothed_level, session.peak_level - dt * 1.2
+                            )
+                        if (now - session.last_metric_push) >= 0.045:
                             session.last_metric_push = now
                             push_metrics = True
                             cur_level = session.smoothed_level
+                            cur_peak = session.peak_level
                             cur_sig = session.had_signal
                 if push_metrics:
-                    self.state.update_recording_metrics(cur_level, cur_sig)
+                    self.state.update_recording_metrics(cur_level, cur_sig, peak=cur_peak)
 
             stream = sd.InputStream(
                 device=self.config.audio_device, samplerate=samplerate,

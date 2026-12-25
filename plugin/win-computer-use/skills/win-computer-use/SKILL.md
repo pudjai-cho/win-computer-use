@@ -52,10 +52,10 @@ On Antigravity startup, the border overlay and global `F8`/`F9`/`F10`/`Shift+F10
 ## Hotkeys & Screen Border
 
 While active, the click-through border + pill is excluded from screenshots/recordings:
-- **Green** (`#22C55E` / `#10B981`): Ready (`COMPUTER USE · READY`), `LISTENING`, or `STOPPED · READY`
+- **Green** (`#22C55E` / `#10B981`): `READY · F8 Audio · F9 Screen`, `LISTENING · F8 Audio · F9 Screen`, or `STOPPED · F8 Audio · F9 Screen`
 - **Teal** (`#14B8A6`): Guide-only mode (`GUIDE ONLY` — mutating actions blocked)
 - **Orange** (`#F97316`): Working (`WORKING · <action>`)
-- **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`): Recording `F8` / `F9` with live timer & mic meter (`▮▮▯▯` or `NO MIC`), or `SAVING CLIP...`
+- **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`): Recording `F8` (audio) / `F9` (screen) with live timer & OBS-style green/yellow/red dB meter bar (peak hold, or `NO MIC`), or `SAVING CLIP...`
 - **Red** (`#EF4444`): Paused (`F10`)
 
 - **Tap `F8`** (`WIN_COMPUTER_USE_KEY_AUDIO`): Toggle audio recording → `.mp3`
