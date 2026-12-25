@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from skydive_mcp.win32.clipboard import get_clipboard_text, set_clipboard_text
+from win_computer_use_mcp.win32.clipboard import get_clipboard_text, set_clipboard_text
 
 
 def test_clipboard_roundtrip_restores_original() -> None:
     original = get_clipboard_text(max_chars=100_000)
     assert original["ok"] is True
     try:
-        sample = "skydive-at-home clipboard test — Unicode ✓ 123"
+        sample = "win-computer-use clipboard test — Unicode ✓ 123"
         set_res = set_clipboard_text(sample)
         assert set_res["ok"] is True
 

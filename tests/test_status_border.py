@@ -1,40 +1,64 @@
-"""Tests for dormant-on-boot session lifecycle, visual border states, and overlay restarts."""
+"""Tests for visual border states (mic meter, NO MIC warning, guide-only) and overlay restarts."""
 
 from __future__ import annotations
 
 import time
 
-from skydive_mcp.config import SkydiveConfig
-from skydive_mcp.state import SkydiveState
-from skydive_mcp.win32.status_border import StatusBorderOverlay, resolve_border_appearance
+from win_computer_use_mcp.config import ComputerUseConfig
+from win_computer_use_mcp.state import SessionState
+from win_computer_use_mcp.win32.status_border import StatusBorderOverlay, resolve_border_appearance
 
 
-def test_border_appearance_colors_and_custom_keys() -> None:
+def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     inactive = resolve_border_appearance({"mode": "inactive"})
     assert inactive.mode == "inactive" and inactive.border_px == 0 and inactive.label == ""
-    assert resolve_border_appearance({"mode": "ready"}).color_hex == "#22C55E"
-    assert resolve_border_appearance({"mode": "listening"}, key_audio="f6", key_video="f7").label == (
-        "SKYDIVE · LISTENING (F6 / F7)"
-    )
+
+    ready = resolve_border_appearance({"mode": "ready"})
+    assert ready.color_hex == "#22C55E" and ready.label == "COMPUTER USE · READY"
+
+    guide = resolve_border_appearance({"mode": "ready", "guide_only": True})
+    assert guide.color_hex == "#14B8A6" and "GUIDE ONLY" in guide.label
+
+    listening = resolve_border_appearance({"mode": "listening"}, key_audio="f6", key_video="f7")
+    assert listening.label == "LISTENING (F6 / F7)"
+
+    listening_guide = resolve_border_appearance({"mode": "listening", "guide_only": True})
+    assert "GUIDE ONLY" in listening_guide.label and listening_guide.color_hex == "#14B8A6"
+
     stopped = resolve_border_appearance({"mode": "stopped"})
-    assert stopped.color_hex == "#22C55E"
-    assert stopped.label == "STOPPED · READY (F8 / F9)"
-    w = resolve_border_appearance({"mode": "working", "detail": "click"})
-    assert w.color_hex == "#F97316"
-    assert "click" in w.label
-    assert resolve_border_appearance({"mode": "recording_audio"}).color_hex == "#3B82F6"
-    assert resolve_border_appearance({"mode": "recording_video"}).color_hex == "#0EA5E9"
+    assert stopped.color_hex == "#22C55E" and stopped.label == "STOPPED · READY (F8 / F9)"
+
+    working = resolve_border_appearance({"mode": "working", "detail": "click"})
+    assert working.color_hex == "#F97316" and "click" in working.label
+
+    rec_a = resolve_border_appearance({
+        "mode": "recording_audio",
+        "recording_elapsed_sec": 5.2,
+        "recording_audio_level": 0.75,
+        "recording_had_signal": True,
+    })
+    assert rec_a.color_hex == "#3B82F6"
+    assert "0:05" in rec_a.label and "▮▮▮▯" in rec_a.label
+
+    rec_v_silent = resolve_border_appearance({
+        "mode": "recording_video",
+        "recording_elapsed_sec": 3.1,
+        "recording_audio_level": 0.0,
+        "recording_had_signal": False,
+    })
+    assert rec_v_silent.color_hex == "#0EA5E9"
+    assert "0:03" in rec_v_silent.label and "NO MIC" in rec_v_silent.label
+
     assert resolve_border_appearance({"mode": "encoding"}).color_hex == "#2563EB"
     assert resolve_border_appearance({"mode": "paused"}, key_pause="f12").label == "PAUSED (F12)"
     assert resolve_border_appearance({"mode": "paused"}).color_hex == "#EF4444"
 
 
 def test_visual_status_priority_and_session_lifecycle() -> None:
-    state = SkydiveState()
+    state = SessionState()
     events: list[str] = []
     state.add_listener(lambda: events.append(state.visual_status()["mode"]))
 
-    # Dormant by default until a session is activated
     assert state.session_active is False
     assert state.visual_status()["mode"] == "inactive"
     assert state.is_idle_expired(0.01) is False
@@ -66,8 +90,8 @@ def test_visual_status_priority_and_session_lifecycle() -> None:
 
 
 def test_status_border_overlay_restart_cycle_smoke() -> None:
-    cfg = SkydiveConfig.from_env()
-    state = SkydiveState()
+    cfg = ComputerUseConfig.from_env()
+    state = SessionState()
     border = StatusBorderOverlay(state=state, config=cfg)
     state.add_listener(border.notify_state_changed)
     for _ in range(2):
@@ -77,11 +101,13 @@ def test_status_border_overlay_restart_cycle_smoke() -> None:
             assert border.is_running is True
             state.set_visual_activity("working", "smoke", hold_sec=1.0)
             time.sleep(0.05)
+            state.set_guide_only(True)
+            state.set_visual_activity("ready")
+            time.sleep(0.05)
             state.set_paused(True)
             time.sleep(0.05)
             state.set_paused(False)
-            state.set_visual_activity("ready")
-            time.sleep(0.05)
+            state.set_guide_only(False)
         finally:
             border.stop()
             state.deactivate_session()

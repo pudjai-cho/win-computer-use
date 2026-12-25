@@ -1,0 +1,214 @@
+"""Shared AppContext, session activation/teardown, and post-read clip cleanup helpers."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+import logging
+import threading
+from typing import Any
+
+from mcp.server.mcpserver import Context
+
+from .config import ComputerUseConfig
+from .media import (
+    HotkeyManager,
+    MediaRecorder,
+    WindowsTTS,
+    delete_recording_files,
+    sweep_recordings_dir,
+)
+from .state import SessionState
+from .win32 import HighlightManager, StatusBorderOverlay, WindowsOCR, WindowsUIA
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class AppContext:
+    config: ComputerUseConfig
+    state: SessionState
+    recorder: MediaRecorder
+    hotkeys: HotkeyManager
+    tts: WindowsTTS
+    uia: WindowsUIA
+    ocr: WindowsOCR = field(default_factory=WindowsOCR)
+    highlights: HighlightManager = field(default_factory=HighlightManager)
+    border: StatusBorderOverlay | None = None
+    _session_lock: threading.Lock = field(default_factory=threading.Lock)
+    _watchdog_stop: threading.Event | None = None
+    _watchdog_thread: threading.Thread | None = None
+    _watchdog_poll_sec: float = 5.0
+
+
+def get_app(ctx: Context) -> AppContext:
+    return ctx.request_context.lifespan_context  # type: ignore[return-value]
+
+
+def json_response(payload: dict[str, Any]) -> str:
+    import json
+
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+def cleanup_read_clips(
+    app: AppContext,
+    targets: Sequence[str] | None = None,
+    min_age_sec: float | None = None,
+    force: bool = False,
+) -> list[str]:
+    """Delete previously delivered guidance clips safely inside recordings_dir."""
+    if not force and not targets and not app.config.auto_delete_after_read:
+        return []
+    age = (
+        0.0
+        if targets
+        else (app.config.auto_delete_grace_sec if min_age_sec is None else min_age_sec)
+    )
+    popped = app.state.pop_delivered_for_cleanup(targets=targets, min_age_sec=age)
+    if not popped:
+        return []
+    return delete_recording_files([c.path for c in popped], app.config.recordings_dir)
+
+
+def sweep_orphaned_recordings(
+    app: AppContext,
+    *,
+    include_temp: bool = False,
+    force: bool = False,
+) -> list[str]:
+    """Delete untracked recording files on disk that are not pending, delivered, or active."""
+    if not force and not app.config.auto_delete_after_read:
+        return []
+    active_rec_paths = app.recorder.active_paths()
+    keep_paths = app.state.tracked_clip_paths() + active_rec_paths
+    safe_include_temp = (
+        include_temp and not active_rec_paths and not app.state.encoding_in_progress
+    )
+    return sweep_recordings_dir(
+        app.config.recordings_dir,
+        keep_paths=keep_paths,
+        include_temp=safe_include_temp,
+    )
+
+
+def _start_idle_watchdog_locked(app: AppContext) -> None:
+    timeout_sec = app.config.session_idle_timeout_sec
+    ttl_cleanup = (
+        app.config.auto_delete_after_read and app.config.auto_delete_delivered_ttl_sec > 0
+    )
+    if timeout_sec <= 0 and not ttl_cleanup:
+        return
+    poll_sec = max(0.02, float(app._watchdog_poll_sec))
+    stop_evt = threading.Event()
+    app._watchdog_stop = stop_evt
+
+    def _loop() -> None:
+        while not stop_evt.wait(timeout=poll_sec):
+            if (
+                app.config.auto_delete_after_read
+                and app.config.auto_delete_delivered_ttl_sec > 0
+            ):
+                cleanup_read_clips(
+                    app, min_age_sec=app.config.auto_delete_delivered_ttl_sec
+                )
+            if timeout_sec > 0 and app.state.is_idle_expired(timeout_sec):
+                logger.info("WinComputerUse idle for %.0fs; stopping session automatically", timeout_sec)
+                stop_session(app, cleanup_clips=True)
+                return
+
+    t = threading.Thread(target=_loop, daemon=True, name="wcu-idle-watchdog")
+    app._watchdog_thread = t
+    t.start()
+
+
+def ensure_session_active(
+    app: AppContext,
+    *,
+    clear_cancel: bool = False,
+    guide_only: bool | None = None,
+) -> bool:
+    """Activate border overlay, hotkeys, and idle watchdog on first session action."""
+    with app._session_lock:
+        app.state.touch_activity()
+        if app.state.session_active:
+            if clear_cancel:
+                app.state.clear_cancel()
+            if guide_only is not None:
+                app.state.set_guide_only(guide_only)
+            return False
+        app.state.activate_session(guide_only=guide_only)
+        swept = sweep_orphaned_recordings(app, include_temp=True)
+        if swept:
+            logger.info("Swept %d orphaned recording(s) on session start", len(swept))
+        if not app.config.disable_hotkeys:
+            if not app.hotkeys.start():
+                logger.warning("Hotkeys did not start: %s", app.hotkeys.startup_error)
+        if app.border is not None and app.config.border_enabled:
+            if not app.border.start():
+                logger.warning("Status border did not start: %s", app.border.startup_error)
+        _start_idle_watchdog_locked(app)
+        logger.info("WinComputerUse session activated")
+        return True
+
+
+def stop_session(app: AppContext, cleanup_clips: bool = True) -> dict[str, Any]:
+    """Deactivate border overlay, highlights, global hotkeys, and optionally delete read clips."""
+    with app._session_lock:
+        if app._watchdog_stop is not None:
+            app._watchdog_stop.set()
+            app._watchdog_stop = None
+        wt = app._watchdog_thread
+        app._watchdog_thread = None
+        if wt is not None and threading.current_thread() is not wt:
+            wt.join(timeout=1.0)
+
+        for label, fn in (
+            ("recorder.abort", app.recorder.abort),
+            ("hotkeys.stop", app.hotkeys.stop),
+            ("highlights.clear", app.highlights.clear),
+            (
+                "border.stop",
+                app.border.stop if app.border is not None else (lambda: None),
+            ),
+            ("state.deactivate_session", app.state.deactivate_session),
+        ):
+            try:
+                fn()
+            except Exception:
+                logger.exception("Error during stop_session step %s", label)
+
+        deleted: list[str] = []
+        if cleanup_clips and app.config.auto_delete_after_read:
+            app.state.drain_pending()
+            cleaned = cleanup_read_clips(app, min_age_sec=0.0, force=True)
+            swept = sweep_orphaned_recordings(app, include_temp=True, force=True)
+            seen: set[str] = set()
+            for p in (*cleaned, *swept):
+                key = p.lower()
+                if key not in seen:
+                    seen.add(key)
+                    deleted.append(p)
+
+        logger.info("WinComputerUse session stopped (dormant)")
+        return {"ok": True, "session_active": False, "deleted": deleted}
+
+
+def attach_pending(payload: dict[str, Any], state: SessionState) -> dict[str, Any]:
+    pending = state.drain_pending()
+    if pending:
+        payload["pending_guidance"] = pending
+        payload["instruction"] = (
+            "New user guidance arrived. Call read_file on each path in "
+            "pending_guidance, then call ack_guidance() to delete those clips "
+            "immediately once read."
+        )
+    else:
+        payload["pending_guidance"] = []
+    return payload
+
+
+def cleanup_and_attach_pending(payload: dict[str, Any], app: AppContext) -> dict[str, Any]:
+    """Auto-clean expired delivered clips before draining newly pending guidance."""
+    cleanup_read_clips(app)
+    return attach_pending(payload, app.state)

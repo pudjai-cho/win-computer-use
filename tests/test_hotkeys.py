@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from skydive_mcp.config import SkydiveConfig
-from skydive_mcp.media.hotkeys import HotkeyManager, HotkeySpec, parse_hotkey_spec
-from skydive_mcp.state import GuidanceClip, SkydiveState
+from win_computer_use_mcp.config import ComputerUseConfig
+from win_computer_use_mcp.media.hotkeys import HotkeyManager, HotkeySpec, parse_hotkey_spec
+from win_computer_use_mcp.state import GuidanceClip, SessionState
 
 
 def _make_manager(
@@ -19,10 +19,10 @@ def _make_manager(
     key_pause: str = "f10",
     key_stop: str = "shift+f10",
     on_stop=None,
-) -> tuple[HotkeyManager, MagicMock, SkydiveState]:
+) -> tuple[HotkeyManager, MagicMock, SessionState]:
     rec_dir = tmp_path / "recordings"
     rec_dir.mkdir(parents=True, exist_ok=True)
-    cfg = SkydiveConfig(
+    cfg = ComputerUseConfig(
         recordings_dir=rec_dir,
         ffmpeg_path="ffmpeg",
         disable_hotkeys=True,
@@ -34,7 +34,7 @@ def _make_manager(
         key_stop=key_stop,
         recording_mode=recording_mode,
     )
-    state = SkydiveState()
+    state = SessionState()
     state.activate_session()
     recorder = MagicMock()
     mgr = HotkeyManager(recorder=recorder, state=state, config=cfg, on_stop=on_stop)
@@ -68,22 +68,18 @@ def test_match_binding_disambiguates_modifiers_and_custom_stop(tmp_path: Path) -
 def test_toggle_mode_starts_stops_and_does_not_hijack_other_mode(tmp_path: Path) -> None:
     mgr, recorder, state = _make_manager(tmp_path, recording_mode="toggle")
 
-    # First F8 tap starts audio
     mgr._handle_command("toggle", "audio")
     recorder.start.assert_called_once_with("audio")
     assert state.begin_recording("audio") is True
 
-    # Tapping F9 while audio is active is ignored
     mgr._handle_command("toggle", "video")
     recorder.start.assert_called_once_with("audio")
     recorder.stop.assert_not_called()
 
-    # Second F8 tap stops audio
     mgr._handle_command("toggle", "audio")
     recorder.stop.assert_called_once_with()
     state.finish_recording(None)
 
-    # First F9 tap starts video
     mgr._handle_command("toggle", "video")
     assert recorder.start.call_args_list[-1].args == ("video",)
 
@@ -138,4 +134,3 @@ def test_hotkey_manager_start_and_stop_cleans_up_threads_and_hook(tmp_path: Path
         assert mgr._hook_handle == 0
         assert mgr._hook_thread is None
         assert mgr._worker_thread is None
-

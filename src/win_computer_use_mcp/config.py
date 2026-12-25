@@ -1,0 +1,152 @@
+"""Environment-driven configuration for win-computer-use."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import shutil
+
+
+def _parse_bool(value: str | None, default: bool) -> bool:
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_int(value: str | None, default: int, minimum: int = 1) -> int:
+    if value is None or value.strip() == "":
+        return default
+    try:
+        return max(minimum, int(value.strip()))
+    except ValueError:
+        return default
+
+
+def _parse_float(value: str | None, default: float, minimum: float = 0.0) -> float:
+    if value is None or value.strip() == "":
+        return default
+    try:
+        return max(minimum, float(value.strip()))
+    except ValueError:
+        return default
+
+
+def _parse_signed_float(value: str | None, default: float) -> float:
+    if value is None or value.strip() == "":
+        return default
+    try:
+        return float(value.strip())
+    except ValueError:
+        return default
+
+
+def _default_recordings_dir() -> Path:
+    repo_root = Path(__file__).resolve().parents[2]
+    if (repo_root / "pyproject.toml").exists():
+        return (repo_root / "recordings").resolve()
+    return (Path.cwd() / "recordings").resolve()
+
+
+@dataclass(frozen=True)
+class ComputerUseConfig:
+    recordings_dir: Path
+    ffmpeg_path: str
+    monitor_mode: str = "cursor"
+    video_fps: int = 5
+    video_max_width: int = 1280
+    screenshot_max_width: int = 1280
+    max_clips: int = 30
+    min_hold_sec: float = 0.25
+    swallow_hotkeys: bool = True
+    disable_hotkeys: bool = False
+    audio_device: str | int | None = None
+    beeps_enabled: bool = True
+    key_audio: str = "f8"
+    key_video: str = "f9"
+    key_pause: str = "f10"
+    key_stop: str = "shift+f10"
+    recording_mode: str = "toggle"
+    auto_delete_after_read: bool = True
+    auto_delete_grace_sec: float = 10.0
+    auto_delete_delivered_ttl_sec: float = 45.0
+    border_enabled: bool = True
+    border_exclude_capture: bool = True
+    click_feedback: bool = True
+    silence_threshold_db: float = -50.0
+    working_hold_sec: float = 8.0
+    auto_start_on_boot: bool = False
+    session_idle_timeout_sec: float = 90.0
+
+    @classmethod
+    def from_env(cls) -> ComputerUseConfig:
+        raw_dir = os.environ.get("WIN_COMPUTER_USE_RECORDINGS_DIR")
+        recordings_dir = (
+            Path(raw_dir).expanduser().resolve()
+            if raw_dir
+            else _default_recordings_dir()
+        )
+        ffmpeg_path = (
+            os.environ.get("WIN_COMPUTER_USE_FFMPEG_PATH")
+            or shutil.which("ffmpeg")
+            or "ffmpeg"
+        )
+        raw_audio = os.environ.get("WIN_COMPUTER_USE_AUDIO_DEVICE")
+        audio_device: str | int | None = None
+        if raw_audio is not None and raw_audio.strip() != "":
+            stripped = raw_audio.strip()
+            audio_device = int(stripped) if stripped.isdigit() else stripped
+
+        raw_rec_mode = (os.environ.get("WIN_COMPUTER_USE_RECORDING_MODE") or "toggle").strip().lower()
+        recording_mode = raw_rec_mode if raw_rec_mode in {"toggle", "hold"} else "toggle"
+
+        return cls(
+            recordings_dir=recordings_dir,
+            ffmpeg_path=ffmpeg_path,
+            monitor_mode=(os.environ.get("WIN_COMPUTER_USE_MONITOR") or "cursor").strip().lower(),
+            video_fps=_parse_int(os.environ.get("WIN_COMPUTER_USE_VIDEO_FPS"), 5, minimum=1),
+            video_max_width=_parse_int(os.environ.get("WIN_COMPUTER_USE_VIDEO_MAX_WIDTH"), 1280, minimum=320),
+            screenshot_max_width=_parse_int(os.environ.get("WIN_COMPUTER_USE_SCREENSHOT_MAX_WIDTH"), 1280, minimum=320),
+            max_clips=_parse_int(os.environ.get("WIN_COMPUTER_USE_MAX_CLIPS"), 30, minimum=1),
+            min_hold_sec=_parse_float(os.environ.get("WIN_COMPUTER_USE_MIN_HOLD_SEC"), 0.25, minimum=0.0),
+            swallow_hotkeys=_parse_bool(os.environ.get("WIN_COMPUTER_USE_SWALLOW_HOTKEYS"), True),
+            disable_hotkeys=_parse_bool(os.environ.get("WIN_COMPUTER_USE_DISABLE_HOTKEYS"), False),
+            audio_device=audio_device,
+            beeps_enabled=_parse_bool(os.environ.get("WIN_COMPUTER_USE_BEEPS"), True),
+            key_audio=(os.environ.get("WIN_COMPUTER_USE_KEY_AUDIO") or "f8").strip().lower(),
+            key_video=(os.environ.get("WIN_COMPUTER_USE_KEY_VIDEO") or "f9").strip().lower(),
+            key_pause=(os.environ.get("WIN_COMPUTER_USE_KEY_PAUSE") or "f10").strip().lower(),
+            key_stop=(os.environ.get("WIN_COMPUTER_USE_KEY_STOP") or "shift+f10").strip().lower(),
+            recording_mode=recording_mode,
+            auto_delete_after_read=_parse_bool(
+                os.environ.get("WIN_COMPUTER_USE_AUTO_DELETE_AFTER_READ"), True
+            ),
+            auto_delete_grace_sec=_parse_float(
+                os.environ.get("WIN_COMPUTER_USE_AUTO_DELETE_GRACE_SEC"), 10.0, minimum=0.0
+            ),
+            auto_delete_delivered_ttl_sec=_parse_float(
+                os.environ.get("WIN_COMPUTER_USE_AUTO_DELETE_DELIVERED_TTL_SEC"), 45.0, minimum=0.0
+            ),
+            border_enabled=(
+                _parse_bool(os.environ.get("WIN_COMPUTER_USE_BORDER_OVERLAY"), True)
+                and not _parse_bool(os.environ.get("WIN_COMPUTER_USE_DISABLE_BORDER"), False)
+            ),
+            border_exclude_capture=_parse_bool(
+                os.environ.get("WIN_COMPUTER_USE_BORDER_EXCLUDE_CAPTURE"), True
+            ),
+            click_feedback=_parse_bool(
+                os.environ.get("WIN_COMPUTER_USE_CLICK_FEEDBACK"), True
+            ),
+            silence_threshold_db=_parse_signed_float(
+                os.environ.get("WIN_COMPUTER_USE_SILENCE_THRESHOLD_DB"), -50.0
+            ),
+            working_hold_sec=_parse_float(
+                os.environ.get("WIN_COMPUTER_USE_WORKING_HOLD_SEC"), 8.0, minimum=0.0
+            ),
+            auto_start_on_boot=_parse_bool(
+                os.environ.get("WIN_COMPUTER_USE_AUTO_START_ON_BOOT"), False
+            ),
+            session_idle_timeout_sec=_parse_float(
+                os.environ.get("WIN_COMPUTER_USE_SESSION_IDLE_TIMEOUT_SEC"), 90.0, minimum=0.0
+            ),
+        )

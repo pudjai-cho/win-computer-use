@@ -1,7 +1,8 @@
-"""Tests for FFmpeg encoding, muxing, even dimension rounding, and rolling clip cleanup."""
+"""Tests for FFmpeg encoding, muxing (no audio truncation), audio dBFS stats, and clip cleanup."""
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -11,7 +12,7 @@ import wave
 
 import numpy as np
 
-from skydive_mcp.media.ffmpeg import (
+from win_computer_use_mcp.media.ffmpeg import (
     compute_even_dimensions,
     delete_recording_files,
     encode_wav_to_mp3,
@@ -19,8 +20,10 @@ from skydive_mcp.media.ffmpeg import (
     prune_recordings,
     sweep_recordings_dir,
 )
+from win_computer_use_mcp.media.recorder import compute_audio_stats
 
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
+FFPROBE = shutil.which("ffprobe") or "ffprobe"
 
 
 def _make_wav(path: Path, samplerate: int = 16000, duration_sec: float = 0.5) -> None:
@@ -31,6 +34,23 @@ def _make_wav(path: Path, samplerate: int = 16000, duration_sec: float = 0.5) ->
         wf.setsampwidth(2)
         wf.setframerate(samplerate)
         wf.writeframes(samples.tobytes())
+
+
+def test_compute_audio_stats_silence_and_signal() -> None:
+    peak_db, rms_db, silent = compute_audio_stats(0, 0.0, 0, silence_threshold_db=-50.0)
+    assert peak_db == -96.0 and rms_db == -96.0 and silent is True
+
+    peak_q, _rms_q, silent_q = compute_audio_stats(10, 100.0 * 1000, 1000, silence_threshold_db=-50.0)
+    assert peak_q < -50.0 and silent_q is True
+
+    # Amplitude 10000 / 32768 ~= -10.3 dBFS
+    samples = np.full(1000, 10000, dtype=np.float64)
+    peak_s, rms_s, silent_s = compute_audio_stats(
+        10000, float(np.dot(samples, samples)), 1000, silence_threshold_db=-50.0
+    )
+    assert -11.0 <= peak_s <= -9.5
+    assert -11.0 <= rms_s <= -9.5
+    assert silent_s is False
 
 
 def test_compute_even_dimensions() -> None:
@@ -46,48 +66,29 @@ def test_compute_even_dimensions() -> None:
     assert (w3, h3) == (800, 602)
 
 
-def test_encode_wav_to_mp3_and_mux_mp4(tmp_path: Path) -> None:
+def test_encode_wav_to_mp3_and_mux_mp4_preserves_full_audio(tmp_path: Path) -> None:
     wav = tmp_path / "sample.wav"
     mp3 = tmp_path / "sample.mp3"
     raw_mp4 = tmp_path / "raw.mp4"
     final_mp4 = tmp_path / "final.mp4"
     silent_mp4 = tmp_path / "silent.mp4"
 
-    _make_wav(wav)
+    # Audio (1.5s) is intentionally longer than raw video (0.6s) to verify no -shortest truncation
+    _make_wav(wav, duration_sec=1.5)
     encode_wav_to_mp3(FFMPEG, wav, mp3)
     assert mp3.exists() and mp3.stat().st_size > 1000
 
-    # Generate 5 synthetic 320x180 RGB frames
     width, height = 320, 180
     frame = np.zeros((height, width, 3), dtype=np.uint8)
     frame[:, :, 0] = 200
     res = subprocess.run(
         [
-            FFMPEG,
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-s",
-            f"{width}x{height}",
-            "-r",
-            "5",
-            "-i",
-            "pipe:0",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
-            "-an",
+            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-r", "5", "-i", "pipe:0",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-an",
             str(raw_mp4),
         ],
-        input=frame.tobytes() * 5,
+        input=frame.tobytes() * 3,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         check=False,
@@ -96,6 +97,21 @@ def test_encode_wav_to_mp3_and_mux_mp4(tmp_path: Path) -> None:
 
     mux_video_and_audio(FFMPEG, raw_mp4, wav, final_mp4)
     assert final_mp4.exists() and final_mp4.stat().st_size > 1000
+
+    probe = subprocess.run(
+        [
+            FFPROBE, "-v", "error", "-select_streams", "a:0",
+            "-show_entries", "stream=codec_name,sample_rate,duration",
+            "-of", "json", str(final_mp4),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    stream = json.loads(probe.stdout)["streams"][0]
+    assert stream["codec_name"] == "aac"
+    assert int(stream["sample_rate"]) == 44100
+    assert float(stream["duration"]) >= 1.35
 
     mux_video_and_audio(FFMPEG, raw_mp4, None, silent_mp4)
     assert silent_mp4.exists() and silent_mp4.stat().st_size > 500
@@ -150,7 +166,6 @@ def test_sweep_recordings_dir_respects_keep_paths_and_temp_flag(tmp_path: Path) 
     for f in (keep_mp3, orphan_mp3, orphan_mp4, tmp_wav, tmp_mp4, note_txt):
         f.write_bytes(b"data")
 
-    # include_temp=False leaves _tmp_* untouched while removing untracked clips
     swept = sweep_recordings_dir(rec_dir, keep_paths=[str(keep_mp3)], include_temp=False)
     assert len(swept) == 2
     assert keep_mp3.exists()
@@ -159,7 +174,6 @@ def test_sweep_recordings_dir_respects_keep_paths_and_temp_flag(tmp_path: Path) 
     assert tmp_wav.exists() and tmp_mp4.exists()
     assert note_txt.exists() and subdir.exists()
 
-    # include_temp=True removes stale temp files while still preserving keep_paths/non-media
     swept_temp = sweep_recordings_dir(rec_dir, keep_paths=[str(keep_mp3)], include_temp=True)
     assert len(swept_temp) == 2
     assert not tmp_wav.exists() and not tmp_mp4.exists()

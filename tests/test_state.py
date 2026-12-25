@@ -1,11 +1,11 @@
-"""Tests for thread-safe SkydiveState (pause, interrupt-before-act, wait_for_guidance)."""
+"""Tests for thread-safe SessionState (pause, guide-only, peek, audio telemetry, cancel)."""
 
 from __future__ import annotations
 
 import threading
 import time
 
-from skydive_mcp.state import GuidanceClip, SkydiveState
+from win_computer_use_mcp.state import GuidanceClip, SessionState
 
 
 def _clip(clip_id: str, kind: str = "audio") -> GuidanceClip:
@@ -20,12 +20,12 @@ def _clip(clip_id: str, kind: str = "audio") -> GuidanceClip:
 
 
 def test_guard_action_allows_when_idle() -> None:
-    state = SkydiveState()
+    state = SessionState()
     assert state.guard_action() is None
 
 
 def test_guard_action_blocks_when_paused_f10() -> None:
-    state = SkydiveState()
+    state = SessionState()
     assert state.toggle_pause() is True
     blocker = state.guard_action()
     assert blocker is not None
@@ -35,8 +35,55 @@ def test_guard_action_blocks_when_paused_f10() -> None:
     assert state.guard_action() is None
 
 
+def test_guide_only_blocks_mutating_only() -> None:
+    state = SessionState()
+    state.activate_session(guide_only=True)
+    assert state.guide_only is True
+    assert state.visual_status()["guide_only"] is True
+    assert state.guard_action(mutating=False) is None
+    blocker = state.guard_action(mutating=True)
+    assert blocker is not None
+    assert blocker["blocked"] is True
+    assert blocker["reason"] == "guide_only_mode"
+
+    assert state.set_guide_only(False) is False
+    assert state.guard_action(mutating=True) is None
+
+    state.set_guide_only(True)
+    state.deactivate_session()
+    assert state.guide_only is False
+
+
+def test_peek_pending_is_non_destructive() -> None:
+    state = SessionState()
+    state.finish_recording(_clip("k1", "video"))
+    peeked = state.peek_pending()
+    assert [c["id"] for c in peeked] == ["k1"]
+    assert state.pending_count() == 1
+    assert state.snapshot()["delivered_count"] == 0
+    drained = state.drain_pending()
+    assert [c["id"] for c in drained] == ["k1"]
+    assert state.pending_count() == 0
+    assert state.snapshot()["delivered_count"] == 1
+
+
+def test_recording_live_telemetry_in_visual_status() -> None:
+    state = SessionState()
+    state.activate_session()
+    assert state.begin_recording("video") is True
+    state.update_recording_metrics(0.75, True)
+    vs = state.visual_status()
+    assert vs["mode"] == "recording_video"
+    assert vs["recording_audio_level"] == 0.75
+    assert vs["recording_had_signal"] is True
+    assert vs["recording_elapsed_sec"] >= 0.0
+    state.finish_recording(None)
+    vs_after = state.visual_status()
+    assert "recording_audio_level" not in vs_after
+
+
 def test_guard_action_waits_for_recording_and_drains_clip() -> None:
-    state = SkydiveState()
+    state = SessionState()
     assert state.begin_recording("audio") is True
 
     result_box: list[dict | None] = []
@@ -65,7 +112,7 @@ def test_guard_action_waits_for_recording_and_drains_clip() -> None:
 
 
 def test_guard_action_blocks_when_pending_unread() -> None:
-    state = SkydiveState()
+    state = SessionState()
     state.finish_recording(_clip("c2", "video"))
     blocker = state.guard_action()
     assert blocker is not None
@@ -75,7 +122,7 @@ def test_guard_action_blocks_when_pending_unread() -> None:
 
 
 def test_wait_for_guidance_wakeup_and_timeout() -> None:
-    state = SkydiveState()
+    state = SessionState()
     timed_out = state.wait_for_guidance(timeout_sec=0.05)
     assert timed_out["status"] == "timeout"
     assert timed_out["pending_guidance"] == []
@@ -93,12 +140,11 @@ def test_wait_for_guidance_wakeup_and_timeout() -> None:
 
 
 def test_interruptible_wait_timeout_pause_and_guidance() -> None:
-    state = SkydiveState()
+    state = SessionState()
     done = state.interruptible_wait(seconds=0.06)
     assert done["status"] == "completed"
     assert done["pending_guidance"] == []
 
-    # Wake immediately on F10 pause
     def _pause() -> None:
         time.sleep(0.05)
         state.toggle_pause()
@@ -111,7 +157,6 @@ def test_interruptible_wait_timeout_pause_and_guidance() -> None:
     assert paused_res["paused"] is True
     assert paused_res["elapsed_sec"] < 1.0
 
-    # Reset pause and wake immediately when guidance arrives
     state.set_paused(False)
 
     def _speak() -> None:
@@ -129,23 +174,20 @@ def test_interruptible_wait_timeout_pause_and_guidance() -> None:
 
 
 def test_delivered_tracking_and_cleanup_grace() -> None:
-    state = SkydiveState()
+    state = SessionState()
     state.finish_recording(_clip("d1", "audio"))
     state.finish_recording(_clip("d2", "video"))
     drained = state.drain_pending()
     assert [c["id"] for c in drained] == ["d1", "d2"]
     assert state.snapshot()["delivered_count"] == 2
 
-    # Grace period keeps newly delivered clips intact
     assert state.pop_delivered_for_cleanup(min_age_sec=5.0) == []
     assert state.snapshot()["delivered_count"] == 2
 
-    # Explicit ack deletes target immediately even during grace window
     popped = state.pop_delivered_for_cleanup(targets=["d1"], min_age_sec=5.0)
     assert [c.id for c in popped] == ["d1"]
     assert [c["id"] for c in state.recent_clips()] == ["d2"]
 
-    # After grace expires, remaining delivered clip is eligible
     time.sleep(0.05)
     popped_age = state.pop_delivered_for_cleanup(min_age_sec=0.02)
     assert [c.id for c in popped_age] == ["d2"]
@@ -154,7 +196,7 @@ def test_delivered_tracking_and_cleanup_grace() -> None:
 
 
 def test_tracked_clip_paths_includes_pending_and_delivered() -> None:
-    state = SkydiveState()
+    state = SessionState()
     c1 = _clip("p1", "audio")
     c2 = _clip("p2", "video")
     state.finish_recording(c1)
@@ -162,12 +204,11 @@ def test_tracked_clip_paths_includes_pending_and_delivered() -> None:
 
     state.drain_pending()
     state.finish_recording(c2)
-    tracked = state.tracked_clip_paths()
-    assert set(tracked) == {c1.path, c2.path}
+    assert set(state.tracked_clip_paths()) == {c1.path, c2.path}
 
 
 def test_cancel_current_task_blocks_actions_and_wakes_wait() -> None:
-    state = SkydiveState()
+    state = SessionState()
     state.activate_session()
     state.set_paused(True)
     stale = _clip("stale1", "audio")
@@ -183,20 +224,16 @@ def test_cancel_current_task_blocks_actions_and_wakes_wait() -> None:
     assert state.visual_status()["mode"] == "stopped"
 
     blocker = state.guard_action()
-    assert blocker is not None
-    assert blocker["blocked"] is True
-    assert blocker["cancelled"] is True
+    assert blocker is not None and blocker["blocked"] is True and blocker["cancelled"] is True
     assert blocker["reason"] == "cancelled_by_user"
 
     wait_res = state.interruptible_wait(seconds=1.0)
     assert wait_res["status"] == "cancelled_by_user"
     assert wait_res["cancelled"] is True
 
-    # finish_recording(None) preserves cancel latch
     state.finish_recording(None)
     assert state.cancelled_by_user is True
 
-    # wait_for_guidance still waits for a new clip, and new clip clears cancel latch
     def _new_recording() -> None:
         time.sleep(0.06)
         state.finish_recording(_clip("new1", "video"))
@@ -212,7 +249,7 @@ def test_cancel_current_task_blocks_actions_and_wakes_wait() -> None:
 
 
 def test_clear_cancel_and_activate_session_clear_latch() -> None:
-    state = SkydiveState()
+    state = SessionState()
     state.activate_session()
     state.cancel_current_task()
     assert state.clear_cancel() is True
@@ -227,4 +264,3 @@ def test_clear_cancel_and_activate_session_clear_latch() -> None:
     state.cancel_current_task()
     assert state.activate_session() is False
     assert state.cancelled_by_user is False
-

@@ -4,18 +4,19 @@ from __future__ import annotations
 
 from pathlib import Path
 import time
+from unittest.mock import MagicMock
 
-from skydive_mcp.app import (
+from win_computer_use_mcp.app import (
     AppContext,
     ensure_session_active,
     stop_session,
     sweep_orphaned_recordings,
 )
-from skydive_mcp.config import SkydiveConfig
-from skydive_mcp.media import HotkeyManager, MediaRecorder, WindowsTTS
-from skydive_mcp.media.recorder import _ActiveSession
-from skydive_mcp.state import GuidanceClip, SkydiveState
-from skydive_mcp.win32 import WindowsUIA
+from win_computer_use_mcp.config import ComputerUseConfig
+from win_computer_use_mcp.media import HotkeyManager, MediaRecorder, WindowsTTS
+from win_computer_use_mcp.media.recorder import _ActiveSession
+from win_computer_use_mcp.state import GuidanceClip, SessionState
+from win_computer_use_mcp.win32 import HighlightManager, WindowsOCR, WindowsUIA
 
 
 def _make_app(
@@ -27,7 +28,7 @@ def _make_app(
     watchdog_poll_sec: float = 0.05,
 ) -> AppContext:
     recordings_dir.mkdir(parents=True, exist_ok=True)
-    config = SkydiveConfig(
+    config = ComputerUseConfig(
         recordings_dir=recordings_dir,
         ffmpeg_path="ffmpeg",
         disable_hotkeys=True,
@@ -37,7 +38,7 @@ def _make_app(
         auto_delete_delivered_ttl_sec=auto_delete_delivered_ttl_sec,
         session_idle_timeout_sec=session_idle_timeout_sec,
     )
-    state = SkydiveState()
+    state = SessionState()
     recorder = MediaRecorder(config=config, state=state)
     hotkeys = HotkeyManager(recorder=recorder, state=state, config=config)
     return AppContext(
@@ -47,6 +48,8 @@ def _make_app(
         hotkeys=hotkeys,
         tts=WindowsTTS(),
         uia=WindowsUIA(),
+        ocr=WindowsOCR(),
+        highlights=HighlightManager(),
         border=None,
         _watchdog_poll_sec=watchdog_poll_sec,
     )
@@ -78,7 +81,6 @@ def test_sweep_orphaned_recordings_preserves_tracked_and_active(tmp_path: Path) 
     app.state.drain_pending()
     app.state.finish_recording(_clip(pending_file, "p1", "audio"))
 
-    # Simulate an active encoding session; stale _tmp_* must not be touched while active
     session = _ActiveSession(
         mode="video",
         clip_id="enc",
@@ -98,7 +100,6 @@ def test_sweep_orphaned_recordings_preserves_tracked_and_active(tmp_path: Path) 
     assert active_mp4.exists()
     assert stale_tmp.exists()
 
-    # Once encoding clears, stale _tmp_* and untracked outputs are swept safely
     app.recorder._encoding = None
     swept2 = sweep_orphaned_recordings(app, include_temp=True)
     assert {Path(p).name for p in swept2} == {"active.mp4", "_tmp_active.wav", "_tmp_stale.wav"}
@@ -141,6 +142,7 @@ def test_session_start_and_stop_sweep_orphaned_clips(tmp_path: Path) -> None:
         assert {"stray_clip.mp4", "_tmp_stray.mp4"} <= deleted_names
     finally:
         stop_session(app, cleanup_clips=True)
+        app.ocr.close()
         app.tts.close()
         app.uia.close()
 
@@ -170,19 +172,19 @@ def test_background_watchdog_cleans_expired_delivered_clips(tmp_path: Path) -> N
         assert app.state.snapshot()["delivered_count"] == 0
     finally:
         stop_session(app, cleanup_clips=True)
+        app.ocr.close()
         app.tts.close()
         app.uia.close()
 
 
 def test_stop_session_isolates_component_failures(tmp_path: Path) -> None:
-    from unittest.mock import MagicMock
-
     rec_dir = tmp_path / "recordings"
     app = _make_app(rec_dir)
     mock_border = MagicMock()
     app.border = mock_border
     app.recorder.abort = MagicMock(side_effect=RuntimeError("boom"))  # type: ignore[method-assign]
     app.hotkeys.stop = MagicMock()  # type: ignore[method-assign]
+    app.highlights.clear = MagicMock()  # type: ignore[method-assign]
 
     try:
         app.state.activate_session()
@@ -190,7 +192,9 @@ def test_stop_session_isolates_component_failures(tmp_path: Path) -> None:
         assert res["session_active"] is False
         assert app.state.session_active is False
         app.hotkeys.stop.assert_called_once_with()
+        app.highlights.clear.assert_called_once_with()
         mock_border.stop.assert_called_once_with()
     finally:
+        app.ocr.close()
         app.tts.close()
         app.uia.close()

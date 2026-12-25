@@ -1,62 +1,66 @@
-# Skydive at Home
+# Win Computer Use (`win-computer-use`)
 
-A modular, Windows 11-native **Skydive-style** computer-use MCP server for Antigravity with real-time voice & video steering:
+A modular, Windows 11-native computer-use MCP server for Antigravity with offline WinRT OCR, deep wrapper-aware UI Automation, real-time voice/video steering, live mic meter border, guide-only mode, TTS, and managed highlight overlays:
 
 - **Tap `F8`** *(configurable, toggle by default)*: Tap once to start recording voice → `.mp3` (16 kHz mono, 64 kbps), tap again to stop & save
-- **Tap `F9`** *(configurable, toggle by default)*: Tap once to start recording screen (monitor under cursor, live cursor + click rings) + mic → `.mp4` (H.264 + AAC, 5 FPS, max 1280px wide), tap again to stop & save
+- **Tap `F9`** *(configurable, toggle by default)*: Tap once to start recording screen (monitor under cursor, live cursor + click rings) + mic → `.mp4` (H.264 + 44.1 kHz AAC, 5 FPS, max 1280px wide, wall-clock paced with no `-shortest` audio truncation), tap again to stop & save
 - **Tap `F10`** *(configurable)*: Emergency **Pause / Resume** all agent input
 - **Tap `Shift+F10`** *(configurable)*: **Stop / Cancel** all current tasks & in-flight recordings, staying in standby for a new `F8`/`F9` recording
 
-Antigravity's `read_file` natively supports both `.mp3` and `.mp4`. When you toggle `F8` or `F9` off (or release them in `hold` mode), the MCP server queues the clip and returns it on the next tool call (aborting stale mid-flight actions) or wakes up `wait` / `wait_for_guidance`.
+Every recording tracks peak/RMS dBFS levels, shows a live elapsed timer + 4-bar mic meter (`▮▮▯▯` or `NO MIC`) on the recording border pill, plays a `silent_warning` cue if silent, and attaches `audio_peak_db`, `audio_rms_db`, and `audio_silent` metadata to the clip.
 
 ## Screen Border Status Overlay (Active Only During a Session)
 
-On Antigravity boot, Skydive stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10`/`Shift+F10` are **not** hooked until you start a Skydive session in chat (`start_session` or any active desktop/steering tool). Calling `stop_session()` / `set_status("off")`, timing out in `wait_for_guidance`, or staying idle for 90 seconds hides the border and releases the hotkeys.
+On Antigravity boot, `win-computer-use` stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10`/`Shift+F10` are **not** hooked until a session starts (`start_session` or any active desktop/steering tool). Calling `stop_session()` / `set_status("off")`, timing out in `wait_for_guidance`, or staying idle for 90 seconds hides the border, clears highlights, and releases the hotkeys.
 
 While active, the click-through screen border + compact top-center pill displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
 
 | Color | State | Meaning |
 | :--- | :--- | :--- |
 | **Green** (`#22C55E` / `#10B981`) | Ready / Listening / Stopped | Session active & ready, waiting in `wait_for_guidance`, or cancelled via `Shift+F10` (`STOPPED · READY`) |
+| **Teal** (`#14B8A6`) | Guide-Only | Safe mode: observation, OCR, UIA, highlight, speak, and window focus allowed; mutating actions blocked |
 | **Orange** (`#F97316`) | Working | Antigravity is running an action (auto-returns to Green after hold) |
-| **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | Recording `F8` (audio), recording `F9` (video+audio), or encoding clip |
+| **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | Recording `F8` (audio) or `F9` (video+audio) with elapsed timer & mic meter, or encoding clip |
 | **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` |
 
-## Tools (17 total)
+## Tools (20 total)
 
-### Desktop Control (`tools/desktop.py`)
+### Desktop Control (`tools/desktop.py`, 9 tools)
 | Tool | Purpose |
 | :--- | :--- |
-| `screenshot` | Capture JPEG screenshot or zoomed native-res `region=[x, y, w, h]` (`0..1000` coords) |
-| `mouse_action` | `move`, `click`, `double_click`, `right_click`, `middle_click`, `drag`, `scroll` (V+H `scroll_x`, `modifiers`) |
-| `keyboard_action` | `type` (Unicode), `press` (`repeat` 1..50), `hotkey` (scan codes + modifier pacing; supports `ctrl+-`, `ctrl++`) |
-| `window_action` | `list`, `focus`, `minimize`, `maximize`, `restore`, `close` |
+| `screenshot` | Capture monitor, window (`window_only=True` or `hwnd`), or zoomed `region=[x, y, w, h]` JPEG; optional `0..1000` `grid` overlay |
+| `ocr_screen` | Offline Windows 11 WinRT OCR on screen/window/region returning normalized `0..1000` line boxes or tight `query` word-span matches |
+| `mouse_action` | `move`, `click`, `double_click`, `right_click`, `middle_click`, `drag`, `scroll` (V+H, `modifiers`, click pulse ring, `detect_change`, `screenshot_after`) |
+| `keyboard_action` | `type` (Unicode), `press` (`repeat` 1..50), `hotkey` (scan codes + pacing; supports `ctrl+-`, `ctrl++`); optional `screenshot_after` |
+| `window_action` | `list` (with `process_name`/`class_name`, shell/overlay noise filtered), `focus`, `minimize`, `maximize`, `restore`, `close` (match by `title`, `process`, or `hwnd`; optional `screenshot_after`) |
 | `clipboard_action` | `get` (read exact copied context), `set`, `paste` (set + `Ctrl+V`) |
 | `open_target` | Launch apps, folders, files, or URLs directly via ShellExecute |
-| `inspect_ui` | Query active window controls via DPI-aware Windows UI Automation (`0..1000` boxes) |
+| `inspect_ui` | Wrapper-aware deep Windows UI Automation (`0..1000` boxes, `query` filter, `uia_sparse` hint for Electron/custom apps) |
+| `wait_for_change` | Poll for visual screen/window/region change and settle before returning; wakes immediately on pause, stop, or guidance |
 
-### Session & Steering (`tools/session.py`)
+### Session & Steering (`tools/session.py`, 11 tools)
 | Tool | Purpose |
 | :--- | :--- |
-| `start_session` | Show screen border overlay and enable global `F8`/`F9`/`F10`/`Shift+F10` hotkeys |
-| `stop_session` | Hide screen border overlay, release `F8`/`F9`/`F10`/`Shift+F10`, and clean read clips |
-| `wait` | Interruptible wait (0.05–30s); wakes immediately on pause, stop/cancel, or F8/F9 guidance |
+| `start_session` | Show screen border overlay and enable global `F8`/`F9`/`F10`/`Shift+F10` hotkeys (optional `guide_only=True`) |
+| `stop_session` | Hide border overlay and highlights, release hotkeys, and clean read clips |
+| `set_guide_only` | Toggle guide-only mode (blocks mutating mouse/keyboard/clipboard-write/launch actions) |
+| `wait` | Interruptible wait (0.05–30s); wakes immediately on pause, stop/cancel, or guidance |
 | `wait_for_guidance` | Block until the user finishes an audio (`.mp3`) or video+audio (`.mp4`) clip; auto-stops session on timeout |
 | `ack_guidance` | Delete delivered `.mp3`/`.mp4` clips immediately after reading them via `read_file` |
-| `get_status` | Read-only status: session state, visual border, hotkeys, monitors, active mic, recent clips |
+| `get_status` | Strictly read-only status (never drains or deletes clips): session state, `guide_only`, border, hotkeys, monitors, active mic, recent/pending clips |
 | `set_status` | Set screen border to Green (`ready`), Orange (`working`), or hide & deactivate (`off`) |
 | `speak` | Non-blocking offline Windows SAPI text-to-speech |
-| `highlight` | Temporary transparent click-through highlight box + label overlay |
+| `highlight` | Managed click-through highlight box (`x,y,width,height` or `box=[x,y,w,h]`, `centered`, `replace`, `exclude_from_capture`, `clear=True`) with Segoe UI label |
 | `set_paused` | Explicitly set pause state (same state toggled by pause hotkey) |
 
 ## Architecture
 
 ```text
-src/skydive_mcp/
+src/win_computer_use_mcp/
 ├── config.py, state.py, app.py, server.py, selftest.py
-├── win32/     # dpi, send_input, keyboard, mouse, windows, clipboard, launcher, uia, overlay
+├── win32/     # dpi, send_input, keyboard, mouse, windows, clipboard, launcher, uia, ocr, overlay, status_border
 ├── media/     # beeps, ffmpeg, screenshot, recorder, hotkeys, tts
-└── tools/     # desktop (7 tools), session (6 tools)
+└── tools/     # desktop (9 tools), session (11 tools)
 ```
 
 ## Setup & Self-Test
@@ -64,37 +68,39 @@ src/skydive_mcp/
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\skydive-test.exe
+.\.venv\Scripts\win-computer-use-test.exe
 ```
 
-Manage or toggle the Antigravity plugin anytime at [Skydive at Home](customization://skydive-at-home).
+Manage or toggle the Antigravity plugin anytime at [Win Computer Use](customization://win-computer-use).
 
 ## Environment Variables
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `SKYDIVE_RECORDINGS_DIR` | `./recordings` | Where `.mp3`/`.mp4` clips are saved |
-| `SKYDIVE_MONITOR` | `cursor` | `cursor` (default), `primary`, `all`, or monitor index (`1`, `2`, ...) |
-| `SKYDIVE_KEY_AUDIO` | `f8` | Audio recording hotkey |
-| `SKYDIVE_KEY_VIDEO` | `f9` | Screen+audio recording hotkey |
-| `SKYDIVE_KEY_PAUSE` | `f10` | Pause/resume toggle hotkey |
-| `SKYDIVE_KEY_STOP` | `shift+f10` | Cancel current task & wait for a new recording hotkey |
-| `SKYDIVE_RECORDING_MODE` | `toggle` | `toggle` (tap once to start, tap again to stop) or `hold` (push-to-talk) |
-| `SKYDIVE_VIDEO_FPS` | `5` | Capture FPS for video clips |
-| `SKYDIVE_VIDEO_MAX_WIDTH` | `1280` | Max width in pixels for video clips |
-| `SKYDIVE_SCREENSHOT_MAX_WIDTH` | `1280` | Max width in pixels for `screenshot` |
-| `SKYDIVE_MAX_CLIPS` | `30` | Keep latest N clips (older clips auto-pruned) |
-| `SKYDIVE_AUTO_DELETE_AFTER_READ` | `1` | Auto-delete delivered clips after read, sweep orphaned clips on startup/start/stop, and run background TTL cleanup |
-| `SKYDIVE_AUTO_DELETE_GRACE_SEC` | `2.0` | Grace period before fallback auto-cleanup on later tool calls |
-| `SKYDIVE_AUTO_DELETE_DELIVERED_TTL_SEC` | `45.0` | Seconds before background watchdog deletes delivered clips without waiting for another tool call (`0` disables) |
-| `SKYDIVE_BORDER_OVERLAY` | `1` | Enable click-through screen border status overlay during sessions |
-| `SKYDIVE_BORDER_EXCLUDE_CAPTURE` | `1` | Hide status border from screenshots/recordings (`WDA_EXCLUDEFROMCAPTURE`) |
-| `SKYDIVE_WORKING_HOLD_SEC` | `8.0` | Seconds Orange `WORKING` border lingers after an action finishes |
-| `SKYDIVE_AUTO_START_ON_BOOT` | `0` | Set `1` to show border & hook hotkeys immediately on Antigravity launch |
-| `SKYDIVE_SESSION_IDLE_TIMEOUT_SEC` | `90` | Auto-stop inactive session after N seconds (`0` disables auto-stop) |
-| `SKYDIVE_MIN_HOLD_SEC` | `0.25` | Minimum key hold duration before saving |
-| `SKYDIVE_SWALLOW_HOTKEYS` | `1` | Intercept hotkeys so focused apps don't receive them |
-| `SKYDIVE_DISABLE_HOTKEYS` | `0` | Set `1` to disable global keyboard hook (used in tests) |
-| `SKYDIVE_AUDIO_DEVICE` | *(default mic)* | Optional `sounddevice` input device index or name |
-| `SKYDIVE_BEEPS` | `1` | Subtle audio feedback beeps on record start/stop/pause |
-| `SKYDIVE_FFMPEG_PATH` | *(auto)* | Custom path to `ffmpeg.exe` |
+| `WIN_COMPUTER_USE_RECORDINGS_DIR` | `<repo>/recordings` | Where `.mp3`/`.mp4` clips are saved |
+| `WIN_COMPUTER_USE_MONITOR` | `cursor` | `cursor` (default), `primary`, `all`, or monitor index (`1`, `2`, ...) |
+| `WIN_COMPUTER_USE_KEY_AUDIO` | `f8` | Audio recording hotkey |
+| `WIN_COMPUTER_USE_KEY_VIDEO` | `f9` | Screen+audio recording hotkey |
+| `WIN_COMPUTER_USE_KEY_PAUSE` | `f10` | Pause/resume toggle hotkey |
+| `WIN_COMPUTER_USE_KEY_STOP` | `shift+f10` | Cancel current task & wait for a new recording hotkey |
+| `WIN_COMPUTER_USE_RECORDING_MODE` | `toggle` | `toggle` (tap once to start, tap again to stop) or `hold` (push-to-talk) |
+| `WIN_COMPUTER_USE_VIDEO_FPS` | `5` | Capture FPS for video clips |
+| `WIN_COMPUTER_USE_VIDEO_MAX_WIDTH` | `1280` | Max width in pixels for video clips |
+| `WIN_COMPUTER_USE_SCREENSHOT_MAX_WIDTH` | `1280` | Max width in pixels for `screenshot` |
+| `WIN_COMPUTER_USE_MAX_CLIPS` | `30` | Keep latest N clips (older clips auto-pruned) |
+| `WIN_COMPUTER_USE_AUTO_DELETE_AFTER_READ` | `1` | Auto-delete delivered clips after read, sweep orphaned clips, and run TTL cleanup |
+| `WIN_COMPUTER_USE_AUTO_DELETE_GRACE_SEC` | `10.0` | Grace period before fallback auto-cleanup on later tool calls |
+| `WIN_COMPUTER_USE_AUTO_DELETE_DELIVERED_TTL_SEC` | `45.0` | Seconds before background watchdog deletes delivered clips (`0` disables) |
+| `WIN_COMPUTER_USE_BORDER_OVERLAY` | `1` | Enable click-through screen border status overlay during sessions |
+| `WIN_COMPUTER_USE_BORDER_EXCLUDE_CAPTURE` | `1` | Hide status border from screenshots/recordings (`WDA_EXCLUDEFROMCAPTURE`) |
+| `WIN_COMPUTER_USE_CLICK_FEEDBACK` | `1` | Show brief click-through pulse ring on mouse clicks |
+| `WIN_COMPUTER_USE_SILENCE_THRESHOLD_DB` | `-50.0` | Peak dBFS threshold below which recordings are flagged `audio_silent` |
+| `WIN_COMPUTER_USE_WORKING_HOLD_SEC` | `8.0` | Seconds Orange `WORKING` border lingers after an action finishes |
+| `WIN_COMPUTER_USE_AUTO_START_ON_BOOT` | `0` | Set `1` to show border & hook hotkeys immediately on Antigravity launch |
+| `WIN_COMPUTER_USE_SESSION_IDLE_TIMEOUT_SEC` | `90` | Auto-stop inactive session after N seconds (`0` disables auto-stop) |
+| `WIN_COMPUTER_USE_MIN_HOLD_SEC` | `0.25` | Minimum key hold duration before saving |
+| `WIN_COMPUTER_USE_SWALLOW_HOTKEYS` | `1` | Intercept hotkeys so focused apps don't receive them |
+| `WIN_COMPUTER_USE_DISABLE_HOTKEYS` | `0` | Set `1` to disable global keyboard hook (used in tests) |
+| `WIN_COMPUTER_USE_AUDIO_DEVICE` | *(default mic)* | Optional `sounddevice` input device index or name |
+| `WIN_COMPUTER_USE_BEEPS` | `1` | Subtle audio feedback beeps on record start/stop/pause/silent_warning |
+| `WIN_COMPUTER_USE_FFMPEG_PATH` | *(auto)* | Custom path to `ffmpeg.exe` |

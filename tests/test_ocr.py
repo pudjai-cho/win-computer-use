@@ -1,0 +1,38 @@
+"""Tests for offline Windows 11 WinRT OCR worker and tight word-span query matching."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+from win_computer_use_mcp.win32.ocr import WindowsOCR, _find_matching_spans
+
+
+def test_ocr_image_file_recognizes_synthetic_text(tmp_path: Path) -> None:
+    img_path = tmp_path / "ocr_sample.png"
+    img = Image.new("RGB", (600, 140), "white")
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("segoeui.ttf", 36)
+    except Exception:
+        font = ImageFont.load_default()
+    draw.text((24, 42), "Connections Control this PC", fill="black", font=font)
+    img.save(img_path, format="PNG")
+
+    ocr = WindowsOCR()
+    try:
+        res = ocr.ocr_image_file(img_path)
+        assert res["ok"] is True
+        full_text = " ".join(ln["text"] for ln in res["lines"])
+        assert "Connections" in full_text
+        assert "Control" in full_text
+        matches = _find_matching_spans(res["lines"][0], "control this pc")
+        assert len(matches) == 1
+        assert matches[0]["text"].lower() == "control this pc"
+        # Span width must be narrower than the full line starting at "Connections"
+        rx, _ry, rw, _rh = matches[0]["rect"]
+        assert rx > 100
+        assert rw < 420
+    finally:
+        ocr.close()

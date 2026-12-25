@@ -6,8 +6,8 @@ import ctypes
 
 import pytest
 
-from skydive_mcp.win32.keyboard import parse_hotkey_combo, parse_key_token
-from skydive_mcp.win32.send_input import INPUT
+from win_computer_use_mcp.win32.keyboard import parse_hotkey_combo, parse_key_token
+from win_computer_use_mcp.win32.send_input import INPUT
 
 
 def test_input_struct_size_on_x64() -> None:

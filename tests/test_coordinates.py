@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from skydive_mcp.win32.dpi import (
+from win_computer_use_mcp.win32.dpi import (
     normalized_to_screen,
     region_normalized_to_screen,
     screen_to_normalized,

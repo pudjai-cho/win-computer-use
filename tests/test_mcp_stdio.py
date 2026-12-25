@@ -1,4 +1,4 @@
-"""End-to-end MCP stdio client test verifying all 13 tools and safety guards."""
+"""End-to-end MCP stdio client test verifying all 20 tools, read-only status, guide-only mode, OCR, and safety guards."""
 
 from __future__ import annotations
 
@@ -23,14 +23,15 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
         f.write_bytes(b"stale")
 
     env = dict(os.environ)
-    env["SKYDIVE_DISABLE_HOTKEYS"] = "1"
-    env["SKYDIVE_DISABLE_BORDER"] = "1"
-    env["SKYDIVE_BEEPS"] = "0"
-    env["SKYDIVE_RECORDINGS_DIR"] = str(rec_dir)
+    env["WIN_COMPUTER_USE_DISABLE_HOTKEYS"] = "1"
+    env["WIN_COMPUTER_USE_DISABLE_BORDER"] = "1"
+    env["WIN_COMPUTER_USE_BEEPS"] = "0"
+    env["WIN_COMPUTER_USE_CLICK_FEEDBACK"] = "0"
+    env["WIN_COMPUTER_USE_RECORDINGS_DIR"] = str(rec_dir)
 
     server_params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "skydive_mcp"],
+        args=["-m", "win_computer_use_mcp"],
         env=env,
     )
 
@@ -41,14 +42,17 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             names = {t.name for t in listed.tools}
             expected = {
                 "screenshot",
+                "ocr_screen",
                 "mouse_action",
                 "keyboard_action",
                 "window_action",
                 "clipboard_action",
                 "open_target",
                 "inspect_ui",
+                "wait_for_change",
                 "start_session",
                 "stop_session",
+                "set_guide_only",
                 "wait",
                 "wait_for_guidance",
                 "ack_guidance",
@@ -65,6 +69,8 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             status_data = json.loads(status_res.content[0].text)
             assert status_data["ok"] is True
             assert status_data["session_active"] is False
+            assert status_data["guide_only"] is False
+            assert status_data["auto_delete_grace_sec"] == 10.0
             assert status_data["visual_status"]["mode"] == "inactive"
             assert status_data["auto_delete_after_read"] is True
             assert "F8" in status_data["hotkeys"]["bindings"]
@@ -72,9 +78,20 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             assert status_data["hotkeys"]["recording_mode"] == "toggle"
             assert not old_mp3.exists() and not old_mp4.exists() and not stale_tmp.exists()
 
-            start_res = await session.call_tool("start_session", {})
-            assert json.loads(start_res.content[0].text)["session_active"] is True
-            assert json.loads(start_res.content[0].text)["visual_status"]["mode"] == "ready"
+            # start_session with guide_only blocks mutating tools while allowing read/point tools
+            start_res = await session.call_tool("start_session", {"guide_only": True})
+            start_data = json.loads(start_res.content[0].text)
+            assert start_data["session_active"] is True
+            assert start_data["guide_only"] is True
+            assert start_data["visual_status"]["guide_only"] is True
+
+            blocked_click = await session.call_tool("mouse_action", {"action": "click", "x": 100, "y": 100})
+            blocked_click_data = json.loads(blocked_click.content[0].text)
+            assert blocked_click_data["blocked"] is True
+            assert blocked_click_data["reason"] == "guide_only_mode"
+
+            go_off = await session.call_tool("set_guide_only", {"enabled": False})
+            assert json.loads(go_off.content[0].text)["guide_only"] is False
 
             ack_res = await session.call_tool("ack_guidance", {})
             assert not ack_res.is_error
@@ -87,7 +104,6 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             off_res = await session.call_tool("set_status", {"status": "off"})
             assert json.loads(off_res.content[0].text)["session_active"] is False
 
-            # Explicit stop_session keeps server dormant cleanly and sweeps stray files
             await session.call_tool("start_session", {})
             stray_mp4 = rec_dir / "stray.mp4"
             stray_mp4.write_bytes(b"orphan")
@@ -95,7 +111,6 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             assert json.loads(stop_res.content[0].text)["session_active"] is False
             assert not stray_mp4.exists()
 
-            # wait_for_guidance auto-stops session on timeout
             await session.call_tool("start_session", {})
             wfg_res = await session.call_tool("wait_for_guidance", {"timeout_sec": 1.0})
             wfg_data = json.loads(wfg_res.content[0].text)
@@ -106,9 +121,12 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             assert post_wfg["session_active"] is False
             assert post_wfg["visual_status"]["mode"] == "inactive"
 
-            shot_res = await session.call_tool("screenshot", {"monitor": "primary", "max_width": 640})
+            shot_res = await session.call_tool(
+                "screenshot", {"monitor": "primary", "max_width": 640, "grid": True}
+            )
             assert not shot_res.is_error
             assert "image" in [c.type for c in shot_res.content]
+            assert json.loads(shot_res.content[1].text)["grid"] is True
 
             zoom_res = await session.call_tool(
                 "screenshot", {"monitor": "primary", "region": [200, 200, 300, 300]}
@@ -116,6 +134,25 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             assert not zoom_res.is_error
             zoom_meta = json.loads(zoom_res.content[1].text)
             assert zoom_meta["region_normalized"] == [200.0, 200.0, 300.0, 300.0]
+
+            ocr_res = await session.call_tool(
+                "ocr_screen", {"monitor": "primary", "region": [0, 0, 200, 100]}
+            )
+            assert not ocr_res.is_error
+            assert json.loads(ocr_res.content[0].text)["ok"] is True
+
+            wfc_res = await session.call_tool(
+                "wait_for_change", {"timeout_sec": 0.25, "monitor": "primary"}
+            )
+            assert not wfc_res.is_error
+            assert json.loads(wfc_res.content[0].text)["ok"] is True
+
+            hl_res = await session.call_tool(
+                "highlight", {"box": [100, 100, 120, 60], "label": "Test", "duration_ms": 2000}
+            )
+            assert json.loads(hl_res.content[0].text)["ok"] is True
+            hl_clear = await session.call_tool("highlight", {"clear": True})
+            assert json.loads(hl_clear.content[0].text)["ok"] is True
 
             clip_res = await session.call_tool("clipboard_action", {"action": "get", "max_chars": 200})
             assert not clip_res.is_error
@@ -125,7 +162,6 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             assert not wait_res.is_error
             assert json.loads(wait_res.content[0].text)["status"] == "completed"
 
-            # Pause guard covers keyboard, clipboard write, and open_target
             pause_res = await session.call_tool("set_paused", {"paused": True})
             assert json.loads(pause_res.content[0].text)["paused"] is True
             for tool, args in [

@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "skydive-at-home"
-version = "0.1.0"
-description = "Windows 11 real-time computer-use MCP server with push-to-talk F8 audio (.mp3) and F9 screen+audio (.mp4) steering."
+name = "win-computer-use"
+version = "0.2.0"
+description = "Windows 11 real-time computer-use MCP server with toggle F8 audio (.mp3) and F9 screen+audio (.mp4) steering, WinRT OCR, deep UIA, live status border, TTS, and highlight overlays."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -23,8 +23,8 @@ dev = [
 ]
 
 [project.scripts]
-skydive-mcp = "skydive_mcp.__main__:main"
-skydive-test = "skydive_mcp.selftest:main"
+win-computer-use-mcp = "win_computer_use_mcp.__main__:main"
+win-computer-use-test = "win_computer_use_mcp.selftest:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
