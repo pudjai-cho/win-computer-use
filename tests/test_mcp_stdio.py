@@ -66,6 +66,18 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             }
             assert expected == names
 
+            by_name = {t.name: t for t in listed.tools}
+            for tool in listed.tools:
+                assert tool.annotations is not None
+            for ro_name in ("get_status", "screenshot", "ocr_screen", "inspect_ui", "wait_for_change", "wait"):
+                assert by_name[ro_name].annotations.read_only_hint is True
+            for mut_name in ("mouse_action", "keyboard_action", "window_action", "clipboard_action", "open_target", "action_sequence"):
+                assert by_name[mut_name].annotations.read_only_hint is False
+                assert by_name[mut_name].annotations.destructive_hint is True
+            mouse_props = by_name["mouse_action"].input_schema["properties"]
+            for field_name in ("points", "curve", "radius"):
+                assert "description" in mouse_props[field_name]
+
             status_res = await session.call_tool("get_status", {})
             assert not status_res.is_error
             status_data = json.loads(status_res.content[0].text)

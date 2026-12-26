@@ -23,7 +23,12 @@ from ..win32 import (
     normalized_to_screen,
     resolve_monitor,
 )
-from ._common import guard_tool_call
+from ._common import (
+    NON_DESTRUCTIVE_EFFECT_ANNOTATIONS,
+    READ_ONLY_ANNOTATIONS,
+    SESSION_CONTROL_ANNOTATIONS,
+    guard_tool_call,
+)
 from ._labels import label_highlight
 
 
@@ -37,7 +42,7 @@ class TaskStepInput(BaseModel):
 
 
 def register_session_tools(mcp: MCPServer) -> None:
-    @mcp.tool()
+    @mcp.tool(annotations=SESSION_CONTROL_ANNOTATIONS)
     def start_session(
         ctx: Context,
         guide_only: bool = False,
@@ -70,14 +75,14 @@ def register_session_tools(mcp: MCPServer) -> None:
         cleanup_and_attach_pending(payload, app)
         return json_response(payload)
 
-    @mcp.tool()
+    @mcp.tool(annotations=SESSION_CONTROL_ANNOTATIONS)
     def stop_session(ctx: Context) -> str:
         """End the live session: hide border overlay and highlights, release F8/F9/F10/Shift+F10/Ctrl+Shift+F10, and clean read clips."""
         app = get_app(ctx)
         result = stop_session_ctrl(app, cleanup_clips=True)
         return json_response(result)
 
-    @mcp.tool()
+    @mcp.tool(annotations=SESSION_CONTROL_ANNOTATIONS)
     def set_guide_only(ctx: Context, enabled: bool) -> str:
         """Toggle guide-only mode (allows screenshot, ocr_screen, inspect_ui, highlight, speak, focus; blocks clicks/typing/clipboard-write/launch)."""
         app = get_app(ctx)
@@ -93,7 +98,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         cleanup_and_attach_pending(payload, app)
         return json_response(payload)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
     def wait(ctx: Context, seconds: float = 1.5) -> str:
         """Wait up to `seconds` (0.05..30) for UI/app loading; wakes immediately on pause, stop/cancel, or guidance."""
         app = get_app(ctx)
@@ -104,7 +109,7 @@ def register_session_tools(mcp: MCPServer) -> None:
             result = app.state.interruptible_wait(seconds=seconds)
         return json_response(result)
 
-    @mcp.tool()
+    @mcp.tool(annotations=NON_DESTRUCTIVE_EFFECT_ANNOTATIONS)
     async def wait_for_guidance(
         ctx: Context,
         timeout_sec: float = 120.0,
@@ -131,7 +136,7 @@ def register_session_tools(mcp: MCPServer) -> None:
             )
         return json_response(result)
 
-    @mcp.tool()
+    @mcp.tool(annotations=SESSION_CONTROL_ANNOTATIONS)
     def ack_guidance(ctx: Context, clips: list[str] | None = None) -> str:
         """Delete delivered F8/F9 guidance clips immediately after reading them via read_file."""
         app = get_app(ctx)
@@ -140,7 +145,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         cleanup_and_attach_pending(payload, app)
         return json_response(payload)
 
-    @mcp.tool()
+    @mcp.tool(annotations=SESSION_CONTROL_ANNOTATIONS)
     def set_status(
         ctx: Context,
         status: Literal["ready", "working", "off"],
@@ -168,7 +173,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         cleanup_and_attach_pending(payload, app)
         return json_response(payload)
 
-    @mcp.tool()
+    @mcp.tool(annotations=SESSION_CONTROL_ANNOTATIONS)
     def set_tasks(
         ctx: Context,
         steps: list[TaskStepInput] | None = None,
@@ -202,7 +207,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         cleanup_and_attach_pending(payload, app)
         return json_response(payload)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
     def get_status(ctx: Context) -> str:
         """Strictly read-only status (never drains or deletes clips): session state, border, hotkeys, monitors, mic, queued clips."""
         app = get_app(ctx)
@@ -252,7 +257,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         }
         return json_response(payload)
 
-    @mcp.tool()
+    @mcp.tool(annotations=NON_DESTRUCTIVE_EFFECT_ANNOTATIONS)
     def speak(ctx: Context, text: str, rate: int = 1, interrupt: bool = True) -> str:
         """Speak a brief status update or question aloud using offline Windows SAPI TTS (non-blocking)."""
         app = get_app(ctx)
@@ -265,7 +270,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         cleanup_and_attach_pending(payload, app)
         return json_response(payload)
 
-    @mcp.tool()
+    @mcp.tool(annotations=SESSION_CONTROL_ANNOTATIONS)
     def highlight(
         ctx: Context,
         x: float | None = None,
@@ -338,7 +343,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         cleanup_and_attach_pending(payload, app)
         return json_response(payload)
 
-    @mcp.tool()
+    @mcp.tool(annotations=SESSION_CONTROL_ANNOTATIONS)
     def set_paused(ctx: Context, paused: bool) -> str:
         """Explicitly pause or resume agent mouse/keyboard/window input (same state toggled by pause hotkey)."""
         app = get_app(ctx)

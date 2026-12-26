@@ -78,6 +78,8 @@ class ComputerUseConfig:
     working_hold_sec: float = 1.5
     auto_start_on_boot: bool = False
     session_idle_timeout_sec: float = 90.0
+    # Defaults False on direct construction so tests don't spawn PowerShell workers;
+    # `from_env()` enables it by default (`WIN_COMPUTER_USE_PREWARM_WORKERS=1`).
     prewarm_workers: bool = False
 
     @classmethod

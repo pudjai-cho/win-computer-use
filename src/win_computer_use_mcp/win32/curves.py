@@ -177,7 +177,7 @@ def sample_spline(
     steps: int | None = None,
 ) -> list[tuple[float, float]]:
     """Sample a centripetal Catmull-Rom spline passing smoothly through all waypoints."""
-    if not points:
+    if len(points) < 2:
         raise ValueError("spline requires at least 2 points")
     raw = [(float(x), float(y)) for x, y in points]
     pts = _dedup_consecutive(raw, closed=closed)
@@ -242,7 +242,11 @@ def sample_bezier(
     if len(points) < 2:
         raise ValueError("bezier requires at least 2 control points")
     pts = [(float(x), float(y)) for x, y in points]
-    dense_n = max(128, (int(steps) if steps is not None else MAX_AUTO_STEPS) * 4)
+    poly_len = sum(_dist(pts[i], pts[i + 1]) for i in range(len(pts) - 1))
+    if steps is not None:
+        dense_n = max(64, min(MAX_EXPLICIT_STEPS * 4, int(steps) * 4))
+    else:
+        dense_n = max(64, min(MAX_AUTO_STEPS * 4, round(poly_len)))
     dense = [_de_casteljau(pts, i / (dense_n - 1)) for i in range(dense_n)]
     total_len = _cumulative_lengths(dense)[-1]
     target_steps = _auto_step_count(total_len, steps)

@@ -86,12 +86,12 @@ def test_mouse_action_scroll_succeeds_without_name_error(tmp_path: Path, monkeyp
     monkeypatch.setattr(input_mod, "grab_thumbnail", lambda _rect: next(thumbs))
     monkeypatch.setattr(input_mod.time, "sleep", lambda s: slept.append(s))
 
-    from win_computer_use_mcp.tools import _common as common_mod
+    from win_computer_use_mcp.tools import _mouse_exec as mouse_exec_mod
 
     monkeypatch.setattr(
-        common_mod,
+        mouse_exec_mod,
         "_DEFAULT_MOUSE_OPS",
-        common_mod.MouseOps(
+        mouse_exec_mod.MouseOps(
             resolve_monitor=lambda _m: {"index": 1, "left": 0, "top": 0, "width": 1000, "height": 1000},
             normalized_to_screen=lambda x, y, _mon: (int(x), int(y)),
             get_cursor_pos=lambda: (50, 50),

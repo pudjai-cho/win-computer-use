@@ -61,10 +61,10 @@ While active, the click-through screen border + two-part top-center pill (**bold
 
 ```text
 src/win_computer_use_mcp/
-├── config.py, state.py, app.py, server.py, selftest.py
-├── win32/     # dpi, send_input, keyboard, mouse, windows, clipboard, launcher, uia, ocr, overlay, status_border
-├── media/     # beeps, ffmpeg, screenshot, recorder, hotkeys, tts
-└── tools/     # desktop (9 tools), sequence (1 tool), session (12 tools)
+├── config.py, state.py, _state_payloads.py, guidance_queue.py, task_list.py, app.py, server.py, selftest.py
+├── win32/     # dpi, geometry, send_input, keyboard, mouse, curves, windows, clipboard, launcher, uia, ocr, overlay, border_appearance, status_border, meter_bar, task_card
+├── media/     # beeps, ffmpeg, screenshot, audio, video_capture, recorder, hotkeys, tts
+└── tools/     # _common, _mouse_exec, _labels, _sequence_schema, _sequence_targets, capture, input, desktop, sequence, session
 ```
 
 ## Setup & Self-Test

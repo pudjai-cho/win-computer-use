@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult
+from pydantic import Field
 
 from ..app import cleanup_and_attach_pending, get_app, json_response
 from ..media import grab_thumbnail, resolve_capture_rect, thumbnail_diff
@@ -21,6 +22,8 @@ from ..win32 import (
     window_op,
 )
 from ._common import (
+    DESKTOP_MUTATING_ANNOTATIONS,
+    PathSpec,
     execute_mouse_op,
     format_maybe_screenshot,
     guard_tool_call,
@@ -49,7 +52,7 @@ def _try_grab_before_thumb(
 
 
 def register_input_tools(mcp: MCPServer) -> None:
-    @mcp.tool()
+    @mcp.tool(annotations=DESKTOP_MUTATING_ANNOTATIONS)
     def mouse_action(
         ctx: Context,
         action: Literal[
@@ -63,25 +66,37 @@ def register_input_tools(mcp: MCPServer) -> None:
             "move_path",
             "scroll",
         ],
-        x: float | None = None,
-        y: float | None = None,
-        x2: float | None = None,
-        y2: float | None = None,
-        points: list[list[float]] | None = None,
-        curve: Literal["spline", "polyline", "bezier", "arc"] = "spline",
-        closed: bool = False,
-        radius: float | None = None,
-        radius_y: float | None = None,
-        start_angle: float = 0.0,
-        end_angle: float = 360.0,
-        steps: int | None = None,
-        button: Literal["left", "right", "middle"] = "left",
+        x: Annotated[float | None, Field(description="Start/target X in 0..1000 monitor-normalized coords (arc center X for curve='arc').")] = None,
+        y: Annotated[float | None, Field(description="Start/target Y in 0..1000 monitor-normalized coords (arc center Y for curve='arc').")] = None,
+        x2: Annotated[float | None, Field(description="End X for straight drag (0..1000 normalized).")] = None,
+        y2: Annotated[float | None, Field(description="End Y for straight drag (0..1000 normalized).")] = None,
+        points: Annotated[
+            list[list[float]] | None,
+            Field(description="List of [x, y] waypoints/control points (0..1000) for drag_path/move_path with spline, polyline, or bezier."),
+        ] = None,
+        curve: Annotated[
+            Literal["spline", "polyline", "bezier", "arc"],
+            Field(description="Path curve mode: 'spline' (Catmull-Rom through points), 'polyline', 'bezier', or 'arc' (circle/ellipse)."),
+        ] = "spline",
+        closed: Annotated[bool, Field(description="Close spline, polyline, or bezier path back to the first point.")] = False,
+        radius: Annotated[
+            float | None,
+            Field(description="Arc horizontal/circle radius in 0..1000 units; when radius_y is omitted, scales by min(width, height) for a round circle."),
+        ] = None,
+        radius_y: Annotated[
+            float | None,
+            Field(description="Optional vertical radius (0..1000) to draw an ellipse instead of a circle."),
+        ] = None,
+        start_angle: Annotated[float, Field(description="Arc start angle in degrees (0=right, 90=down).")] = 0.0,
+        end_angle: Annotated[float, Field(description="Arc end angle in degrees (positive sweep is clockwise).")] = 360.0,
+        steps: Annotated[int | None, Field(description="Optional sample count (>=2) along the curve; auto-scaled when omitted.")] = None,
+        button: Annotated[Literal["left", "right", "middle"], Field(description="Mouse button for drag or drag_path.")] = "left",
         scroll_delta: int = 0,
         scroll_x: int = 0,
         modifiers: list[str] | None = None,
-        monitor: str = "active",
-        end_monitor: str | None = None,
-        duration_ms: int | None = None,
+        monitor: Annotated[str, Field(description="Monitor selector ('active', 'primary', 'all', or '1'/'2'/...).")] = "active",
+        end_monitor: Annotated[str | None, Field(description="Optional target monitor selector for cross-monitor drag.")] = None,
+        duration_ms: Annotated[int | None, Field(description="Stroke duration in ms (defaults: 180 drag, 400 drag_path/move_path).")] = None,
         detect_change: bool = False,
         screenshot_after: bool = False,
         after_delay_ms: int = 350,
@@ -116,14 +131,16 @@ def register_input_tools(mcp: MCPServer) -> None:
                 y=y,
                 x2=x2,
                 y2=y2,
-                points=points,
-                curve=curve,
-                closed=closed,
-                radius=radius,
-                radius_y=radius_y,
-                start_angle=start_angle,
-                end_angle=end_angle,
-                steps=steps,
+                path=PathSpec(
+                    points=points,
+                    curve=curve,
+                    closed=closed,
+                    radius=radius,
+                    radius_y=radius_y,
+                    start_angle=start_angle,
+                    end_angle=end_angle,
+                    steps=steps,
+                ),
                 button=button,
                 scroll_delta=scroll_delta,
                 scroll_x=scroll_x,
@@ -165,7 +182,7 @@ def register_input_tools(mcp: MCPServer) -> None:
             before_thumb=before_thumb,
         )
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESKTOP_MUTATING_ANNOTATIONS)
     def keyboard_action(
         ctx: Context,
         action: Literal["type", "press", "hotkey"],
@@ -220,7 +237,7 @@ def register_input_tools(mcp: MCPServer) -> None:
             before_thumb=before_thumb,
         )
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESKTOP_MUTATING_ANNOTATIONS)
     def window_action(
         ctx: Context,
         action: Literal["list", "focus", "minimize", "maximize", "restore", "close"],
@@ -267,7 +284,7 @@ def register_input_tools(mcp: MCPServer) -> None:
         cleanup_and_attach_pending(result, app)
         return text_result(result)
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESKTOP_MUTATING_ANNOTATIONS)
     def clipboard_action(
         ctx: Context,
         action: Literal["get", "set", "paste"],
@@ -290,7 +307,7 @@ def register_input_tools(mcp: MCPServer) -> None:
         cleanup_and_attach_pending(result, app)
         return json_response(result)
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESKTOP_MUTATING_ANNOTATIONS)
     def open_target(ctx: Context, target: str, args: str = "") -> str:
         """Launch an app, file, folder, or URL directly via Windows ShellExecute (faster than Win+R)."""
         app = get_app(ctx)

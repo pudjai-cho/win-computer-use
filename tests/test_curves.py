@@ -14,6 +14,7 @@ from win_computer_use_mcp.app import AppContext
 from win_computer_use_mcp.config import ComputerUseConfig
 from win_computer_use_mcp.state import SessionState
 from win_computer_use_mcp.tools import _common as common_mod
+from win_computer_use_mcp.tools import _mouse_exec as mouse_exec_mod
 from win_computer_use_mcp.tools import input as input_mod
 from win_computer_use_mcp.tools import sequence as seq_mod
 from win_computer_use_mcp.tools.sequence import ActionStep, execute_action_sequence, validate_steps
@@ -337,9 +338,9 @@ def test_mouse_action_tool_drag_path(tmp_path: Path, monkeypatch: Any) -> None:
 
     seen: list[tuple[list[tuple[int, int]], dict[str, Any]]] = []
     monkeypatch.setattr(
-        common_mod,
+        mouse_exec_mod,
         "_DEFAULT_MOUSE_OPS",
-        common_mod.MouseOps(
+        mouse_exec_mod.MouseOps(
             resolve_monitor=lambda _m: {"index": 1, "left": 0, "top": 0, "width": 1000, "height": 1000},
             normalized_to_screen=lambda x, y, _mon: (int(x), int(y)),
             get_cursor_pos=lambda: (0, 0),
@@ -419,3 +420,31 @@ def test_action_sequence_curves_validation_and_guide_only(tmp_path: Path, monkey
     data_go = json.loads(res_go.content[0].text)
     assert data_go["blocked"] is True
     assert data_go["reason"] == "guide_only_mode"
+
+
+def test_spline_single_point_raises_and_path_spec_exec() -> None:
+    with pytest.raises(ValueError, match="at least 2 points"):
+        sample_spline([(0.0, 0.0)])
+
+    seen: list[list[tuple[int, int]]] = []
+    ops = mouse_exec_mod.MouseOps(
+        resolve_monitor=lambda _m: {"index": 1, "left": 0, "top": 0, "width": 1000, "height": 1000},
+        normalized_to_screen=lambda x, y, _mon: (int(x), int(y)),
+        get_cursor_pos=lambda: (0, 0),
+        mouse_move=lambda _x, _y: None,
+        mouse_click=lambda *_a, **_k: None,
+        mouse_drag=lambda *_a, **_k: None,
+        mouse_path=lambda pts, **_kw: (
+            seen.append(list(pts)),
+            {"points_sent": len(pts), "total_points": len(pts), "interrupted": False},
+        )[1],
+        mouse_scroll=lambda *_a, **_k: None,
+        show_click_pulse=lambda *_a, **_k: True,
+    )
+    spec = common_mod.PathSpec(curve="polyline", points=[[10, 20], [50, 60]], steps=5)
+    fields, _mon, err = common_mod.execute_mouse_op("drag_path", path=spec, ops=ops)
+    assert err is None
+    assert fields["curve"] == "polyline"
+    assert len(seen) == 1
+    assert seen[0][0] == (10, 20)
+    assert seen[0][-1] == (50, 60)

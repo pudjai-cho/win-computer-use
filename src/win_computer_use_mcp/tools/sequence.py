@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Literal
+from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult
-from pydantic import BaseModel, ConfigDict
 
 from ..app import (
     AppContext,
@@ -37,23 +36,39 @@ from ..win32 import (
     window_op,
 )
 from ._common import (
+    DESKTOP_MUTATING_ANNOTATIONS,
     MouseOps,
     execute_mouse_op,
     format_maybe_screenshot,
     poll_for_change,
     text_result,
-    validate_path_params,
 )
 from ._labels import label_sequence_step
+from ._sequence_schema import (
+    ActionStep,
+    MAX_SEQUENCE_STEPS,
+    MOUSE_OPS,
+    NON_MUTATING_OPS,
+    REQUIRE_CHANGE_DEFAULT_OPS,
+    StepOp,
+    WAIT_OPS,
+    validate_steps,
+)
 from ._sequence_targets import run_click_ui, run_wait_for_text, run_wait_for_ui
 
-MAX_SEQUENCE_STEPS = 15
-NON_MUTATING_OPS = frozenset({"focus", "wait", "wait_for_change", "wait_for_ui", "wait_for_text"})
-WAIT_OPS = frozenset({"wait", "wait_for_change", "wait_for_ui", "wait_for_text"})
-REQUIRE_CHANGE_DEFAULT_OPS = frozenset({"wait_for_change", "wait_for_ui", "wait_for_text"})
-MOUSE_OPS = frozenset(
-    {"move", "click", "double_click", "right_click", "middle_click", "drag", "drag_path", "move_path", "scroll"}
-)
+__all__ = [
+    "ActionStep",
+    "MAX_SEQUENCE_STEPS",
+    "MOUSE_OPS",
+    "NON_MUTATING_OPS",
+    "REQUIRE_CHANGE_DEFAULT_OPS",
+    "StepOp",
+    "WAIT_OPS",
+    "execute_action_sequence",
+    "register_sequence_tools",
+    "validate_steps",
+]
+
 _OP_DEFAULT_DELAY_MS: dict[str, int] = {
     "type": 50,
     "clipboard_set": 50,
@@ -63,132 +78,6 @@ _OP_DEFAULT_DELAY_MS: dict[str, int] = {
     "paste": 80,
     "scroll": 80,
 }
-
-StepOp = Literal[
-    "click",
-    "double_click",
-    "right_click",
-    "middle_click",
-    "move",
-    "drag",
-    "drag_path",
-    "move_path",
-    "scroll",
-    "click_ui",
-    "type",
-    "press",
-    "hotkey",
-    "paste",
-    "clipboard_set",
-    "focus",
-    "wait",
-    "wait_for_change",
-    "wait_for_ui",
-    "wait_for_text",
-]
-
-
-class ActionStep(BaseModel):
-    """Single step in an `action_sequence` batch (flat `op` schema)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    op: StepOp
-    # Mouse fields (0..1000 normalized coords)
-    x: float | None = None
-    y: float | None = None
-    x2: float | None = None
-    y2: float | None = None
-    points: list[list[float]] | None = None
-    curve: Literal["spline", "polyline", "bezier", "arc"] = "spline"
-    closed: bool = False
-    radius: float | None = None
-    radius_y: float | None = None
-    start_angle: float = 0.0
-    end_angle: float = 360.0
-    steps: int | None = None
-    scroll_delta: int = 0
-    scroll_x: int = 0
-    modifiers: list[str] | None = None
-    duration_ms: int | None = None
-    # UIA / OCR target fields
-    query: str = ""
-    control_type: str = ""
-    exact: bool | None = None
-    button: Literal["left", "right", "middle"] = "left"
-    clicks: int = 1
-    # Keyboard / clipboard fields
-    text: str = ""
-    keys: str = ""
-    repeat: int = 1
-    # Window focus fields
-    title: str = ""
-    process: str = ""
-    hwnd: int | None = None
-    # Timing & visual assertion fields
-    seconds: float = 0.5
-    timeout_sec: float | None = None
-    threshold: float = 0.005
-    settle_ms: int = 250
-    region: list[float] | None = None
-    window_only: bool | None = None
-    monitor: str | None = None
-    end_monitor: str | None = None
-    require_change: bool | None = None
-    delay_after_ms: int | None = None
-
-
-def validate_steps(steps: list[ActionStep]) -> str | None:
-    """Validate all sequence steps up front before executing any action."""
-    if not steps:
-        return "steps must contain at least 1 step"
-    if len(steps) > MAX_SEQUENCE_STEPS:
-        return f"steps must contain at most {MAX_SEQUENCE_STEPS} steps (got {len(steps)})"
-
-    for idx, step in enumerate(steps):
-        if step.op == "move":
-            if step.x is None or step.y is None:
-                return f"step {idx} (move): x and y are required"
-        elif step.op == "drag":
-            if step.x is None or step.y is None or step.x2 is None or step.y2 is None:
-                return f"step {idx} (drag): x, y, x2, and y2 are required"
-        elif step.op in ("drag_path", "move_path"):
-            path_err = validate_path_params(
-                curve=step.curve,
-                points=step.points,
-                x=step.x,
-                y=step.y,
-                radius=step.radius,
-                radius_y=step.radius_y,
-                start_angle=step.start_angle,
-                end_angle=step.end_angle,
-                steps=step.steps,
-                button=step.button,
-                duration_ms=step.duration_ms,
-            )
-            if path_err is not None:
-                return f"step {idx} ({step.op}): {path_err}"
-        elif step.op in ("click", "double_click", "right_click", "middle_click"):
-            if (step.x is None) != (step.y is None):
-                return f"step {idx} ({step.op}): both x and y must be provided together"
-        elif step.op == "click_ui":
-            if not step.query.strip():
-                return f"step {idx} (click_ui): query is required"
-            if step.clicks not in (1, 2):
-                return f"step {idx} (click_ui): clicks must be 1 or 2"
-        elif step.op in ("wait_for_ui", "wait_for_text"):
-            if not step.query.strip():
-                return f"step {idx} ({step.op}): query is required"
-        elif step.op in ("press", "hotkey"):
-            if not step.keys:
-                return f"step {idx} ({step.op}): keys is required"
-        elif step.op in ("type", "paste"):
-            if not step.text:
-                return f"step {idx} ({step.op}): text is required"
-        elif step.op == "focus":
-            if not step.title and not step.process and step.hwnd is None:
-                return f"step {idx} (focus): one of title, process, or hwnd is required"
-    return None
 
 
 def _interrupt_payload(
@@ -332,14 +221,7 @@ def _run_step(
             y=step.y,
             x2=step.x2,
             y2=step.y2,
-            points=step.points,
-            curve=step.curve,
-            closed=step.closed,
-            radius=step.radius,
-            radius_y=step.radius_y,
-            start_angle=step.start_angle,
-            end_angle=step.end_angle,
-            steps=step.steps,
+            path=step.to_path_spec(),
             button=step.button,
             scroll_delta=step.scroll_delta,
             scroll_x=step.scroll_x,
@@ -689,7 +571,7 @@ def execute_action_sequence(
 
 
 def register_sequence_tools(mcp: MCPServer) -> None:
-    @mcp.tool()
+    @mcp.tool(annotations=DESKTOP_MUTATING_ANNOTATIONS)
     def action_sequence(
         ctx: Context,
         steps: list[ActionStep],

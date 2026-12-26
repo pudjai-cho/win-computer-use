@@ -1,0 +1,197 @@
+"""Pure appearance and badge/hint resolution for the screen status border (zero Win32 deps)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from ..task_list import TaskItem, active_task_summary, normalize_task_items
+
+_MODIFIER_DISPLAY: dict[str, str] = {
+    "shift": "Shift",
+    "lshift": "LShift",
+    "rshift": "RShift",
+    "ctrl": "Ctrl",
+    "control": "Ctrl",
+    "lctrl": "LCtrl",
+    "rctrl": "RCtrl",
+    "alt": "Alt",
+    "menu": "Alt",
+    "lalt": "LAlt",
+    "ralt": "RAlt",
+    "win": "Win",
+    "lwin": "Win",
+    "rwin": "Win",
+}
+
+
+def _format_mmss(elapsed_sec: float) -> str:
+    total = max(0, int(elapsed_sec))
+    return f"{total // 60}:{total % 60:02d}"
+
+
+def _format_hotkey_label(spec: str) -> str:
+    """Format a hotkey spec for display (e.g. 'shift+f10' -> 'Shift+F10')."""
+    tokens = [tok.strip() for tok in (spec or "").split("+") if tok.strip()]
+    parts = [_MODIFIER_DISPLAY.get(tok.lower(), tok.upper()) for tok in tokens]
+    return "+".join(parts)
+
+
+@dataclass(frozen=True)
+class BorderAppearance:
+    mode: str
+    color_hex: str
+    border_px: int
+    label: str
+    mic_level: float | None = None
+    mic_peak: float | None = None
+    mic_no_signal: bool = False
+    badge: str = ""
+    hints: str = ""
+    badge_bg_hex: str = ""
+    tasks: tuple[TaskItem, ...] = ()
+
+
+def resolve_border_appearance(
+    visual_status: dict[str, Any],
+    key_audio: str = "F8",
+    key_video: str = "F9",
+    key_pause: str = "F10",
+    key_stop: str = "Shift+F10",
+    key_exit: str = "Ctrl+Shift+F10",
+) -> BorderAppearance:
+    """Map current visual status to screen border color, thickness, two-part pill, and mic meter."""
+    mode = str(visual_status.get("mode") or "ready")
+    detail = str(visual_status.get("detail") or "").strip()
+    guide_only = bool(visual_status.get("guide_only", False))
+    pending_count = max(0, int(visual_status.get("pending_count") or 0))
+    paused = bool(visual_status.get("paused", False))
+    tasks = normalize_task_items(visual_status.get("tasks"))
+    ka = _format_hotkey_label(key_audio)
+    kv = _format_hotkey_label(key_video)
+    kp = _format_hotkey_label(key_pause)
+    ks = _format_hotkey_label(key_stop)
+    ke = _format_hotkey_label(key_exit)
+    all_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {ks} Stop · {ke} Exit"
+    paused_hints = f"{kp} Resume · {ka} Audio · {kv} Screen · {ks} Stop · {ke} Exit"
+    queued_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {ks} Cancel · {ke} Exit"
+
+    def _build(
+        resolved_mode: str,
+        color_hex: str,
+        badge_bg_hex: str,
+        border_px: int,
+        badge: str,
+        hints: str,
+        *,
+        mic_level: float | None = None,
+        mic_peak: float | None = None,
+        mic_no_signal: bool = False,
+    ) -> BorderAppearance:
+        label = f"{badge} · {hints}" if hints else badge
+        return BorderAppearance(
+            mode=resolved_mode,
+            color_hex=color_hex,
+            border_px=border_px,
+            label=label,
+            mic_level=mic_level,
+            mic_peak=mic_peak,
+            mic_no_signal=mic_no_signal,
+            badge=badge,
+            hints=hints,
+            badge_bg_hex=badge_bg_hex,
+            tasks=tasks,
+        )
+
+    if mode == "inactive":
+        return BorderAppearance("inactive", "#22C55E", 0, "", badge="", hints="", badge_bg_hex="")
+    if mode in ("recording_audio", "recording_video"):
+        elapsed = float(visual_status.get("recording_elapsed_sec") or 0.0)
+        level = max(0.0, min(1.0, float(visual_status.get("recording_audio_level") or 0.0)))
+        raw_peak = visual_status.get("recording_audio_peak")
+        peak = level if raw_peak is None else max(level, min(1.0, float(raw_peak)))
+        had_signal = bool(visual_status.get("recording_had_signal", False))
+        no_mic = elapsed >= 2.0 and not had_signal
+        timer = _format_mmss(elapsed)
+        rec_key = ka if mode == "recording_audio" else kv
+        rec_kind = "AUDIO" if mode == "recording_audio" else "SCREEN"
+        rec_hints = f"{rec_key} Done · {ks} Cancel · {ke} Exit"
+        badge_parts = [f"REC {rec_kind} {timer}"]
+        if paused:
+            badge_parts.append("PAUSED")
+        if no_mic:
+            badge_parts.append("NO MIC")
+        badge = " · ".join(badge_parts)
+        color = "#3B82F6" if mode == "recording_audio" else "#0EA5E9"
+        badge_bg = "#DC2626" if no_mic else ("#1D4ED8" if mode == "recording_audio" else "#0369A1")
+        return _build(
+            mode,
+            color,
+            badge_bg,
+            7,
+            badge,
+            rec_hints,
+            mic_level=0.0 if no_mic else level,
+            mic_peak=0.0 if no_mic else peak,
+            mic_no_signal=no_mic,
+        )
+    if mode == "encoding":
+        return _build(mode, "#2563EB", "#1E40AF", 6, "SAVING CLIP...", f"{ks} Cancel · {ke} Exit")
+    if mode == "paused":
+        if pending_count == 1:
+            badge = "PAUSED · STEERING QUEUED"
+        elif pending_count > 1:
+            badge = f"PAUSED · {pending_count} CLIPS QUEUED"
+        elif guide_only:
+            badge = "PAUSED · GUIDE ONLY"
+        else:
+            badge = "PAUSED"
+        return _build(mode, "#EF4444", "#B91C1C", 7, badge, paused_hints)
+    if mode == "steering_queued":
+        base = "STEERING QUEUED" if pending_count <= 1 else f"STEERING QUEUED ({pending_count})"
+        badge = f"{base} · GUIDE ONLY" if guide_only else base
+        return _build(mode, "#8B5CF6", "#6D28D9", 6, badge, queued_hints)
+    if mode == "listening":
+        badge = "LISTENING · GUIDE ONLY" if guide_only else "LISTENING"
+        return _build(
+            mode,
+            "#14B8A6" if guide_only else "#10B981",
+            "#0F766E" if guide_only else "#047857",
+            5,
+            badge,
+            all_hints,
+        )
+    if mode == "stopped":
+        badge = "STOPPED · GUIDE ONLY" if guide_only else "STOPPED"
+        return _build(
+            mode,
+            "#14B8A6" if guide_only else "#22C55E",
+            "#0F766E" if guide_only else "#15803D",
+            5,
+            badge,
+            all_hints,
+        )
+    if mode == "working":
+        active_step = active_task_summary(tasks)
+        task = active_step or str(visual_status.get("task") or "").strip()
+        thinking = bool(visual_status.get("thinking", False))
+        if task and detail and detail.lower() != task.lower():
+            activity = f"{task} · {detail}"
+        elif task:
+            activity = task
+        elif detail:
+            activity = detail
+        else:
+            activity = ""
+        if activity:
+            badge = f"WORKING · GUIDE ONLY · {activity}" if guide_only else f"WORKING · {activity}"
+        elif thinking:
+            badge = "THINKING · GUIDE ONLY" if guide_only else "THINKING"
+        else:
+            badge = "WORKING · GUIDE ONLY" if guide_only else "WORKING"
+        if len(badge) > 52:
+            badge = badge[:49] + "..."
+        return _build(mode, "#F97316", "#C2410C", 6, badge, all_hints)
+    if guide_only:
+        return _build("ready", "#14B8A6", "#0F766E", 4, "READY · GUIDE ONLY", all_hints)
+    return _build("ready", "#22C55E", "#15803D", 4, "READY", all_hints)

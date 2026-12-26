@@ -10,12 +10,18 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 
 from ..app import cleanup_and_attach_pending, get_app, json_response
 from ..media import capture_screenshot
-from ._common import format_maybe_screenshot, guard_tool_call, poll_for_change, text_result
+from ._common import (
+    READ_ONLY_ANNOTATIONS,
+    format_maybe_screenshot,
+    guard_tool_call,
+    poll_for_change,
+    text_result,
+)
 from ._labels import label_capture_action
 
 
 def register_capture_tools(mcp: MCPServer) -> None:
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
     def screenshot(
         ctx: Context,
         monitor: str = "active",
@@ -58,7 +64,7 @@ def register_capture_tools(mcp: MCPServer) -> None:
             ]
         )
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
     def ocr_screen(
         ctx: Context,
         query: str = "",
@@ -88,7 +94,7 @@ def register_capture_tools(mcp: MCPServer) -> None:
         cleanup_and_attach_pending(result, app)
         return json_response(result)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
     def inspect_ui(
         ctx: Context,
         monitor: str = "active",
@@ -118,7 +124,7 @@ def register_capture_tools(mcp: MCPServer) -> None:
         cleanup_and_attach_pending(result, app)
         return json_response(result)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
     def wait_for_change(
         ctx: Context,
         timeout_sec: float = 3.0,
