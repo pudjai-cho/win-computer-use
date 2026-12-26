@@ -63,6 +63,7 @@ class SessionState:
         self._working_depth: int = 0
         self._working_until: float = 0.0
         self._working_detail: str = ""
+        self._task_label: str = ""
         self._listening: bool = False
         self._explicit_ready: bool = False
         self._listen_epoch: int = 0
@@ -80,6 +81,7 @@ class SessionState:
         self._working_depth = 0
         self._working_until = 0.0
         self._working_detail = ""
+        self._task_label = ""
 
     def _snapshot_listeners_locked(self) -> list[Callable[[], None]]:
         return list(self._listeners)
@@ -105,6 +107,7 @@ class SessionState:
         self._explicit_ready = False
         self._working_until = 0.0
         self._working_detail = ""
+        self._task_label = ""
         self.last_activity_at = time.monotonic()
         self._cond.notify_all()
         return self._listen_epoch, self._snapshot_listeners_locked()
@@ -120,12 +123,16 @@ class SessionState:
         self.last_activity_at = now
         if received:
             self._explicit_ready = False
-            self._working_until = now + 8.0
-            self._working_detail = "reading guidance"
+            self._working_until = now + 4.0
+            self._working_detail = "Reading guidance"
             updated = True
         return self._snapshot_listeners_locked() if updated else []
 
-    def activate_session(self, guide_only: bool | None = None) -> bool:
+    def activate_session(
+        self,
+        guide_only: bool | None = None,
+        task: str | None = None,
+    ) -> bool:
         """Mark session active (border visible + hotkeys active)."""
         with self._cond:
             changed = not self.session_active
@@ -133,15 +140,21 @@ class SessionState:
             was_ended = self.ended_by_user
             was_ready = self._explicit_ready
             guide_changed = guide_only is not None and self.guide_only != bool(guide_only)
+            task_changed = False
             self.session_active = True
             self.cancelled_by_user = False
             self.ended_by_user = False
             self._explicit_ready = False
             if guide_only is not None:
                 self.guide_only = bool(guide_only)
+            if task is not None:
+                cleaned_task = task.strip()
+                if cleaned_task and cleaned_task != self._task_label:
+                    self._task_label = cleaned_task
+                    task_changed = True
             self.last_activity_at = time.monotonic()
             listeners = self._snapshot_listeners_locked()
-        if changed or was_cancelled or was_ended or guide_changed or was_ready:
+        if changed or was_cancelled or was_ended or guide_changed or was_ready or task_changed:
             self._notify_listeners(listeners)
         return changed
 
@@ -318,6 +331,7 @@ class SessionState:
             self.last_activity_at = time.monotonic()
             if clip is not None:
                 self.cancelled_by_user = False
+                self._task_label = ""
                 self._clips.add(clip)
             self._cond.notify_all()
             listeners = self._snapshot_listeners_locked()
@@ -370,25 +384,41 @@ class SessionState:
                 listeners = self._snapshot_listeners_locked()
             self._notify_listeners(listeners)
 
+    def set_task_label(self, task: str) -> str:
+        """Set or clear the persistent high-level task label displayed while working."""
+        cleaned = (task or "").strip()
+        with self._cond:
+            changed = self._task_label != cleaned
+            self._task_label = cleaned
+            self.last_activity_at = time.monotonic()
+            listeners = self._snapshot_listeners_locked()
+        if changed:
+            self._notify_listeners(listeners)
+        return cleaned
+
     def set_visual_activity(
         self,
         status: Literal["ready", "working"],
         detail: str = "",
-        hold_sec: float = 8.0,
+        hold_sec: float = 1.5,
     ) -> dict[str, Any]:
-        """Explicitly set border visual activity back to ready or keep working."""
+        """Explicitly set border visual activity back to ready or pin a working task label."""
+        del hold_sec
+        cleaned = (detail or "").strip()
         with self._cond:
             self.last_activity_at = time.monotonic()
             if status == "ready":
                 self._explicit_ready = True
+                self._task_label = ""
                 self._working_until = 0.0
-                self._working_detail = detail
+                self._working_detail = ""
             else:
                 self._listening = False
                 self._explicit_ready = False
                 self._listen_epoch += 1
-                self._working_until = (time.monotonic() + float(hold_sec)) if hold_sec > 0 else 0.0
-                self._working_detail = detail
+                self._task_label = cleaned
+                self._working_until = 0.0
+                self._working_detail = ""
                 self._cond.notify_all()
             listeners = self._snapshot_listeners_locked()
             vs = self._visual_status_locked()
@@ -400,6 +430,8 @@ class SessionState:
             return {
                 "mode": "inactive",
                 "detail": "",
+                "task": "",
+                "thinking": False,
                 "working_expires_in_sec": None,
                 "guide_only": False,
                 "pending_count": 0,
@@ -428,10 +460,13 @@ class SessionState:
             mode = "ready"
         else:
             mode = "working"
-        has_detail = mode == "working" and (self._working_depth > 0 or rem > 0.0)
+        action_active = self._working_depth > 0 or rem > 0.0
+        has_detail = mode == "working" and action_active
         info: dict[str, Any] = {
             "mode": mode,
             "detail": self._working_detail if has_detail else "",
+            "task": self._task_label,
+            "thinking": bool(mode == "working" and not action_active),
             "working_expires_in_sec": (
                 round(rem, 2)
                 if (mode == "working" and self._working_depth == 0 and rem > 0.0)
@@ -462,8 +497,8 @@ class SessionState:
             and not self.ended_by_user
         ):
             self._explicit_ready = False
-            self._working_until = now + 8.0
-            self._working_detail = "reading guidance"
+            self._working_until = now + 4.0
+            self._working_detail = "Reading guidance"
         return self._snapshot_listeners_locked()
 
     def _drain_and_mark_delivered_locked(self) -> list[dict[str, Any]]:

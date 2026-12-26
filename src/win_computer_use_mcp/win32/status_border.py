@@ -230,12 +230,24 @@ def resolve_border_appearance(
             all_hints,
         )
     if mode == "working":
-        if guide_only:
-            badge = f"WORKING · GUIDE ONLY · {detail}" if detail else "WORKING · GUIDE ONLY"
+        task = str(visual_status.get("task") or "").strip()
+        thinking = bool(visual_status.get("thinking", False))
+        if task and detail and detail.lower() != task.lower():
+            activity = f"{task} · {detail}"
+        elif task:
+            activity = task
+        elif detail:
+            activity = detail
         else:
-            badge = f"WORKING · {detail}" if detail else "WORKING"
-        if len(badge) > 40:
-            badge = badge[:37] + "..."
+            activity = ""
+        if activity:
+            badge = f"WORKING · GUIDE ONLY · {activity}" if guide_only else f"WORKING · {activity}"
+        elif thinking:
+            badge = "THINKING · GUIDE ONLY" if guide_only else "THINKING"
+        else:
+            badge = "WORKING · GUIDE ONLY" if guide_only else "WORKING"
+        if len(badge) > 52:
+            badge = badge[:49] + "..."
         return _build(mode, "#F97316", "#C2410C", 6, badge, all_hints)
     if guide_only:
         return _build("ready", "#14B8A6", "#0F766E", 4, "READY · GUIDE ONLY", all_hints)

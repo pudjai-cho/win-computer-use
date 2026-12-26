@@ -110,11 +110,39 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     )
 
     working_long = resolve_border_appearance(
-        {"mode": "working", "detail": "performing a very long desktop automation action name"}
+        {"mode": "working", "detail": "performing a very long desktop automation action name in firefox"}
     )
-    assert len(working_long.badge) == 40
+    assert len(working_long.badge) == 52
     assert working_long.badge.endswith("...")
     assert working_long.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+
+    thinking = resolve_border_appearance({"mode": "working", "thinking": True})
+    assert thinking.color_hex == "#F97316" and thinking.badge == "THINKING"
+
+    thinking_guide = resolve_border_appearance(
+        {"mode": "working", "thinking": True, "guide_only": True}
+    )
+    assert thinking_guide.color_hex == "#F97316" and thinking_guide.badge == "THINKING · GUIDE ONLY"
+
+    working_task = resolve_border_appearance(
+        {"mode": "working", "task": "Opening Firefox", "thinking": True}
+    )
+    assert working_task.badge == "WORKING · Opening Firefox"
+
+    working_task_detail = resolve_border_appearance(
+        {"mode": "working", "task": "Opening Firefox", "detail": "Clicking"}
+    )
+    assert working_task_detail.badge == "WORKING · Opening Firefox · Clicking"
+
+    working_task_dup = resolve_border_appearance(
+        {"mode": "working", "task": "Opening Firefox", "detail": "opening firefox"}
+    )
+    assert working_task_dup.badge == "WORKING · Opening Firefox"
+
+    working_task_guide = resolve_border_appearance(
+        {"mode": "working", "task": "Opening Firefox", "guide_only": True}
+    )
+    assert working_task_guide.badge == "WORKING · GUIDE ONLY · Opening Firefox"
 
     queued_one = resolve_border_appearance({"mode": "steering_queued", "pending_count": 1})
     assert queued_one.color_hex == "#8B5CF6" and queued_one.badge_bg_hex == "#6D28D9"

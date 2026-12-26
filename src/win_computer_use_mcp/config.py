@@ -75,7 +75,7 @@ class ComputerUseConfig:
     border_exclude_capture: bool = True
     click_feedback: bool = True
     silence_threshold_db: float = -50.0
-    working_hold_sec: float = 8.0
+    working_hold_sec: float = 1.5
     auto_start_on_boot: bool = False
     session_idle_timeout_sec: float = 90.0
     prewarm_workers: bool = False
@@ -144,7 +144,7 @@ class ComputerUseConfig:
                 os.environ.get("WIN_COMPUTER_USE_SILENCE_THRESHOLD_DB"), -50.0
             ),
             working_hold_sec=_parse_float(
-                os.environ.get("WIN_COMPUTER_USE_WORKING_HOLD_SEC"), 8.0, minimum=0.0
+                os.environ.get("WIN_COMPUTER_USE_WORKING_HOLD_SEC"), 1.5, minimum=0.0
             ),
             auto_start_on_boot=_parse_bool(
                 os.environ.get("WIN_COMPUTER_USE_AUTO_START_ON_BOOT"), False

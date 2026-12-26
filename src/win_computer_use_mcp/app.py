@@ -126,18 +126,22 @@ def ensure_session_active(
     *,
     clear_cancel: bool = False,
     guide_only: bool | None = None,
+    task: str | None = None,
 ) -> bool:
     """Activate border overlay, hotkeys, and idle watchdog on first session action."""
+    cleaned_task = task.strip() if task is not None else None
     with app._session_lock:
         app.state.touch_activity()
         if app.state.session_active:
             if clear_cancel:
                 app.state.clear_cancel()
-                app.state.set_visual_activity("working", detail="", hold_sec=0.0)
+                app.state.set_visual_activity("working", detail=cleaned_task or "", hold_sec=0.0)
+            elif cleaned_task:
+                app.state.set_visual_activity("working", detail=cleaned_task, hold_sec=0.0)
             if guide_only is not None:
                 app.state.set_guide_only(guide_only)
             return False
-        app.state.activate_session(guide_only=guide_only)
+        app.state.activate_session(guide_only=guide_only, task=cleaned_task or None)
         swept = sweep_orphaned_recordings(app, include_temp=True)
         if swept:
             logger.info("Swept %d orphaned recording(s) on session start", len(swept))

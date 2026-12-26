@@ -36,6 +36,7 @@ from ..win32 import (
     window_op,
 )
 from ._common import MouseOps, execute_mouse_op, format_maybe_screenshot, poll_for_change, text_result
+from ._labels import label_sequence_step
 from ._sequence_targets import run_click_ui, run_wait_for_text, run_wait_for_ui
 
 MAX_SEQUENCE_STEPS = 15
@@ -474,7 +475,10 @@ def execute_action_sequence(
     last_op = ""
     last_before_thumb: Any = None
 
-    with app.state.track_working(f"sequence 1/{total}", hold_sec=app.config.working_hold_sec):
+    with app.state.track_working(
+        label_sequence_step(0, total, steps[0]),
+        hold_sec=app.config.working_hold_sec,
+    ):
         for idx, step in enumerate(steps):
             blocked = app.state.guard_action(mutating=(step.op not in NON_MUTATING_OPS))
             if blocked is not None:
@@ -483,7 +487,7 @@ def execute_action_sequence(
                 )
 
             with app.state.track_working(
-                f"step {idx + 1}/{total}: {step.op}",
+                label_sequence_step(idx, total, step),
                 hold_sec=app.config.working_hold_sec,
             ):
                 eff_mon = step.monitor or monitor

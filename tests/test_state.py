@@ -370,7 +370,7 @@ async def test_wait_for_guidance_async_receives_clip() -> None:
     assert res["status"] == "guidance_received"
     assert [c["id"] for c in res["pending_guidance"]] == ["async1"]
     assert state.visual_status()["mode"] == "working"
-    assert state.visual_status()["detail"] == "reading guidance"
+    assert state.visual_status()["detail"] == "Reading guidance"
     assert state.can_record_guidance() is True
 
 
@@ -444,7 +444,7 @@ def test_steering_queued_state_and_drain_notifies_listeners() -> None:
     assert [c["id"] for c in drained] == ["sq1"]
     assert seen == ["working"]
     assert state.visual_status()["mode"] == "working"
-    assert state.visual_status()["detail"] == "reading guidance"
+    assert state.visual_status()["detail"] == "Reading guidance"
 
     # Drain via guard_action
     state.finish_recording(_clip("sq2", "video"))
@@ -532,3 +532,52 @@ def test_guard_guidance_only_waits_and_yields_without_blocking_pause_or_guide_on
     assert [c["id"] for c in blocker2["pending_guidance"]] == ["gg2"]
 
     assert state.guard_guidance_only() is None
+
+
+def test_persistent_task_label_and_thinking_flag() -> None:
+    state = SessionState()
+    state.activate_session(task="Opening Firefox")
+    vs = state.visual_status()
+    assert vs["mode"] == "working"
+    assert vs["task"] == "Opening Firefox"
+    assert vs["detail"] == ""
+    assert vs["thinking"] is True
+
+    with state.track_working("Clicking", hold_sec=0.05):
+        vs_mid = state.visual_status()
+        assert vs_mid["task"] == "Opening Firefox"
+        assert vs_mid["detail"] == "Clicking"
+        assert vs_mid["thinking"] is False
+
+    time.sleep(0.08)
+    vs_after = state.visual_status()
+    assert vs_after["task"] == "Opening Firefox"
+    assert vs_after["detail"] == ""
+    assert vs_after["thinking"] is True
+
+    # Explicit empty working detail clears task label
+    state.set_visual_activity("working", detail="")
+    assert state.visual_status()["task"] == ""
+    assert state.visual_status()["thinking"] is True
+
+    # New clip clears task label
+    state.set_task_label("Checking email")
+    assert state.visual_status()["task"] == "Checking email"
+    state.finish_recording(_clip("clr1", "audio"))
+    assert state.visual_status()["task"] == ""
+
+    # Ready / cancel / deactivate also clear task label
+    state.drain_pending()
+    state.set_task_label("Opening Settings")
+    state.set_visual_activity("ready")
+    assert state.visual_status()["task"] == ""
+
+    state.set_task_label("Opening Notepad")
+    state.cancel_current_task()
+    assert state.visual_status()["task"] == ""
+
+    state.clear_cancel()
+    state.set_task_label("Closing app")
+    state.deactivate_session()
+    assert state.visual_status()["task"] == ""
+    assert state.visual_status()["thinking"] is False

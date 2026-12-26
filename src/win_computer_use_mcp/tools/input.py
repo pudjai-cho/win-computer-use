@@ -26,6 +26,13 @@ from ._common import (
     guard_tool_call,
     text_result,
 )
+from ._labels import (
+    label_clipboard_action,
+    label_keyboard_action,
+    label_mouse_action,
+    label_open_target,
+    label_window_action,
+)
 
 
 def _try_grab_before_thumb(
@@ -72,7 +79,10 @@ def register_input_tools(mcp: MCPServer) -> None:
         before_thumb = None
         diff_rect: dict[str, int] | None = None
 
-        with app.state.track_working(action, hold_sec=app.config.working_hold_sec):
+        with app.state.track_working(
+            label_mouse_action(action, scroll_delta=scroll_delta, scroll_x=scroll_x),
+            hold_sec=app.config.working_hold_sec,
+        ):
             if want_before_thumb:
                 try:
                     _, diff_rect, _ = resolve_capture_rect(monitor=monitor, window_only=window_only)
@@ -145,7 +155,10 @@ def register_input_tools(mcp: MCPServer) -> None:
             return text_result(blocked)
 
         before_thumb = None
-        with app.state.track_working(action, hold_sec=app.config.working_hold_sec):
+        with app.state.track_working(
+            label_keyboard_action(action, keys=keys, repeat=repeat),
+            hold_sec=app.config.working_hold_sec,
+        ):
             if screenshot_after and after_delay_ms > 0:
                 before_thumb = _try_grab_before_thumb(monitor=monitor, window_only=window_only)
             if action == "type":
@@ -196,7 +209,10 @@ def register_input_tools(mcp: MCPServer) -> None:
             if blocked is not None:
                 return text_result(blocked)
             before_thumb = None
-            with app.state.track_working(f"window {action}", hold_sec=app.config.working_hold_sec):
+            with app.state.track_working(
+                label_window_action(action, title=title, process=process, hwnd=hwnd),
+                hold_sec=app.config.working_hold_sec,
+            ):
                 if screenshot_after and after_delay_ms > 0:
                     before_thumb = _try_grab_before_thumb(
                         monitor="active", window_only=window_only, hwnd=hwnd if window_only else None
@@ -237,7 +253,7 @@ def register_input_tools(mcp: MCPServer) -> None:
             blocked = guard_tool_call(app, mutating=True, cleanup_clips=True)
             if blocked is not None:
                 return json_response(blocked)
-            detail = "clipboard set" if action == "set" else "paste"
+            detail = label_clipboard_action(action)
             with app.state.track_working(detail, hold_sec=app.config.working_hold_sec):
                 result = set_clipboard_text(text) if action == "set" else paste_text(text)
         else:
@@ -252,7 +268,10 @@ def register_input_tools(mcp: MCPServer) -> None:
         blocked = guard_tool_call(app, mutating=True, cleanup_clips=True)
         if blocked is not None:
             return json_response(blocked)
-        with app.state.track_working("open", hold_sec=app.config.working_hold_sec):
+        with app.state.track_working(
+            label_open_target(target),
+            hold_sec=app.config.working_hold_sec,
+        ):
             result = win32_open_target(target=target, args=args)
         cleanup_and_attach_pending(result, app)
         return json_response(result)

@@ -22,15 +22,23 @@ from ..win32 import (
     resolve_monitor,
 )
 from ._common import guard_tool_call
+from ._labels import label_highlight
 
 
 def register_session_tools(mcp: MCPServer) -> None:
     @mcp.tool()
-    def start_session(ctx: Context, guide_only: bool = False) -> str:
-        """Start a live session (show border overlay and enable F8/F9/F10/Shift+F10/Ctrl+Shift+F10). Pass `guide_only=True` to block mutating actions."""
+    def start_session(
+        ctx: Context,
+        guide_only: bool = False,
+        task: str = "",
+    ) -> str:
+        """Start a live session (show border overlay and enable F8/F9/F10/Shift+F10/Ctrl+Shift+F10). Pass `guide_only=True` to block mutating actions or `task` to pin a persistent status label (e.g. 'Opening Firefox')."""
         app = get_app(ctx)
         newly_started = ensure_session_active(
-            app, clear_cancel=True, guide_only=bool(guide_only) if guide_only else None
+            app,
+            clear_cancel=True,
+            guide_only=bool(guide_only) if guide_only else None,
+            task=task.strip() or None,
         )
         payload: dict[str, Any] = {
             "ok": True,
@@ -81,7 +89,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         blocked = guard_tool_call(app, cleanup_clips=True, check_guidance=False)
         if blocked is not None:
             return json_response(blocked)
-        with app.state.track_working("waiting", hold_sec=app.config.working_hold_sec):
+        with app.state.track_working("Waiting", hold_sec=app.config.working_hold_sec):
             result = app.state.interruptible_wait(seconds=seconds)
         return json_response(result)
 
@@ -127,7 +135,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         status: Literal["ready", "working", "off"],
         detail: str = "",
     ) -> str:
-        """Set border status: Green ('ready'), Orange ('working'), or hide & deactivate ('off')."""
+        """Set border status: Green ('ready'), Orange ('working', where `detail` pins a persistent high-level task label like 'Opening Firefox' or clears it when empty), or hide & deactivate ('off')."""
         app = get_app(ctx)
         if status == "off":
             return json_response(stop_session_ctrl(app, cleanup_clips=True))
@@ -206,7 +214,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         blocked = guard_tool_call(app)
         if blocked is not None:
             return json_response(blocked)
-        with app.state.track_working("speaking", hold_sec=app.config.working_hold_sec):
+        with app.state.track_working("Speaking", hold_sec=app.config.working_hold_sec):
             ok = app.tts.speak(text=text, rate=rate, interrupt=interrupt)
         payload: dict[str, Any] = {"ok": ok, "spoken": text}
         cleanup_and_attach_pending(payload, app)
@@ -254,7 +262,10 @@ def register_session_tools(mcp: MCPServer) -> None:
             bx = bx - (bw / 2.0)
             by = by - (bh / 2.0)
 
-        with app.state.track_working("highlight", hold_sec=app.config.working_hold_sec):
+        with app.state.track_working(
+            label_highlight(label),
+            hold_sec=app.config.working_hold_sec,
+        ):
             mon = resolve_monitor(monitor)
             px, py = normalized_to_screen(bx, by, mon)
             pw = max(24, round((max(1.0, bw) / 1000.0) * mon["width"]))

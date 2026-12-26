@@ -20,7 +20,7 @@ While active, the click-through screen border + two-part top-center pill (**bold
 | :--- | :--- | :--- |
 | **Green** (`#22C55E` / `#10B981`) | Listening / Stopped / Explicit Ready | `LISTENING`, `STOPPED`, or `READY` · `F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit` |
 | **Teal** (`#14B8A6`) | Guide-Only | Safe mode when idle/listening/stopped: observation, OCR, UIA, highlight, speak, and window focus allowed; mutating actions blocked (`READY · GUIDE ONLY`, `LISTENING · GUIDE ONLY`, or `STOPPED · GUIDE ONLY` · all 5 keys) |
-| **Orange** (`#F97316`) | Working | Antigravity is active or thinking (`WORKING`, `WORKING · <action>`, or `WORKING · GUIDE ONLY · <action>` · `F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit`) — stays Orange throughout the session until `wait_for_guidance()`, `Shift+F10`, `Ctrl+Shift+F10`, `set_status("ready")`, or `stop_session()` |
+| **Orange** (`#F97316`) | Working / Thinking | Shows automatic readable tool labels (`WORKING · Opening Firefox`, `WORKING · Hotkey Ctrl+T`), optional persistent task labels (`WORKING · Opening Firefox · Clicking`), or `THINKING` / `THINKING · GUIDE ONLY` after ~1.5s between tool calls when no task label is pinned · `F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit` |
 | **Violet** (`#8B5CF6`) | Steering Queued | A saved `F8`/`F9` clip is waiting for the agent to read (`STEERING QUEUED` or `STEERING QUEUED (N)`, optional `· GUIDE ONLY` · `F8 Audio · F9 Screen · F10 Pause · Shift+F10 Cancel · Ctrl+Shift+F10 Exit`) |
 | **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | `REC AUDIO <timer>` / `REC SCREEN <timer>` (optional `· PAUSED` and/or `· NO MIC`) · `F8/F9 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit` with OBS-style dB meter bar (peak hold), or `SAVING CLIP...` · `Shift+F10 Cancel · Ctrl+Shift+F10 Exit` |
 | **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` (`PAUSED`, `PAUSED · STEERING QUEUED`, `PAUSED · N CLIPS QUEUED`, or `PAUSED · GUIDE ONLY` · `F10 Resume · F8 Audio · F9 Screen · Shift+F10 Stop · Ctrl+Shift+F10 Exit`) |
@@ -44,14 +44,14 @@ While active, the click-through screen border + two-part top-center pill (**bold
 ### Session & Steering (`tools/session.py`, 11 tools)
 | Tool | Purpose |
 | :--- | :--- |
-| `start_session` | Show screen border overlay and enable global `F8`/`F9`/`F10`/`Shift+F10` hotkeys (optional `guide_only=True`) |
+| `start_session` | Show screen border overlay and enable global `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` hotkeys (optional `guide_only=True`, optional `task="Opening Firefox"`) |
 | `stop_session` | Hide border overlay and highlights, release hotkeys, and clean read clips |
 | `set_guide_only` | Toggle guide-only mode (blocks mutating mouse/keyboard/clipboard-write/launch actions) |
 | `wait` | Interruptible wait (0.05–30s); wakes immediately on pause, stop/cancel, or guidance |
 | `wait_for_guidance` | Block until the user finishes an audio (`.mp3`) or video+audio (`.mp4`) clip; auto-stops session on timeout |
 | `ack_guidance` | Delete delivered `.mp3`/`.mp4` clips immediately after reading them via `read_file` |
 | `get_status` | Strictly read-only status (never drains or deletes clips): session state, `guide_only`, border, hotkeys, monitors, active mic, recent/pending clips |
-| `set_status` | Set screen border to Green (`ready`), Orange (`working`), or hide & deactivate (`off`) |
+| `set_status` | Set screen border to Green (`ready`), Orange (`working`, where `detail` pins a persistent high-level task label like `"Opening Firefox"`), or hide & deactivate (`off`) |
 | `speak` | Non-blocking offline Windows SAPI text-to-speech |
 | `highlight` | Managed click-through highlight box (`x,y,width,height` or `box=[x,y,w,h]`, `centered`, `replace`, `exclude_from_capture`, `clear=True`) with Segoe UI label |
 | `set_paused` | Explicitly set pause state (same state toggled by pause hotkey) |
@@ -99,7 +99,7 @@ Manage or toggle the Antigravity plugin anytime at [Win Computer Use](customizat
 | `WIN_COMPUTER_USE_BORDER_EXCLUDE_CAPTURE` | `1` | Hide status border from screenshots/recordings (`WDA_EXCLUDEFROMCAPTURE`) |
 | `WIN_COMPUTER_USE_CLICK_FEEDBACK` | `1` | Show brief click-through pulse ring on mouse clicks |
 | `WIN_COMPUTER_USE_SILENCE_THRESHOLD_DB` | `-50.0` | Peak dBFS threshold below which recordings are flagged `audio_silent` |
-| `WIN_COMPUTER_USE_WORKING_HOLD_SEC` | `8.0` | Seconds the specific action detail lingers on the Orange `WORKING · <action>` pill before simplifying to `WORKING` |
+| `WIN_COMPUTER_USE_WORKING_HOLD_SEC` | `1.5` | Seconds the automatic action label lingers on the Orange badge before switching to `THINKING` (or back to the pinned task label) |
 | `WIN_COMPUTER_USE_AUTO_START_ON_BOOT` | `0` | Set `1` to show border & hook hotkeys immediately on Antigravity launch |
 | `WIN_COMPUTER_USE_SESSION_IDLE_TIMEOUT_SEC` | `90` | Auto-stop inactive session after N seconds (`0` disables auto-stop) |
 | `WIN_COMPUTER_USE_MIN_HOLD_SEC` | `0.25` | Minimum key hold duration before saving |

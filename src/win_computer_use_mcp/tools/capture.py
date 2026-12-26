@@ -11,6 +11,7 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 from ..app import cleanup_and_attach_pending, get_app, json_response
 from ..media import capture_screenshot
 from ._common import format_maybe_screenshot, guard_tool_call, poll_for_change, text_result
+from ._labels import label_capture_action
 
 
 def register_capture_tools(mcp: MCPServer) -> None:
@@ -31,10 +32,11 @@ def register_capture_tools(mcp: MCPServer) -> None:
         if blocked is not None:
             return text_result(blocked)
         effective_max_w = max_width if max_width > 0 else app.config.screenshot_max_width
-        detail = (
-            "zoom"
-            if region is not None
-            else ("window shot" if (window_only or hwnd) else "screenshot")
+        detail = label_capture_action(
+            "screenshot",
+            window_only=window_only,
+            hwnd=hwnd,
+            region=region,
         )
         with app.state.track_working(detail, hold_sec=app.config.working_hold_sec):
             jpeg_bytes, meta = capture_screenshot(
@@ -71,7 +73,10 @@ def register_capture_tools(mcp: MCPServer) -> None:
         blocked = guard_tool_call(app)
         if blocked is not None:
             return json_response(blocked)
-        with app.state.track_working("ocr", hold_sec=app.config.working_hold_sec):
+        with app.state.track_working(
+            label_capture_action("ocr", query=query),
+            hold_sec=app.config.working_hold_sec,
+        ):
             result = app.ocr.ocr_capture(
                 monitor=monitor,
                 hwnd=hwnd,
@@ -98,7 +103,10 @@ def register_capture_tools(mcp: MCPServer) -> None:
         blocked = guard_tool_call(app)
         if blocked is not None:
             return json_response(blocked)
-        with app.state.track_working("inspect UI", hold_sec=app.config.working_hold_sec):
+        with app.state.track_working(
+            label_capture_action("uia", query=query),
+            hold_sec=app.config.working_hold_sec,
+        ):
             result = app.uia.inspect(
                 monitor=monitor,
                 hwnd=hwnd,
@@ -128,7 +136,10 @@ def register_capture_tools(mcp: MCPServer) -> None:
         if blocked is not None:
             return text_result(blocked)
 
-        with app.state.track_working("waiting for change", hold_sec=app.config.working_hold_sec):
+        with app.state.track_working(
+            label_capture_action("wait_for_change"),
+            hold_sec=app.config.working_hold_sec,
+        ):
             payload, wait_res = poll_for_change(
                 app,
                 timeout_sec=timeout_sec,

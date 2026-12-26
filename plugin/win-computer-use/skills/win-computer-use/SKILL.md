@@ -55,7 +55,8 @@ Whenever `pending_guidance` is non-empty:
 ## Session Lifecycle (Dormant by Default)
 
 On Antigravity startup, the border overlay and global `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` hotkeys stay **OFF**.
-- **Start:** Call `start_session()` (or `start_session(guide_only=True)`) when beginning a session.
+- **Start:** Call `start_session()` (or `start_session(guide_only=True)`, optional `task="Opening Firefox"` to pin a readable task label on the border) when beginning a session.
+- **Task label:** Call `set_status("working", detail="...")` to update the persistent task label as phases change (pass `detail=""` to clear it). Tool calls also automatically show readable action labels (`Opening Firefox`, `Focusing Chrome`, `Clicking "Settings"`, `Hotkey Ctrl+T`, etc.), and the badge switches to `THINKING` between tool calls after ~1.5s when no task label is pinned.
 - **End:** Always call `stop_session()` (or `set_status("off")`) immediately when finishing a desktop task or switching away to coding/chat so the border and highlights disappear and `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` release right away. Pressing `Ctrl+Shift+F10` does this immediately as well. `wait_for_guidance` auto-stops on timeout, and idle sessions auto-stop after 90 seconds.
 
 ## Hotkeys & Screen Border
@@ -63,7 +64,7 @@ On Antigravity startup, the border overlay and global `F8`/`F9`/`F10`/`Shift+F10
 While active, the click-through border + two-part top-center pill (**bold state badge** on the left + dark-slate **active hotkey hints tray** on the right) is excluded from screenshots/recordings:
 - **Green** (`#22C55E` / `#10B981`): Waiting/idle for you — `LISTENING`, `STOPPED`, or explicit `READY` · `F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit`
 - **Teal** (`#14B8A6`): Guide-only mode when idle/listening/stopped (`READY · GUIDE ONLY`, `LISTENING · GUIDE ONLY`, or `STOPPED · GUIDE ONLY` · all 5 keys — mutating actions blocked)
-- **Orange** (`#F97316`): Working (`WORKING`, `WORKING · <action>`, or `WORKING · GUIDE ONLY · <action>` · `F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit`) — stays active throughout the session while Antigravity is working or thinking, until `wait_for_guidance()`, `Shift+F10`, `Ctrl+Shift+F10`, `set_status("ready")`, or `stop_session()`
+- **Orange** (`#F97316`): Working / Thinking (`WORKING · Opening Firefox · Clicking`, `WORKING · Hotkey Ctrl+T`, `WORKING · GUIDE ONLY · ...`, or `THINKING` / `THINKING · GUIDE ONLY` after ~1.5s idle when no task is pinned · `F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit`) — stays active throughout the session until `wait_for_guidance()`, `Shift+F10`, `Ctrl+Shift+F10`, `set_status("ready")`, or `stop_session()`
 - **Violet** (`#8B5CF6`): Steering clip saved & waiting for the agent to read (`STEERING QUEUED` or `STEERING QUEUED (N)`, optional `· GUIDE ONLY` · `F8 Audio · F9 Screen · F10 Pause · Shift+F10 Cancel · Ctrl+Shift+F10 Exit`) — clears automatically as soon as the agent picks up the clip (`reading guidance`)
 - **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`): Recording (`REC AUDIO <timer>` / `REC SCREEN <timer>`, with optional `· PAUSED` and/or `· NO MIC` · `F8/F9 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit`) with live timer & OBS-style green/yellow/red dB meter bar (peak hold), or `SAVING CLIP... · Shift+F10 Cancel · Ctrl+Shift+F10 Exit`
 - **Red** (`#EF4444`): Paused (`PAUSED`, `PAUSED · STEERING QUEUED`, `PAUSED · N CLIPS QUEUED`, or `PAUSED · GUIDE ONLY` · `F10 Resume · F8 Audio · F9 Screen · Shift+F10 Stop · Ctrl+Shift+F10 Exit`)
