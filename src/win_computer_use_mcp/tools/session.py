@@ -27,7 +27,7 @@ from ._common import guard_tool_call
 def register_session_tools(mcp: MCPServer) -> None:
     @mcp.tool()
     def start_session(ctx: Context, guide_only: bool = False) -> str:
-        """Start a live session (show border overlay and enable F8/F9/F10/Shift+F10). Pass `guide_only=True` to block mutating actions."""
+        """Start a live session (show border overlay and enable F8/F9/F10/Shift+F10/Ctrl+Shift+F10). Pass `guide_only=True` to block mutating actions."""
         app = get_app(ctx)
         newly_started = ensure_session_active(
             app, clear_cancel=True, guide_only=bool(guide_only) if guide_only else None
@@ -53,7 +53,7 @@ def register_session_tools(mcp: MCPServer) -> None:
 
     @mcp.tool()
     def stop_session(ctx: Context) -> str:
-        """End the live session: hide border overlay and highlights, release F8/F9/F10/Shift+F10, and clean read clips."""
+        """End the live session: hide border overlay and highlights, release F8/F9/F10/Shift+F10/Ctrl+Shift+F10, and clean read clips."""
         app = get_app(ctx)
         result = stop_session_ctrl(app, cleanup_clips=True)
         return json_response(result)
@@ -93,6 +93,9 @@ def register_session_tools(mcp: MCPServer) -> None:
     ) -> str:
         """Block until the user finishes a toggle/push-to-talk audio (.mp3) or video+audio (.mp4) clip."""
         app = get_app(ctx)
+        ended = app.state.ended_blocker()
+        if ended is not None:
+            return json_response(ended)
         ensure_session_active(app)
         cleanup_read_clips(app)
         result = await app.state.wait_for_guidance_async(
@@ -132,6 +135,10 @@ def register_session_tools(mcp: MCPServer) -> None:
             blocked = app.state.cancel_blocker()
             if blocked is not None:
                 return json_response(blocked)
+        elif status == "ready":
+            ended = app.state.ended_blocker()
+            if ended is not None:
+                return json_response(ended)
         ensure_session_active(app)
         vs = app.state.set_visual_activity(
             status=status,
@@ -150,6 +157,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         kv = app.config.key_video.upper()
         kp = app.config.key_pause.upper()
         ks = app.config.key_stop.upper()
+        ke = app.config.key_exit.upper()
         is_toggle = app.config.recording_mode == "toggle"
         rec_verb = "tap to start/stop recording" if is_toggle else "hold to record"
         payload: dict[str, Any] = {
@@ -176,6 +184,7 @@ def register_session_tools(mcp: MCPServer) -> None:
                     kv: f"{rec_verb} screen + cursor + audio (.mp4)",
                     kp: "tap to pause / resume agent input",
                     ks: "tap to cancel current task and wait for new recording",
+                    ke: "tap to end the session completely (hide border, release hotkeys, stop agent)",
                 },
             },
             "monitor_mode": app.config.monitor_mode,

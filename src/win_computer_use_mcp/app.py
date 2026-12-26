@@ -163,7 +163,12 @@ def ensure_session_active(
         return True
 
 
-def stop_session(app: AppContext, cleanup_clips: bool = True) -> dict[str, Any]:
+def stop_session(
+    app: AppContext,
+    cleanup_clips: bool = True,
+    *,
+    ended_by_user: bool = False,
+) -> dict[str, Any]:
     """Deactivate border overlay, highlights, global hotkeys, and optionally delete read clips."""
     with app._session_lock:
         if app._watchdog_stop is not None:
@@ -174,16 +179,35 @@ def stop_session(app: AppContext, cleanup_clips: bool = True) -> dict[str, Any]:
         if wt is not None and threading.current_thread() is not wt:
             wt.join(timeout=1.0)
 
-        for label, fn in (
-            ("recorder.abort", app.recorder.abort),
-            ("hotkeys.stop", app.hotkeys.stop),
-            ("highlights.clear", app.highlights.clear),
-            (
-                "border.stop",
-                app.border.stop if app.border is not None else (lambda: None),
-            ),
-            ("state.deactivate_session", app.state.deactivate_session),
-        ):
+        steps: list[tuple[str, Any]] = []
+        if ended_by_user:
+            # Flip ended_by_user before aborting recorder so blocked waiters wake with the exit reason.
+            steps.append(
+                (
+                    "state.deactivate_session",
+                    lambda: app.state.deactivate_session(ended_by_user=True),
+                )
+            )
+        steps.extend(
+            [
+                ("recorder.abort", app.recorder.abort),
+                ("hotkeys.stop", app.hotkeys.stop),
+                ("highlights.clear", app.highlights.clear),
+                (
+                    "border.stop",
+                    app.border.stop if app.border is not None else (lambda: None),
+                ),
+            ]
+        )
+        if not ended_by_user:
+            steps.append(
+                (
+                    "state.deactivate_session",
+                    lambda: app.state.deactivate_session(ended_by_user=False),
+                )
+            )
+
+        for label, fn in steps:
             try:
                 fn()
             except Exception:
@@ -201,8 +225,11 @@ def stop_session(app: AppContext, cleanup_clips: bool = True) -> dict[str, Any]:
                     seen.add(key)
                     deleted.append(p)
 
-        logger.info("WinComputerUse session stopped (dormant)")
-        return {"ok": True, "session_active": False, "deleted": deleted}
+        logger.info("WinComputerUse session stopped (dormant, ended_by_user=%s)", ended_by_user)
+        payload: dict[str, Any] = {"ok": True, "session_active": False, "deleted": deleted}
+        if ended_by_user:
+            payload["ended_by_user"] = True
+        return payload
 
 
 def attach_pending(payload: dict[str, Any], state: SessionState) -> dict[str, Any]:

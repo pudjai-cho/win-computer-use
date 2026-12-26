@@ -1,6 +1,6 @@
 ---
 name: win-computer-use
-description: Live Windows 11 computer-use loop with toggle F8 (audio .mp3) and F9 (screen+audio .mp4) steering, F10 pause, Shift+F10 stop/cancel, offline WinRT OCR, deep UIA, guide-only mode, live mic meter border, TTS, and managed click-through highlights. Activate when the user wants desktop control, real-time guided computer use, or finding/pointing at Windows UI elements.
+description: Live Windows 11 computer-use loop with toggle F8 (audio .mp3) and F9 (screen+audio .mp4) steering, F10 pause, Shift+F10 stop/cancel, Ctrl+Shift+F10 exit, offline WinRT OCR, deep UIA, guide-only mode, live mic meter border, TTS, and managed click-through highlights. Activate when the user wants desktop control, real-time guided computer use, or finding/pointing at Windows UI elements.
 ---
 
 # Win Computer Use — Live Desktop Control Loop
@@ -54,22 +54,23 @@ Whenever `pending_guidance` is non-empty:
 
 ## Session Lifecycle (Dormant by Default)
 
-On Antigravity startup, the border overlay and global `F8`/`F9`/`F10`/`Shift+F10` hotkeys stay **OFF**.
+On Antigravity startup, the border overlay and global `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` hotkeys stay **OFF**.
 - **Start:** Call `start_session()` (or `start_session(guide_only=True)`) when beginning a session.
-- **End:** Always call `stop_session()` (or `set_status("off")`) immediately when finishing a desktop task or switching away to coding/chat so the border and highlights disappear and `F8`/`F9`/`F10`/`Shift+F10` release right away. `wait_for_guidance` auto-stops on timeout, and idle sessions auto-stop after 90 seconds.
+- **End:** Always call `stop_session()` (or `set_status("off")`) immediately when finishing a desktop task or switching away to coding/chat so the border and highlights disappear and `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` release right away. Pressing `Ctrl+Shift+F10` does this immediately as well. `wait_for_guidance` auto-stops on timeout, and idle sessions auto-stop after 90 seconds.
 
 ## Hotkeys & Screen Border
 
 While active, the click-through border + pill is excluded from screenshots/recordings:
-- **Green** (`#22C55E` / `#10B981`): Only when waiting/idle for you — shows all 4 keys: `LISTENING · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop` (`wait_for_guidance`), `STOPPED · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop` (`Shift+F10`), or explicit `READY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop` (`set_status("ready")`)
-- **Teal** (`#14B8A6`): Guide-only mode when listening/ready (`GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop` / `LISTENING · GUIDE ONLY · ...` — mutating actions blocked)
-- **Orange** (`#F97316`): Working (`WORKING · F10 Pause · Shift+F10 Stop`, with optional `<action>` or `GUIDE ONLY` prefix) — stays active throughout the session while Antigravity is working or thinking, until `wait_for_guidance()`, `Shift+F10`, `set_status("ready")`, or `stop_session()`
-- **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`): Recording (`REC AUDIO <timer> · F8 Done · Shift+F10 Cancel` / `REC SCREEN <timer> · F9 Done · Shift+F10 Cancel`) with live timer & OBS-style green/yellow/red dB meter bar (peak hold, or `NO MIC`), or `SAVING CLIP... · Shift+F10 Cancel`
-- **Red** (`#EF4444`): Paused (`PAUSED · F10 Resume · Shift+F10 Stop`)
+- **Green** (`#22C55E` / `#10B981`): Only when waiting/idle for you — shows all 5 keys: `LISTENING · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit` (`wait_for_guidance`), `STOPPED · ...` (`Shift+F10`), or explicit `READY · ...` (`set_status("ready")`)
+- **Teal** (`#14B8A6`): Guide-only mode when listening/ready (`GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit` / `LISTENING · GUIDE ONLY · ...` — mutating actions blocked)
+- **Orange** (`#F97316`): Working (`WORKING · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit`, with optional `<action>` or `GUIDE ONLY` prefix) — stays active throughout the session while Antigravity is working or thinking, until `wait_for_guidance()`, `Shift+F10`, `Ctrl+Shift+F10`, `set_status("ready")`, or `stop_session()`
+- **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`): Recording (`REC AUDIO <timer> · F8 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit` / `REC SCREEN <timer> · F9 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit`) with live timer & OBS-style green/yellow/red dB meter bar (peak hold, or `NO MIC`), or `SAVING CLIP... · Shift+F10 Cancel · Ctrl+Shift+F10 Exit`
+- **Red** (`#EF4444`): Paused (`PAUSED · F10 Resume · Shift+F10 Stop · Ctrl+Shift+F10 Exit`)
 
 - **Tap `F8`** (`WIN_COMPUTER_USE_KEY_AUDIO`): Toggle audio recording → `.mp3` *(only active when the border is Green: `LISTENING`, `STOPPED`, or explicit `READY`; passes through normally while Orange `WORKING`)*
 - **Tap `F9`** (`WIN_COMPUTER_USE_KEY_VIDEO`): Toggle screen + cursor + audio recording → `.mp4` *(only active when the border is Green; passes through normally while Orange `WORKING`)*
 - **Tap `F10`** (`WIN_COMPUTER_USE_KEY_PAUSE`): Pause / resume agent input *(always active during a session, including while Orange `WORKING`)*
 - **Tap `Shift+F10`** (`WIN_COMPUTER_USE_KEY_STOP`): Stop / cancel current task and in-flight recordings, switching to Green `STOPPED` so you can tap `F8`/`F9` to record mid-task *(always active during a session)*
+- **Tap `Ctrl+Shift+F10`** (`WIN_COMPUTER_USE_KEY_EXIT`): Exit — ends the session completely (hides border, clears highlights, releases all hotkeys, aborts recordings, cleans up clips, and stops the agent) *(always active during a session)*
 
-If any tool returns `reason: "cancelled_by_user"`, abandon the previous task immediately and call `wait_for_guidance()`. If any tool returns `reason: "paused_by_user_f10"`, stop acting immediately and wait for the user to resume (never call `set_paused(false)` unless explicitly asked).
+If any tool returns `reason: "session_ended_by_user"` or `status: "session_ended_by_user"`, stop completely and do **NOT** call `wait_for_guidance()` or any desktop tool again until the user asks to start a new session in chat. If any tool returns `reason: "cancelled_by_user"`, abandon the previous task immediately and call `wait_for_guidance()`. If any tool returns `reason: "paused_by_user_f10"`, stop acting immediately and wait for the user to resume (never call `set_paused(false)` unless explicitly asked).

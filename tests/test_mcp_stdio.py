@@ -76,6 +76,7 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             assert status_data["auto_delete_after_read"] is True
             assert "F8" in status_data["hotkeys"]["bindings"]
             assert "SHIFT+F10" in status_data["hotkeys"]["bindings"]
+            assert "CTRL+SHIFT+F10" in status_data["hotkeys"]["bindings"]
             assert status_data["hotkeys"]["recording_mode"] == "toggle"
             assert not old_mp3.exists() and not old_mp4.exists() and not stale_tmp.exists()
 

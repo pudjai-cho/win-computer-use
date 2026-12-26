@@ -18,7 +18,9 @@ def _make_manager(
     key_video: str = "f9",
     key_pause: str = "f10",
     key_stop: str = "shift+f10",
+    key_exit: str = "ctrl+shift+f10",
     on_stop=None,
+    on_exit=None,
 ) -> tuple[HotkeyManager, MagicMock, SessionState]:
     rec_dir = tmp_path / "recordings"
     rec_dir.mkdir(parents=True, exist_ok=True)
@@ -32,12 +34,15 @@ def _make_manager(
         key_video=key_video,
         key_pause=key_pause,
         key_stop=key_stop,
+        key_exit=key_exit,
         recording_mode=recording_mode,
     )
     state = SessionState()
     state.activate_session()
     recorder = MagicMock()
-    mgr = HotkeyManager(recorder=recorder, state=state, config=cfg, on_stop=on_stop)
+    mgr = HotkeyManager(
+        recorder=recorder, state=state, config=cfg, on_stop=on_stop, on_exit=on_exit
+    )
     return mgr, recorder, state
 
 
@@ -54,6 +59,7 @@ def test_parse_hotkey_spec_single_combo_and_fallback() -> None:
 
 def test_match_binding_disambiguates_modifiers_and_custom_stop(tmp_path: Path) -> None:
     mgr, _rec, _state = _make_manager(tmp_path)
+    assert mgr._match_binding(0x79, frozenset({"ctrl", "shift"})) == "exit"
     assert mgr._match_binding(0x79, frozenset({"shift"})) == "stop"
     assert mgr._match_binding(0x79, frozenset()) == "pause"
     assert mgr._match_binding(0x77, frozenset()) == "audio"
@@ -63,6 +69,7 @@ def test_match_binding_disambiguates_modifiers_and_custom_stop(tmp_path: Path) -
     mgr_f12, _rec2, _state2 = _make_manager(tmp_path, key_stop="f12")
     assert mgr_f12._match_binding(0x7B, frozenset()) == "stop"
     assert mgr_f12._match_binding(0x79, frozenset()) == "pause"
+    assert mgr_f12._match_binding(0x79, frozenset({"ctrl", "shift"})) == "exit"
 
 
 def test_toggle_mode_starts_stops_and_does_not_hijack_other_mode(tmp_path: Path) -> None:
@@ -97,12 +104,13 @@ def test_hold_mode_down_starts_and_up_stops(tmp_path: Path) -> None:
 def test_recording_hotkeys_gated_to_listening_ready_or_stopped(tmp_path: Path) -> None:
     mgr, recorder, state = _make_manager(tmp_path, recording_mode="toggle")
 
-    # Orange working state: F8/F9 pass through, F10 and Shift+F10 stay intercepted.
+    # Orange working state: F8/F9 pass through, F10, Shift+F10, and Ctrl+Shift+F10 stay intercepted.
     assert state.visual_status()["mode"] == "working"
     assert mgr.should_intercept_action("audio") is False
     assert mgr.should_intercept_action("video") is False
     assert mgr.should_intercept_action("pause") is True
     assert mgr.should_intercept_action("stop") is True
+    assert mgr.should_intercept_action("exit") is True
 
     mgr._handle_command("toggle", "audio")
     mgr._handle_command("down", "audio")
@@ -132,10 +140,12 @@ def test_recording_hotkeys_gated_to_listening_ready_or_stopped(tmp_path: Path) -
     state.set_visual_activity("ready")
     assert mgr.should_intercept_action("audio") is True
     assert mgr.should_intercept_action("video") is True
+    assert mgr.should_intercept_action("exit") is True
 
-    # Paused state blocks starting new recordings.
+    # Paused state blocks starting new recordings, but exit stays intercepted.
     state.set_paused(True)
     assert mgr.should_intercept_action("audio") is False
+    assert mgr.should_intercept_action("exit") is True
     state.set_paused(False)
 
     # Active hold recording can always be released to stop.
@@ -174,6 +184,59 @@ def test_stop_command_aborts_cancels_deletes_pending_and_keeps_session_active(
     assert state.pending_count() == 0
     assert not clip_path.exists()
     assert state.visual_status()["mode"] == "stopped"
+
+
+def test_exit_command_invokes_callback_or_deactivates_state(tmp_path: Path) -> None:
+    exited_cb = MagicMock()
+    mgr, recorder, state = _make_manager(tmp_path, on_exit=exited_cb)
+    mgr._handle_command("down", "exit")
+    exited_cb.assert_called_once_with()
+    assert state.session_active is True  # delegated to callback
+    recorder.abort.assert_not_called()
+
+    mgr_no_cb, rec_no_cb, st_no_cb = _make_manager(tmp_path)
+    st_no_cb.finish_recording(
+        GuidanceClip(
+            id="e1",
+            kind="audio",
+            path=str((tmp_path / "recordings" / "exit.mp3").resolve()),
+            duration_sec=1.0,
+            created_at="2026-12-25T12:00:00+00:00",
+        )
+    )
+    mgr_no_cb._handle_command("down", "exit")
+    assert st_no_cb.session_active is False
+    assert st_no_cb.ended_by_user is True
+    assert st_no_cb.pending_count() == 0
+    rec_no_cb.abort.assert_called_once_with()
+
+
+def test_exit_self_stop_from_worker_allows_clean_restart(tmp_path: Path) -> None:
+    import threading
+
+    done = threading.Event()
+    mgr_box: list[HotkeyManager] = []
+
+    def _on_exit() -> None:
+        mgr_box[0].stop()
+        done.set()
+
+    mgr, _recorder, _state = _make_manager(tmp_path, on_exit=_on_exit)
+    mgr_box.append(mgr)
+
+    assert mgr.start() is True
+    mgr._cmd_queue.put_nowait(("down", "exit"))
+    assert done.wait(timeout=2.0) is True
+    deadline = threading.Event()
+    deadline.wait(0.05)
+    assert mgr.is_running is False
+    assert mgr._hook_handle == 0
+
+    # Restart cleanly after self-stop from worker thread.
+    assert mgr.start() is True
+    assert mgr.is_running is True
+    mgr.stop()
+    assert mgr.is_running is False
 
 
 def test_hotkey_manager_start_and_stop_cleans_up_threads_and_hook(tmp_path: Path) -> None:

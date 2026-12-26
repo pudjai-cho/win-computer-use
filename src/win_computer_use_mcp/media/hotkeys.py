@@ -1,4 +1,4 @@
-"""Configurable Win32 WH_KEYBOARD_LL global hotkey daemon (F8/F9/F10/Shift+F10)."""
+"""Configurable Win32 WH_KEYBOARD_LL global hotkey daemon (F8/F9/F10/Shift+F10/Ctrl+Shift+F10)."""
 
 from __future__ import annotations
 
@@ -113,7 +113,7 @@ def _get_active_modifiers(user32: object) -> frozenset[str]:
 
 
 class HotkeyManager:
-    """Listens globally for audio, video+audio, pause/resume, and stop/cancel hotkeys."""
+    """Listens globally for audio, video+audio, pause/resume, stop/cancel, and exit hotkeys."""
 
     def __init__(
         self,
@@ -121,29 +121,36 @@ class HotkeyManager:
         state: SessionState,
         config: ComputerUseConfig,
         on_stop: Callable[[], None] | None = None,
+        on_exit: Callable[[], None] | None = None,
     ) -> None:
         self.recorder = recorder
         self.state = state
         self.config = config
         self._on_stop = on_stop
+        self._on_exit = on_exit
 
         self.spec_audio = parse_hotkey_spec(config.key_audio, 0x77)  # F8
         self.spec_video = parse_hotkey_spec(config.key_video, 0x78)  # F9
         self.spec_pause = parse_hotkey_spec(config.key_pause, 0x79)  # F10
         self.spec_stop = parse_hotkey_spec(config.key_stop, 0x79, frozenset({"shift"}))  # Shift+F10
+        self.spec_exit = parse_hotkey_spec(
+            config.key_exit, 0x79, frozenset({"ctrl", "shift"})
+        )  # Ctrl+Shift+F10
 
         self.vk_audio = self.spec_audio.vk
         self.vk_video = self.spec_video.vk
         self.vk_pause = self.spec_pause.vk
         self.vk_stop = self.spec_stop.vk
+        self.vk_exit = self.spec_exit.vk
 
-        # Sort most-specific modifier combos first so Shift+F10 wins over bare F10.
+        # Sort most-specific modifier combos first so Ctrl+Shift+F10 > Shift+F10 > F10.
         self._bindings: list[tuple[str, HotkeySpec]] = sorted(
             [
                 ("audio", self.spec_audio),
                 ("video", self.spec_video),
                 ("pause", self.spec_pause),
                 ("stop", self.spec_stop),
+                ("exit", self.spec_exit),
             ],
             key=lambda item: len(item[1].modifiers),
             reverse=True,
@@ -191,13 +198,15 @@ class HotkeyManager:
         self._ready.clear()
         self._stop_requested.clear()
         self._startup_error = None
-        self._cmd_queue = queue.Queue()
+        cmd_queue: queue.Queue[tuple[str, str] | None] = queue.Queue()
+        self._cmd_queue = cmd_queue
         self._held_ptt = None
         self._active_down.clear()
         self._hook_thread_id = 0
         self._hook_handle = 0
         self._worker_thread = threading.Thread(
             target=self._command_worker,
+            args=(cmd_queue,),
             daemon=True,
             name="wcu-hotkey-worker",
         )
@@ -251,10 +260,21 @@ class HotkeyManager:
             )
             if self._on_stop is not None:
                 self._on_stop()
+        elif action == "exit" and event == "down":
+            play_beep("exited", self.config.beeps_enabled)
+            logger.info("WinComputerUse ended session (%s)", self.config.key_exit.upper())
+            if self._on_exit is not None:
+                self._on_exit()
+            else:
+                self.state.deactivate_session(ended_by_user=True)
+                self.recorder.abort()
 
-    def _command_worker(self) -> None:
+    def _command_worker(
+        self,
+        cmd_queue: queue.Queue[tuple[str, str] | None],
+    ) -> None:
         while True:
-            item = self._cmd_queue.get()
+            item = cmd_queue.get()
             if item is None:
                 break
             event, action = item
@@ -310,7 +330,7 @@ class HotkeyManager:
                                 elif self._held_ptt is None:
                                     self._held_ptt = action
                                     self._cmd_queue.put_nowait(("down", action))
-                            elif action == "stop":
+                            elif action in ("stop", "exit"):
                                 self._held_ptt = None
                                 self._cmd_queue.put_nowait(("down", action))
                             else:
@@ -346,12 +366,13 @@ class HotkeyManager:
             self._ready.set()
             return
         logger.info(
-            "Global hotkeys registered (%s mode): %s=audio, %s=video+audio, %s=pause/resume, %s=stop/cancel",
+            "Global hotkeys registered (%s mode): %s=audio, %s=video+audio, %s=pause/resume, %s=stop/cancel, %s=exit",
             self.config.recording_mode,
             self.config.key_audio.upper(),
             self.config.key_video.upper(),
             self.config.key_pause.upper(),
             self.config.key_stop.upper(),
+            self.config.key_exit.upper(),
         )
         self._ready.set()
         try:

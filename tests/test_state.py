@@ -372,3 +372,56 @@ async def test_wait_for_guidance_async_receives_clip() -> None:
     assert state.visual_status()["mode"] == "working"
     assert state.visual_status()["detail"] == "reading guidance"
     assert state.can_record_guidance() is False
+
+
+def test_deactivate_ended_by_user_blocks_actions_and_wakes_waiters() -> None:
+    state = SessionState()
+    state.activate_session()
+    state.finish_recording(_clip("end1", "audio"))
+
+    assert state.deactivate_session(ended_by_user=True) is True
+    assert state.session_active is False
+    assert state.ended_by_user is True
+    assert state.snapshot()["ended_by_user"] is True
+    assert state.pending_count() == 0
+    assert state.should_stop_input() is True
+
+    for blocker in (state.ended_blocker(), state.cancel_blocker(), state.guard_action()):
+        assert blocker is not None
+        assert blocker["blocked"] is True
+        assert blocker["ended_by_user"] is True
+        assert blocker["session_active"] is False
+        assert blocker["reason"] == "session_ended_by_user"
+
+    wait_res = state.interruptible_wait(seconds=1.0)
+    assert wait_res["status"] == "session_ended_by_user"
+    assert wait_res["ended_by_user"] is True
+    assert wait_res["session_active"] is False
+
+    guided_sync = state.wait_for_guidance(timeout_sec=1.0)
+    assert guided_sync["status"] == "session_ended_by_user"
+    assert guided_sync["ended_by_user"] is True
+    assert guided_sync["session_active"] is False
+
+    assert state.activate_session() is True
+    assert state.ended_by_user is False
+    assert state.ended_blocker() is None
+    assert state.cancel_blocker() is None
+    assert state.guard_action() is None
+
+
+@pytest.mark.asyncio
+async def test_wait_for_guidance_async_wakes_on_ended_by_user() -> None:
+    state = SessionState()
+    state.activate_session()
+
+    task = asyncio.create_task(state.wait_for_guidance_async(timeout_sec=5.0))
+    deadline = time.monotonic() + 1.0
+    while state.visual_status()["mode"] != "listening" and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+
+    state.deactivate_session(ended_by_user=True)
+    res = await asyncio.wait_for(task, timeout=1.0)
+    assert res["status"] == "session_ended_by_user"
+    assert res["ended_by_user"] is True
+    assert res["session_active"] is False

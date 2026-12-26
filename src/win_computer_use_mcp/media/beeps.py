@@ -15,6 +15,7 @@ _PATTERNS: dict[str, list[tuple[int, int]]] = {
     "paused": [(440, 120)],
     "resumed": [(784, 120)],
     "stopped": [(587, 90), (392, 140)],
+    "exited": [(523, 70), (392, 70), (262, 130)],
 }
 
 

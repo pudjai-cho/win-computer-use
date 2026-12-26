@@ -163,7 +163,15 @@ def _interrupt_payload(
     stopped_at: int,
 ) -> dict[str, Any]:
     status = str(wait_res.get("status", "interrupted"))
-    if status == "cancelled_by_user":
+    if status == "session_ended_by_user":
+        reason = "session_ended_by_user"
+        message = (
+            "User pressed the Exit hotkey (Ctrl+Shift+F10) to end the session completely "
+            "(border hidden and hotkeys released). Stop completely and do NOT call "
+            "wait_for_guidance() or any desktop tool again until the user asks to start "
+            "a new session in chat."
+        )
+    elif status == "cancelled_by_user":
         reason = "cancelled_by_user"
         message = (
             "User pressed the Stop hotkey (Shift+F10) to cancel all current tasks. "
@@ -194,7 +202,11 @@ def _interrupt_payload(
         "results": results,
         "pending_guidance": wait_res.get("pending_guidance", []),
     }
-    if reason == "cancelled_by_user":
+    if reason == "session_ended_by_user":
+        payload["cancelled"] = True
+        payload["ended_by_user"] = True
+        payload["session_active"] = False
+    elif reason == "cancelled_by_user":
         payload["cancelled"] = True
     if wait_res.get("instruction"):
         payload["instruction"] = wait_res["instruction"]
@@ -223,6 +235,9 @@ def _blocked_payload(
     }
     if blocked.get("cancelled"):
         payload["cancelled"] = True
+    if blocked.get("ended_by_user"):
+        payload["ended_by_user"] = True
+        payload["session_active"] = False
     return payload
 
 

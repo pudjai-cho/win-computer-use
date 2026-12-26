@@ -66,6 +66,7 @@ class ComputerUseConfig:
     key_video: str = "f9"
     key_pause: str = "f10"
     key_stop: str = "shift+f10"
+    key_exit: str = "ctrl+shift+f10"
     recording_mode: str = "toggle"
     auto_delete_after_read: bool = True
     auto_delete_grace_sec: float = 10.0
@@ -118,6 +119,7 @@ class ComputerUseConfig:
             key_video=(os.environ.get("WIN_COMPUTER_USE_KEY_VIDEO") or "f9").strip().lower(),
             key_pause=(os.environ.get("WIN_COMPUTER_USE_KEY_PAUSE") or "f10").strip().lower(),
             key_stop=(os.environ.get("WIN_COMPUTER_USE_KEY_STOP") or "shift+f10").strip().lower(),
+            key_exit=(os.environ.get("WIN_COMPUTER_USE_KEY_EXIT") or "ctrl+shift+f10").strip().lower(),
             recording_mode=recording_mode,
             auto_delete_after_read=_parse_bool(
                 os.environ.get("WIN_COMPUTER_USE_AUTO_DELETE_AFTER_READ"), True

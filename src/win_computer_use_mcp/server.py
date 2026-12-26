@@ -31,7 +31,15 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
     config = ComputerUseConfig.from_env()
     state = SessionState()
     recorder = MediaRecorder(config=config, state=state)
-    hotkeys = HotkeyManager(recorder=recorder, state=state, config=config)
+    app_ref: list[AppContext] = []
+
+    def _on_exit_hotkey() -> None:
+        if app_ref:
+            stop_session(app_ref[0], cleanup_clips=True, ended_by_user=True)
+
+    hotkeys = HotkeyManager(
+        recorder=recorder, state=state, config=config, on_exit=_on_exit_hotkey
+    )
     tts = WindowsTTS()
     uia = WindowsUIA()
     ocr = WindowsOCR()
@@ -53,6 +61,7 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
         highlights=highlights,
         border=border,
     )
+    app_ref.append(app)
     swept = sweep_orphaned_recordings(app, include_temp=True)
     if swept:
         logger.info("Swept %d orphaned recording(s) on startup", len(swept))

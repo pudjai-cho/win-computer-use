@@ -105,6 +105,7 @@ def resolve_border_appearance(
     key_video: str = "F9",
     key_pause: str = "F10",
     key_stop: str = "Shift+F10",
+    key_exit: str = "Ctrl+Shift+F10",
 ) -> BorderAppearance:
     """Map current visual status to screen border color, thickness, pill label, and mic meter."""
     mode = str(visual_status.get("mode") or "ready")
@@ -114,9 +115,10 @@ def resolve_border_appearance(
     kv = _format_hotkey_label(key_video)
     kp = _format_hotkey_label(key_pause)
     ks = _format_hotkey_label(key_stop)
-    all_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {ks} Stop"
-    working_hints = f"{kp} Pause · {ks} Stop"
-    paused_hints = f"{kp} Resume · {ks} Stop"
+    ke = _format_hotkey_label(key_exit)
+    all_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {ks} Stop · {ke} Exit"
+    working_hints = f"{kp} Pause · {ks} Stop · {ke} Exit"
+    paused_hints = f"{kp} Resume · {ks} Stop · {ke} Exit"
 
     if mode == "inactive":
         return BorderAppearance("inactive", "#22C55E", 0, "")
@@ -130,7 +132,7 @@ def resolve_border_appearance(
         timer = _format_mmss(elapsed)
         rec_key = ka if mode == "recording_audio" else kv
         rec_kind = "AUDIO" if mode == "recording_audio" else "SCREEN"
-        rec_hints = f"{rec_key} Done · {ks} Cancel"
+        rec_hints = f"{rec_key} Done · {ks} Cancel · {ke} Exit"
         prefix = f"REC {rec_kind} {timer}"
         label = (
             f"{prefix} · NO MIC · {rec_hints}"
@@ -148,7 +150,7 @@ def resolve_border_appearance(
             mic_no_signal=no_mic,
         )
     if mode == "encoding":
-        return BorderAppearance(mode, "#2563EB", 6, f"SAVING CLIP... · {ks} Cancel")
+        return BorderAppearance(mode, "#2563EB", 6, f"SAVING CLIP... · {ks} Cancel · {ke} Exit")
     if mode == "paused":
         return BorderAppearance(mode, "#EF4444", 7, f"PAUSED · {paused_hints}")
     if mode == "listening":
@@ -360,6 +362,7 @@ class StatusBorderOverlay:
             key_video=self.config.key_video,
             key_pause=self.config.key_pause,
             key_stop=self.config.key_stop,
+            key_exit=self.config.key_exit,
         )
 
     def start(self) -> bool:

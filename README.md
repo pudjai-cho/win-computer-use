@@ -6,22 +6,23 @@ A modular, Windows 11-native computer-use MCP server for Antigravity with offlin
 - **Tap `F9`** *(configurable, toggle by default)*: Tap once to start recording screen (monitor under cursor, live cursor + click rings) + mic → `.mp4` (H.264 + 44.1 kHz AAC, 5 FPS, max 1280px wide, wall-clock paced with no `-shortest` audio truncation), tap again to stop & save *(active when the border is Green; passes through normally while Orange `WORKING`)*
 - **Tap `F10`** *(configurable)*: Emergency **Pause / Resume** all agent input *(always active during a session)*
 - **Tap `Shift+F10`** *(configurable)*: **Stop / Cancel** all current tasks & in-flight recordings, switching to Green `STOPPED` so you can record a new `F8`/`F9` clip mid-task *(always active during a session)*
+- **Tap `Ctrl+Shift+F10`** *(configurable)*: **Exit** — ends the session completely (hides the border, clears highlights, releases all hotkeys, aborts recordings, cleans up clips, and stops the agent until a new session is started) *(always active during a session)*
 
 Every recording tracks peak/RMS dBFS levels, shows a live elapsed timer + OBS-style green/yellow/red dB meter bar with peak hold (or `NO MIC`) on the recording border pill, plays a `silent_warning` cue if silent, and attaches `audio_peak_db`, `audio_rms_db`, and `audio_silent` metadata to the clip.
 
 ## Screen Border Status Overlay (Active Only During a Session)
 
-On Antigravity boot, `win-computer-use` stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10`/`Shift+F10` are **not** hooked until a session starts (`start_session` or any active desktop/steering tool). Calling `stop_session()` / `set_status("off")`, timing out in `wait_for_guidance`, or staying idle for 90 seconds hides the border, clears highlights, and releases the hotkeys.
+On Antigravity boot, `win-computer-use` stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` are **not** hooked until a session starts (`start_session` or any active desktop/steering tool). Calling `stop_session()` / `set_status("off")`, pressing `Ctrl+Shift+F10`, timing out in `wait_for_guidance`, or staying idle for 90 seconds hides the border, clears highlights, and releases the hotkeys.
 
 While active, the click-through screen border + compact top-center pill displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
 
 | Color | State | Meaning |
 | :--- | :--- | :--- |
-| **Green** (`#22C55E` / `#10B981`) | Listening / Stopped / Explicit Ready | Shows all 4 keys: `LISTENING · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop`, `STOPPED · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop`, or `READY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop` |
-| **Teal** (`#14B8A6`) | Guide-Only | Safe mode when listening/ready: observation, OCR, UIA, highlight, speak, and window focus allowed; mutating actions blocked (`GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop` / `LISTENING · GUIDE ONLY · ...`) |
-| **Orange** (`#F97316`) | Working | Antigravity is active or thinking (`WORKING · F10 Pause · Shift+F10 Stop`, with optional `<action>` or `GUIDE ONLY` prefix) — stays Orange throughout the session until `wait_for_guidance()`, `Shift+F10`, `set_status("ready")`, or `stop_session()` |
-| **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | Recording `REC AUDIO <timer> · F8 Done · Shift+F10 Cancel` / `REC SCREEN <timer> · F9 Done · Shift+F10 Cancel` with OBS-style dB meter bar (peak hold or `NO MIC`), or `SAVING CLIP... · Shift+F10 Cancel` |
-| **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` (`PAUSED · F10 Resume · Shift+F10 Stop`) |
+| **Green** (`#22C55E` / `#10B981`) | Listening / Stopped / Explicit Ready | Shows all 5 keys: `LISTENING · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit`, `STOPPED · ...`, or `READY · ...` |
+| **Teal** (`#14B8A6`) | Guide-Only | Safe mode when listening/ready: observation, OCR, UIA, highlight, speak, and window focus allowed; mutating actions blocked (`GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit` / `LISTENING · GUIDE ONLY · ...`) |
+| **Orange** (`#F97316`) | Working | Antigravity is active or thinking (`WORKING · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit`, with optional `<action>` or `GUIDE ONLY` prefix) — stays Orange throughout the session until `wait_for_guidance()`, `Shift+F10`, `Ctrl+Shift+F10`, `set_status("ready")`, or `stop_session()` |
+| **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | Recording `REC AUDIO <timer> · F8 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit` / `REC SCREEN <timer> · F9 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit` with OBS-style dB meter bar (peak hold or `NO MIC`), or `SAVING CLIP... · Shift+F10 Cancel · Ctrl+Shift+F10 Exit` |
+| **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` (`PAUSED · F10 Resume · Shift+F10 Stop · Ctrl+Shift+F10 Exit`) |
 
 ## Tools (21 total)
 
@@ -84,6 +85,7 @@ Manage or toggle the Antigravity plugin anytime at [Win Computer Use](customizat
 | `WIN_COMPUTER_USE_KEY_VIDEO` | `f9` | Screen+audio recording hotkey |
 | `WIN_COMPUTER_USE_KEY_PAUSE` | `f10` | Pause/resume toggle hotkey |
 | `WIN_COMPUTER_USE_KEY_STOP` | `shift+f10` | Cancel current task & wait for a new recording hotkey |
+| `WIN_COMPUTER_USE_KEY_EXIT` | `ctrl+shift+f10` | End the session completely (hide border, release hotkeys, stop agent) |
 | `WIN_COMPUTER_USE_RECORDING_MODE` | `toggle` | `toggle` (tap once to start, tap again to stop) or `hold` (push-to-talk) |
 | `WIN_COMPUTER_USE_VIDEO_FPS` | `5` | Capture FPS for video clips |
 | `WIN_COMPUTER_USE_VIDEO_MAX_WIDTH` | `1280` | Max width in pixels for video clips |

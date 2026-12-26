@@ -26,14 +26,16 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     ready = resolve_border_appearance({"mode": "ready"})
     assert (
         ready.color_hex == "#22C55E"
-        and ready.label == "READY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop"
+        and ready.label
+        == "READY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
     assert ready.mic_level is None and ready.mic_peak is None and ready.mic_no_signal is False
 
     guide = resolve_border_appearance({"mode": "ready", "guide_only": True})
     assert (
         guide.color_hex == "#14B8A6"
-        and guide.label == "GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop"
+        and guide.label
+        == "GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     listening = resolve_border_appearance(
@@ -42,32 +44,39 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
         key_video="f7",
         key_pause="f11",
         key_stop="ctrl+alt+f12",
+        key_exit="ctrl+alt+q",
     )
-    assert listening.label == "LISTENING · F6 Audio · F7 Screen · F11 Pause · Ctrl+Alt+F12 Stop"
+    assert (
+        listening.label
+        == "LISTENING · F6 Audio · F7 Screen · F11 Pause · Ctrl+Alt+F12 Stop · Ctrl+Alt+Q Exit"
+    )
 
     listening_guide = resolve_border_appearance({"mode": "listening", "guide_only": True})
     assert (
         listening_guide.label
-        == "LISTENING · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop"
+        == "LISTENING · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
         and listening_guide.color_hex == "#14B8A6"
     )
 
     stopped = resolve_border_appearance({"mode": "stopped"})
     assert (
         stopped.color_hex == "#22C55E"
-        and stopped.label == "STOPPED · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop"
+        and stopped.label
+        == "STOPPED · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working = resolve_border_appearance({"mode": "working", "detail": "click"})
     assert (
         working.color_hex == "#F97316"
-        and working.label == "WORKING · click · F10 Pause · Shift+F10 Stop"
+        and working.label
+        == "WORKING · click · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working_guide = resolve_border_appearance({"mode": "working", "guide_only": True})
     assert (
         working_guide.color_hex == "#F97316"
-        and working_guide.label == "WORKING · GUIDE ONLY · F10 Pause · Shift+F10 Stop"
+        and working_guide.label
+        == "WORKING · GUIDE ONLY · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working_guide_detail = resolve_border_appearance(
@@ -75,13 +84,14 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     )
     assert (
         working_guide_detail.color_hex == "#F97316"
-        and working_guide_detail.label == "WORKING · GUIDE ONLY · ocr · F10 Pause · Shift+F10 Stop"
+        and working_guide_detail.label
+        == "WORKING · GUIDE ONLY · ocr · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working_long = resolve_border_appearance(
         {"mode": "working", "detail": "performing a very long desktop automation action name"}
     )
-    assert working_long.label.endswith("... · F10 Pause · Shift+F10 Stop")
+    assert working_long.label.endswith("... · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit")
     assert len(working_long.label.split(" · F10 Pause")[0]) == 40
 
     rec_a = resolve_border_appearance({
@@ -92,7 +102,7 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
         "recording_had_signal": True,
     })
     assert rec_a.color_hex == "#3B82F6"
-    assert rec_a.label == "REC AUDIO 0:05 · F8 Done · Shift+F10 Cancel"
+    assert rec_a.label == "REC AUDIO 0:05 · F8 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
     assert rec_a.mic_level == 0.55 and rec_a.mic_peak == 0.82 and rec_a.mic_no_signal is False
 
     rec_v_silent = resolve_border_appearance({
@@ -102,29 +112,35 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
         "recording_had_signal": False,
     })
     assert rec_v_silent.color_hex == "#0EA5E9"
-    assert rec_v_silent.label == "REC SCREEN 0:03 · NO MIC · F9 Done · Shift+F10 Cancel"
+    assert (
+        rec_v_silent.label
+        == "REC SCREEN 0:03 · NO MIC · F9 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
+    )
     assert rec_v_silent.mic_no_signal is True and rec_v_silent.mic_level == 0.0
 
     encoding = resolve_border_appearance({"mode": "encoding"})
     assert encoding.color_hex == "#2563EB"
-    assert encoding.label == "SAVING CLIP... · Shift+F10 Cancel"
+    assert encoding.label == "SAVING CLIP... · Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
 
     paused_custom = resolve_border_appearance(
-        {"mode": "paused"}, key_pause="f12", key_stop="ctrl+f12"
+        {"mode": "paused"}, key_pause="f12", key_stop="ctrl+f12", key_exit="ctrl+alt+f12"
     )
-    assert paused_custom.label == "PAUSED · F12 Resume · Ctrl+F12 Stop"
+    assert paused_custom.label == "PAUSED · F12 Resume · Ctrl+F12 Stop · Ctrl+Alt+F12 Exit"
     paused_default = resolve_border_appearance({"mode": "paused"})
     assert paused_default.color_hex == "#EF4444"
-    assert paused_default.label == "PAUSED · F10 Resume · Shift+F10 Stop"
+    assert paused_default.label == "PAUSED · F10 Resume · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
 
 
-def test_status_border_overlay_forwards_key_stop() -> None:
-    cfg = dataclasses.replace(ComputerUseConfig.from_env(), key_stop="ctrl+f12")
+def test_status_border_overlay_forwards_key_stop_and_key_exit() -> None:
+    cfg = dataclasses.replace(
+        ComputerUseConfig.from_env(), key_stop="ctrl+f12", key_exit="ctrl+alt+q"
+    )
     state = SessionState()
     state.activate_session()
     border = StatusBorderOverlay(state=state, config=cfg)
     app = border.current_appearance()
     assert "Ctrl+F12" in app.label
+    assert "Ctrl+Alt+Q" in app.label
 
 
 def test_compute_meter_bar_layout_zones_and_peak() -> None:
