@@ -305,7 +305,7 @@ def test_working_persists_until_listening_and_deactivate_unblocks_wait() -> None
     assert len(superseded_box) == 1
     assert superseded_box[0]["status"] == "interrupted"
     assert state.visual_status()["mode"] == "working"
-    assert state.can_record_guidance() is False
+    assert state.can_record_guidance() is True
 
     # deactivate_session also unblocks a waiting listener immediately.
     deact_box: list[dict] = []
@@ -336,7 +336,7 @@ async def test_wait_for_guidance_async_cancellation_clears_listening() -> None:
     state = SessionState()
     state.activate_session()
     assert state.visual_status()["mode"] == "working"
-    assert state.can_record_guidance() is False
+    assert state.can_record_guidance() is True
 
     task = asyncio.create_task(state.wait_for_guidance_async(timeout_sec=10.0))
     deadline = time.monotonic() + 1.0
@@ -350,7 +350,7 @@ async def test_wait_for_guidance_async_cancellation_clears_listening() -> None:
         await asyncio.wait_for(task, timeout=1.0)
 
     assert state.visual_status()["mode"] == "working"
-    assert state.can_record_guidance() is False
+    assert state.can_record_guidance() is True
 
 
 @pytest.mark.asyncio
@@ -371,7 +371,7 @@ async def test_wait_for_guidance_async_receives_clip() -> None:
     assert [c["id"] for c in res["pending_guidance"]] == ["async1"]
     assert state.visual_status()["mode"] == "working"
     assert state.visual_status()["detail"] == "reading guidance"
-    assert state.can_record_guidance() is False
+    assert state.can_record_guidance() is True
 
 
 def test_deactivate_ended_by_user_blocks_actions_and_wakes_waiters() -> None:
@@ -425,3 +425,110 @@ async def test_wait_for_guidance_async_wakes_on_ended_by_user() -> None:
     assert res["status"] == "session_ended_by_user"
     assert res["ended_by_user"] is True
     assert res["session_active"] is False
+
+
+def test_steering_queued_state_and_drain_notifies_listeners() -> None:
+    state = SessionState()
+    state.activate_session()
+    seen: list[str] = []
+    state.add_listener(lambda: seen.append(state.visual_status()["mode"]))
+
+    # Drain via drain_pending
+    state.finish_recording(_clip("sq1", "audio"))
+    vs = state.visual_status()
+    assert vs["mode"] == "steering_queued"
+    assert vs["pending_count"] == 1
+    assert vs["paused"] is False
+    seen.clear()
+    drained = state.drain_pending()
+    assert [c["id"] for c in drained] == ["sq1"]
+    assert seen == ["working"]
+    assert state.visual_status()["mode"] == "working"
+    assert state.visual_status()["detail"] == "reading guidance"
+
+    # Drain via guard_action
+    state.finish_recording(_clip("sq2", "video"))
+    assert state.visual_status()["mode"] == "steering_queued"
+    seen.clear()
+    blocker = state.guard_action()
+    assert blocker is not None and blocker["reason"] == "pending_guidance_must_be_read_first"
+    assert seen == ["working"]
+
+    # Drain via guard_guidance_only
+    state.finish_recording(_clip("sq3", "audio"))
+    assert state.visual_status()["mode"] == "steering_queued"
+    seen.clear()
+    g_blocker = state.guard_guidance_only()
+    assert g_blocker is not None and g_blocker["reason"] == "pending_guidance_must_be_read_first"
+    assert seen == ["working"]
+
+    # Drain via interruptible_wait
+    state.finish_recording(_clip("sq4", "audio"))
+    assert state.visual_status()["mode"] == "steering_queued"
+    seen.clear()
+    w_res = state.interruptible_wait(seconds=0.5)
+    assert w_res["status"] == "interrupted_by_guidance"
+    assert [c["id"] for c in w_res["pending_guidance"]] == ["sq4"]
+    assert seen == ["working"]
+
+
+def test_recording_while_paused_stays_paused_then_shows_steering_queued() -> None:
+    state = SessionState()
+    state.activate_session()
+    assert state.toggle_pause() is True
+    assert state.can_record_guidance() is True
+    assert state.begin_recording("audio") is True
+    assert state.visual_status()["mode"] == "recording_audio"
+    assert state.visual_status()["paused"] is True
+
+    state.finish_recording(_clip("pq1", "audio"))
+    vs = state.visual_status()
+    assert state.paused is True
+    assert vs["mode"] == "paused"
+    assert vs["pending_count"] == 1
+    assert vs["paused"] is True
+
+    assert state.toggle_pause() is False
+    vs_after = state.visual_status()
+    assert vs_after["mode"] == "steering_queued"
+    assert vs_after["pending_count"] == 1
+    assert vs_after["paused"] is False
+
+
+def test_guard_guidance_only_waits_and_yields_without_blocking_pause_or_guide_only() -> None:
+    state = SessionState()
+    state.activate_session(guide_only=True)
+    assert state.guard_guidance_only() is None
+
+    state.set_paused(True)
+    assert state.guard_guidance_only() is None
+    state.set_paused(False)
+
+    assert state.begin_recording("video") is True
+    out: list[dict | None] = []
+
+    def _caller() -> None:
+        out.append(state.guard_guidance_only(wait_recording_timeout=5.0))
+
+    t = threading.Thread(target=_caller)
+    t.start()
+    time.sleep(0.06)
+    assert t.is_alive()
+
+    state.finish_recording(_clip("gg1", "video"))
+    t.join(timeout=2.0)
+    assert not t.is_alive()
+    assert len(out) == 1
+    blocker = out[0]
+    assert blocker is not None
+    assert blocker["blocked"] is True
+    assert blocker["reason"] == "user_interrupted_with_guidance"
+    assert [c["id"] for c in blocker["pending_guidance"]] == ["gg1"]
+
+    state.finish_recording(_clip("gg2", "audio"))
+    blocker2 = state.guard_guidance_only()
+    assert blocker2 is not None
+    assert blocker2["reason"] == "pending_guidance_must_be_read_first"
+    assert [c["id"] for c in blocker2["pending_guidance"]] == ["gg2"]
+
+    assert state.guard_guidance_only() is None

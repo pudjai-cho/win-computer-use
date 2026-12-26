@@ -2,8 +2,8 @@
 
 A modular, Windows 11-native computer-use MCP server for Antigravity with offline WinRT OCR, deep wrapper-aware UI Automation, real-time voice/video steering, live mic meter border, guide-only mode, TTS, and managed highlight overlays:
 
-- **Tap `F8`** *(configurable, toggle by default)*: Tap once to start recording voice → `.mp3` (16 kHz mono, 64 kbps), tap again to stop & save *(active when the border is Green: `LISTENING`, `STOPPED`, or explicit `READY`; passes through normally while Orange `WORKING`)*
-- **Tap `F9`** *(configurable, toggle by default)*: Tap once to start recording screen (monitor under cursor, live cursor + click rings) + mic → `.mp4` (H.264 + 44.1 kHz AAC, 5 FPS, max 1280px wide, wall-clock paced with no `-shortest` audio truncation), tap again to stop & save *(active when the border is Green; passes through normally while Orange `WORKING`)*
+- **Tap `F8`** *(configurable, toggle by default)*: Tap once to start recording voice → `.mp3` (16 kHz mono, 64 kbps), tap again to stop & save *(active anytime during a session, including while `WORKING` and `PAUSED`; recording while `PAUSED` stays paused until you press `F10` to resume)*
+- **Tap `F9`** *(configurable, toggle by default)*: Tap once to start recording screen (monitor under cursor, live cursor + click rings) + mic → `.mp4` (H.264 + 44.1 kHz AAC, 5 FPS, max 1280px wide, wall-clock paced with no `-shortest` audio truncation), tap again to stop & save *(active anytime during a session, including while `WORKING` and `PAUSED`; recording while `PAUSED` stays paused until you press `F10` to resume)*
 - **Tap `F10`** *(configurable)*: Emergency **Pause / Resume** all agent input *(always active during a session)*
 - **Tap `Shift+F10`** *(configurable)*: **Stop / Cancel** all current tasks & in-flight recordings, switching to Green `STOPPED` so you can record a new `F8`/`F9` clip mid-task *(always active during a session)*
 - **Tap `Ctrl+Shift+F10`** *(configurable)*: **Exit** — ends the session completely (hides the border, clears highlights, releases all hotkeys, aborts recordings, cleans up clips, and stops the agent until a new session is started) *(always active during a session)*
@@ -14,15 +14,16 @@ Every recording tracks peak/RMS dBFS levels, shows a live elapsed timer + OBS-st
 
 On Antigravity boot, `win-computer-use` stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` are **not** hooked until a session starts (`start_session` or any active desktop/steering tool). Calling `stop_session()` / `set_status("off")`, pressing `Ctrl+Shift+F10`, timing out in `wait_for_guidance`, or staying idle for 90 seconds hides the border, clears highlights, and releases the hotkeys.
 
-While active, the click-through screen border + compact top-center pill displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
+While active, the click-through screen border + two-part top-center pill (**bold state badge** on the left + dark-slate **active hotkey hints tray** on the right) displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
 
 | Color | State | Meaning |
 | :--- | :--- | :--- |
-| **Green** (`#22C55E` / `#10B981`) | Listening / Stopped / Explicit Ready | Shows all 5 keys: `LISTENING · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit`, `STOPPED · ...`, or `READY · ...` |
-| **Teal** (`#14B8A6`) | Guide-Only | Safe mode when listening/ready: observation, OCR, UIA, highlight, speak, and window focus allowed; mutating actions blocked (`GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit` / `LISTENING · GUIDE ONLY · ...`) |
-| **Orange** (`#F97316`) | Working | Antigravity is active or thinking (`WORKING · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit`, with optional `<action>` or `GUIDE ONLY` prefix) — stays Orange throughout the session until `wait_for_guidance()`, `Shift+F10`, `Ctrl+Shift+F10`, `set_status("ready")`, or `stop_session()` |
-| **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | Recording `REC AUDIO <timer> · F8 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit` / `REC SCREEN <timer> · F9 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit` with OBS-style dB meter bar (peak hold or `NO MIC`), or `SAVING CLIP... · Shift+F10 Cancel · Ctrl+Shift+F10 Exit` |
-| **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` (`PAUSED · F10 Resume · Shift+F10 Stop · Ctrl+Shift+F10 Exit`) |
+| **Green** (`#22C55E` / `#10B981`) | Listening / Stopped / Explicit Ready | `LISTENING`, `STOPPED`, or `READY` · `F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit` |
+| **Teal** (`#14B8A6`) | Guide-Only | Safe mode when idle/listening/stopped: observation, OCR, UIA, highlight, speak, and window focus allowed; mutating actions blocked (`READY · GUIDE ONLY`, `LISTENING · GUIDE ONLY`, or `STOPPED · GUIDE ONLY` · all 5 keys) |
+| **Orange** (`#F97316`) | Working | Antigravity is active or thinking (`WORKING`, `WORKING · <action>`, or `WORKING · GUIDE ONLY · <action>` · `F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit`) — stays Orange throughout the session until `wait_for_guidance()`, `Shift+F10`, `Ctrl+Shift+F10`, `set_status("ready")`, or `stop_session()` |
+| **Violet** (`#8B5CF6`) | Steering Queued | A saved `F8`/`F9` clip is waiting for the agent to read (`STEERING QUEUED` or `STEERING QUEUED (N)`, optional `· GUIDE ONLY` · `F8 Audio · F9 Screen · F10 Pause · Shift+F10 Cancel · Ctrl+Shift+F10 Exit`) |
+| **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | `REC AUDIO <timer>` / `REC SCREEN <timer>` (optional `· PAUSED` and/or `· NO MIC`) · `F8/F9 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit` with OBS-style dB meter bar (peak hold), or `SAVING CLIP...` · `Shift+F10 Cancel · Ctrl+Shift+F10 Exit` |
+| **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` (`PAUSED`, `PAUSED · STEERING QUEUED`, `PAUSED · N CLIPS QUEUED`, or `PAUSED · GUIDE ONLY` · `F10 Resume · F8 Audio · F9 Screen · Shift+F10 Stop · Ctrl+Shift+F10 Exit`) |
 
 ## Tools (21 total)
 

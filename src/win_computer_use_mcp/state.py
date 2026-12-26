@@ -257,9 +257,7 @@ class SessionState:
                 return False
             if self.recording_mode is not None:
                 return True
-            if self.encoding_in_progress or self.paused or self._working_depth > 0:
-                return False
-            return self._listening or self.cancelled_by_user or self._explicit_ready
+            return not self.encoding_in_progress
 
     def begin_recording(self, mode: Literal["audio", "video"]) -> bool:
         with self._cond:
@@ -329,6 +327,7 @@ class SessionState:
         with self._cond:
             self.paused = not self.paused
             paused = self.paused
+            self.last_activity_at = time.monotonic()
             self._cond.notify_all()
             listeners = self._snapshot_listeners_locked()
         self._notify_listeners(listeners)
@@ -338,6 +337,7 @@ class SessionState:
         with self._cond:
             self.paused = bool(paused)
             res = self.paused
+            self.last_activity_at = time.monotonic()
             self._cond.notify_all()
             listeners = self._snapshot_listeners_locked()
         self._notify_listeners(listeners)
@@ -402,9 +402,12 @@ class SessionState:
                 "detail": "",
                 "working_expires_in_sec": None,
                 "guide_only": False,
+                "pending_count": 0,
+                "paused": False,
             }
         now = time.monotonic()
         rem = max(0.0, self._working_until - now)
+        pending_count = self._clips.pending_count
         if self.recording_mode == "audio":
             mode = "recording_audio"
         elif self.recording_mode == "video":
@@ -413,6 +416,8 @@ class SessionState:
             mode = "encoding"
         elif self.paused:
             mode = "paused"
+        elif pending_count > 0:
+            mode = "steering_queued"
         elif self._working_depth > 0:
             mode = "working"
         elif self._listening:
@@ -433,6 +438,8 @@ class SessionState:
                 else None
             ),
             "guide_only": self.guide_only,
+            "pending_count": pending_count,
+            "paused": self.paused,
         }
         if mode in ("recording_audio", "recording_video"):
             info["recording_elapsed_sec"] = round(max(0.0, now - self._recording_started_at), 1)
@@ -445,12 +452,32 @@ class SessionState:
         with self._cond:
             return self._visual_status_locked()
 
+    def _mark_guidance_picked_up_locked(self) -> list[Callable[[], None]]:
+        now = time.monotonic()
+        self.last_activity_at = now
+        if (
+            self.session_active
+            and not self.paused
+            and not self.cancelled_by_user
+            and not self.ended_by_user
+        ):
+            self._explicit_ready = False
+            self._working_until = now + 8.0
+            self._working_detail = "reading guidance"
+        return self._snapshot_listeners_locked()
+
     def _drain_and_mark_delivered_locked(self) -> list[dict[str, Any]]:
         return self._clips.drain_to_delivered(time.monotonic())
 
     def drain_pending(self) -> list[dict[str, Any]]:
+        listeners: list[Callable[[], None]] = []
         with self._cond:
-            return self._drain_and_mark_delivered_locked()
+            clips = self._drain_and_mark_delivered_locked()
+            if clips:
+                listeners = self._mark_guidance_picked_up_locked()
+        if listeners:
+            self._notify_listeners(listeners)
+        return clips
 
     def peek_pending(self) -> list[dict[str, Any]]:
         """Non-destructive snapshot of pending clips (for strictly read-only status calls)."""
@@ -537,45 +564,60 @@ class SessionState:
         mutating: bool = True,
     ) -> dict[str, Any] | None:
         """Return None if safe to proceed, else a blocker payload explaining why."""
+        listeners: list[Callable[[], None]] = []
+        result: dict[str, Any] | None = None
         with self._cond:
             if self.ended_by_user:
-                return self._ended_blocker_locked()
-            if self.cancelled_by_user:
-                return self._cancelled_blocker_locked()
-            if self.paused:
-                return {
+                result = self._ended_blocker_locked()
+            elif self.cancelled_by_user:
+                result = self._cancelled_blocker_locked()
+            elif self.paused:
+                pending = self._drain_and_mark_delivered_locked()
+                if pending:
+                    listeners = self._mark_guidance_picked_up_locked()
+                result = {
                     "blocked": True,
                     "reason": "paused_by_user_f10",
                     "message": "Agent input is paused. Do not retry until resumed.",
-                    "pending_guidance": self._drain_and_mark_delivered_locked(),
+                    "pending_guidance": pending,
                 }
-            if self.recording_mode is not None or self.encoding_in_progress:
+            elif self.recording_mode is not None or self.encoding_in_progress:
                 self._wait_recording_idle_locked(wait_recording_timeout)
                 if self.ended_by_user:
-                    return self._ended_blocker_locked()
-                if self.cancelled_by_user:
-                    return self._cancelled_blocker_locked()
-                return {
-                    "blocked": True,
-                    "reason": "user_interrupted_with_guidance",
-                    "message": (
-                        "User spoke/recorded during action. Action was skipped; "
-                        "immediately call read_file on each pending_guidance path."
-                    ),
-                    "pending_guidance": self._drain_and_mark_delivered_locked(),
-                }
-            if not allow_when_pending and self._clips.has_pending:
-                return {
+                    result = self._ended_blocker_locked()
+                elif self.cancelled_by_user:
+                    result = self._cancelled_blocker_locked()
+                else:
+                    pending = self._drain_and_mark_delivered_locked()
+                    if pending:
+                        listeners = self._mark_guidance_picked_up_locked()
+                    result = {
+                        "blocked": True,
+                        "reason": "user_interrupted_with_guidance",
+                        "message": (
+                            "User spoke/recorded during action. Action was skipped; "
+                            "immediately call read_file on each pending_guidance path."
+                        ),
+                        "pending_guidance": pending,
+                    }
+            elif not allow_when_pending and self._clips.has_pending:
+                pending = self._drain_and_mark_delivered_locked()
+                if pending:
+                    listeners = self._mark_guidance_picked_up_locked()
+                result = {
                     "blocked": True,
                     "reason": "pending_guidance_must_be_read_first",
                     "message": (
                         "Unread user guidance is queued. Action was skipped; "
                         "immediately call read_file on each pending_guidance path first."
                     ),
-                    "pending_guidance": self._drain_and_mark_delivered_locked(),
+                    "pending_guidance": pending,
                 }
-            if mutating and self.guide_only:
-                return {
+            elif mutating and self.guide_only:
+                pending = self._drain_and_mark_delivered_locked()
+                if pending:
+                    listeners = self._mark_guidance_picked_up_locked()
+                result = {
                     "blocked": True,
                     "reason": "guide_only_mode",
                     "message": (
@@ -584,9 +626,59 @@ class SessionState:
                         "inspect_ui, highlight, speak, window_action focus) or call "
                         "set_guide_only(false) if the user asks."
                     ),
-                    "pending_guidance": self._drain_and_mark_delivered_locked(),
+                    "pending_guidance": pending,
                 }
-            return None
+        if listeners:
+            self._notify_listeners(listeners)
+        return result
+
+    def guard_guidance_only(
+        self,
+        wait_recording_timeout: float = 60.0,
+    ) -> dict[str, Any] | None:
+        """Wait if mid-recording and yield on unread guidance, without blocking on pause/guide-only."""
+        listeners: list[Callable[[], None]] = []
+        result: dict[str, Any] | None = None
+        with self._cond:
+            if self.ended_by_user:
+                result = self._ended_blocker_locked()
+            elif self.cancelled_by_user:
+                result = self._cancelled_blocker_locked()
+            elif self.recording_mode is not None or self.encoding_in_progress:
+                self._wait_recording_idle_locked(wait_recording_timeout)
+                if self.ended_by_user:
+                    result = self._ended_blocker_locked()
+                elif self.cancelled_by_user:
+                    result = self._cancelled_blocker_locked()
+                else:
+                    pending = self._drain_and_mark_delivered_locked()
+                    if pending:
+                        listeners = self._mark_guidance_picked_up_locked()
+                    result = {
+                        "blocked": True,
+                        "reason": "user_interrupted_with_guidance",
+                        "message": (
+                            "User spoke/recorded during action. Action was skipped; "
+                            "immediately call read_file on each pending_guidance path."
+                        ),
+                        "pending_guidance": pending,
+                    }
+            elif self._clips.has_pending:
+                pending = self._drain_and_mark_delivered_locked()
+                if pending:
+                    listeners = self._mark_guidance_picked_up_locked()
+                result = {
+                    "blocked": True,
+                    "reason": "pending_guidance_must_be_read_first",
+                    "message": (
+                        "Unread user guidance is queued. Action was skipped; "
+                        "immediately call read_file on each pending_guidance path first."
+                    ),
+                    "pending_guidance": pending,
+                }
+        if listeners:
+            self._notify_listeners(listeners)
+        return result
 
     @staticmethod
     def _format_guidance_result(
@@ -798,52 +890,69 @@ class SessionState:
             "instruction": _ENDED_WAIT_MSG,
         }
 
-    def _wait_guidance_payload_locked(self, start: float) -> dict[str, Any]:
-        return {
+    def _wait_guidance_payload_locked(
+        self, start: float
+    ) -> tuple[dict[str, Any], list[Callable[[], None]]]:
+        pending = self._drain_and_mark_delivered_locked()
+        listeners = self._mark_guidance_picked_up_locked() if pending else []
+        payload = {
             "ok": True,
             "status": "interrupted_by_guidance",
             "elapsed_sec": round(time.monotonic() - start, 3),
             "paused": self.paused,
-            "pending_guidance": self._drain_and_mark_delivered_locked(),
+            "pending_guidance": pending,
             "instruction": _READ_GUIDANCE_MSG,
         }
+        return payload, listeners
 
     def interruptible_wait(self, seconds: float = 1.5) -> dict[str, Any]:
         """Sleep up to `seconds`, waking immediately on pause, cancel, exit, or F8/F9 guidance."""
         target_sec = max(0.05, min(30.0, float(seconds)))
         start = time.monotonic()
         deadline = start + target_sec
+        listeners: list[Callable[[], None]] = []
+        result: dict[str, Any]
         with self._cond:
             while True:
                 if self.ended_by_user:
-                    return self._wait_ended_payload(start)
+                    result = self._wait_ended_payload(start)
+                    break
                 if self.cancelled_by_user:
-                    return self._wait_cancelled_payload(start)
+                    result = self._wait_cancelled_payload(start)
+                    break
                 if self.recording_mode is not None or self.encoding_in_progress:
                     self._wait_recording_idle_locked(60.0)
                     if self.ended_by_user:
-                        return self._wait_ended_payload(start)
+                        result = self._wait_ended_payload(start)
+                        break
                     if self.cancelled_by_user:
-                        return self._wait_cancelled_payload(start)
-                    return self._wait_guidance_payload_locked(start)
+                        result = self._wait_cancelled_payload(start)
+                        break
+                    result, listeners = self._wait_guidance_payload_locked(start)
+                    break
                 if self._clips.has_pending:
-                    return self._wait_guidance_payload_locked(start)
+                    result, listeners = self._wait_guidance_payload_locked(start)
+                    break
                 if self.paused:
-                    return {
+                    result = {
                         "ok": True,
                         "status": "interrupted_by_pause",
                         "elapsed_sec": round(time.monotonic() - start, 3),
                         "paused": True,
                         "pending_guidance": [],
                     }
+                    break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    result = {
+                        "ok": True,
+                        "status": "completed",
+                        "elapsed_sec": round(time.monotonic() - start, 3),
+                        "paused": self.paused,
+                        "pending_guidance": [],
+                    }
                     break
                 self._cond.wait(timeout=remaining)
-            return {
-                "ok": True,
-                "status": "completed",
-                "elapsed_sec": round(time.monotonic() - start, 3),
-                "paused": self.paused,
-                "pending_guidance": [],
-            }
+        if listeners:
+            self._notify_listeners(listeners)
+        return result

@@ -16,9 +16,12 @@ from ._gdi_window import (
     COLOR_KEY_MAGENTA,
     DT_CALCRECT,
     DT_CENTER,
+    DT_END_ELLIPSIS,
     DT_LEFT,
     DT_SINGLELINE,
     DT_VCENTER,
+    FW_BOLD,
+    FW_SEMIBOLD,
     PAINTSTRUCT,
     SRCCOPY,
     TRANSPARENT_BK,
@@ -41,12 +44,17 @@ logger = logging.getLogger(__name__)
 
 WM_APP_UPDATE = 0x8001
 
-_PILL_PAD_X = 12
 _METER_GAP = 10
 _METER_W = 88
 _METER_H = 10
-_PILL_H = 26
+_PILL_H = 28
+_PILL_FRAME_PX = 2
+_BADGE_PAD_X = 11
+_HINTS_PAD_X = 12
 _MIN_PILL_W = 172
+_TRAY_BG_HEX = "#1E293B"
+_HINTS_TEXT_HEX = "#F8FAFC"
+_BADGE_TEXT_HEX = "#FFFFFF"
 
 
 def _format_mmss(elapsed_sec: float) -> str:
@@ -88,6 +96,9 @@ class BorderAppearance:
     mic_level: float | None = None
     mic_peak: float | None = None
     mic_no_signal: bool = False
+    badge: str = ""
+    hints: str = ""
+    badge_bg_hex: str = ""
 
 
 @dataclass(frozen=True)
@@ -95,7 +106,9 @@ class _PillLayout:
     rect: wintypes.RECT
     width: int
     height: int
-    text_w: int
+    badge_w: int
+    badge_text_w: int
+    hints_text_w: int
     show_meter: bool
 
 
@@ -107,21 +120,49 @@ def resolve_border_appearance(
     key_stop: str = "Shift+F10",
     key_exit: str = "Ctrl+Shift+F10",
 ) -> BorderAppearance:
-    """Map current visual status to screen border color, thickness, pill label, and mic meter."""
+    """Map current visual status to screen border color, thickness, two-part pill, and mic meter."""
     mode = str(visual_status.get("mode") or "ready")
     detail = str(visual_status.get("detail") or "").strip()
     guide_only = bool(visual_status.get("guide_only", False))
+    pending_count = max(0, int(visual_status.get("pending_count") or 0))
+    paused = bool(visual_status.get("paused", False))
     ka = _format_hotkey_label(key_audio)
     kv = _format_hotkey_label(key_video)
     kp = _format_hotkey_label(key_pause)
     ks = _format_hotkey_label(key_stop)
     ke = _format_hotkey_label(key_exit)
     all_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {ks} Stop · {ke} Exit"
-    working_hints = f"{kp} Pause · {ks} Stop · {ke} Exit"
-    paused_hints = f"{kp} Resume · {ks} Stop · {ke} Exit"
+    paused_hints = f"{kp} Resume · {ka} Audio · {kv} Screen · {ks} Stop · {ke} Exit"
+    queued_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {ks} Cancel · {ke} Exit"
+
+    def _build(
+        resolved_mode: str,
+        color_hex: str,
+        badge_bg_hex: str,
+        border_px: int,
+        badge: str,
+        hints: str,
+        *,
+        mic_level: float | None = None,
+        mic_peak: float | None = None,
+        mic_no_signal: bool = False,
+    ) -> BorderAppearance:
+        label = f"{badge} · {hints}" if hints else badge
+        return BorderAppearance(
+            mode=resolved_mode,
+            color_hex=color_hex,
+            border_px=border_px,
+            label=label,
+            mic_level=mic_level,
+            mic_peak=mic_peak,
+            mic_no_signal=mic_no_signal,
+            badge=badge,
+            hints=hints,
+            badge_bg_hex=badge_bg_hex,
+        )
 
     if mode == "inactive":
-        return BorderAppearance("inactive", "#22C55E", 0, "")
+        return BorderAppearance("inactive", "#22C55E", 0, "", badge="", hints="", badge_bg_hex="")
     if mode in ("recording_audio", "recording_video"):
         elapsed = float(visual_status.get("recording_elapsed_sec") or 0.0)
         level = max(0.0, min(1.0, float(visual_status.get("recording_audio_level") or 0.0)))
@@ -133,54 +174,102 @@ def resolve_border_appearance(
         rec_key = ka if mode == "recording_audio" else kv
         rec_kind = "AUDIO" if mode == "recording_audio" else "SCREEN"
         rec_hints = f"{rec_key} Done · {ks} Cancel · {ke} Exit"
-        prefix = f"REC {rec_kind} {timer}"
-        label = (
-            f"{prefix} · NO MIC · {rec_hints}"
-            if no_mic
-            else f"{prefix} · {rec_hints}"
-        )
+        badge_parts = [f"REC {rec_kind} {timer}"]
+        if paused:
+            badge_parts.append("PAUSED")
+        if no_mic:
+            badge_parts.append("NO MIC")
+        badge = " · ".join(badge_parts)
         color = "#3B82F6" if mode == "recording_audio" else "#0EA5E9"
-        return BorderAppearance(
+        badge_bg = "#DC2626" if no_mic else ("#1D4ED8" if mode == "recording_audio" else "#0369A1")
+        return _build(
             mode,
             color,
+            badge_bg,
             7,
-            label,
+            badge,
+            rec_hints,
             mic_level=0.0 if no_mic else level,
             mic_peak=0.0 if no_mic else peak,
             mic_no_signal=no_mic,
         )
     if mode == "encoding":
-        return BorderAppearance(mode, "#2563EB", 6, f"SAVING CLIP... · {ks} Cancel · {ke} Exit")
+        return _build(mode, "#2563EB", "#1E40AF", 6, "SAVING CLIP...", f"{ks} Cancel · {ke} Exit")
     if mode == "paused":
-        return BorderAppearance(mode, "#EF4444", 7, f"PAUSED · {paused_hints}")
+        if pending_count == 1:
+            badge = "PAUSED · STEERING QUEUED"
+        elif pending_count > 1:
+            badge = f"PAUSED · {pending_count} CLIPS QUEUED"
+        elif guide_only:
+            badge = "PAUSED · GUIDE ONLY"
+        else:
+            badge = "PAUSED"
+        return _build(mode, "#EF4444", "#B91C1C", 7, badge, paused_hints)
+    if mode == "steering_queued":
+        base = "STEERING QUEUED" if pending_count <= 1 else f"STEERING QUEUED ({pending_count})"
+        badge = f"{base} · GUIDE ONLY" if guide_only else base
+        return _build(mode, "#8B5CF6", "#6D28D9", 6, badge, queued_hints)
     if mode == "listening":
-        label = (
-            f"LISTENING · GUIDE ONLY · {all_hints}"
-            if guide_only
-            else f"LISTENING · {all_hints}"
+        badge = "LISTENING · GUIDE ONLY" if guide_only else "LISTENING"
+        return _build(
+            mode,
+            "#14B8A6" if guide_only else "#10B981",
+            "#0F766E" if guide_only else "#047857",
+            5,
+            badge,
+            all_hints,
         )
-        return BorderAppearance(mode, "#14B8A6" if guide_only else "#10B981", 5, label)
     if mode == "stopped":
-        return BorderAppearance(mode, "#22C55E", 5, f"STOPPED · {all_hints}")
+        badge = "STOPPED · GUIDE ONLY" if guide_only else "STOPPED"
+        return _build(
+            mode,
+            "#14B8A6" if guide_only else "#22C55E",
+            "#0F766E" if guide_only else "#15803D",
+            5,
+            badge,
+            all_hints,
+        )
     if mode == "working":
         if guide_only:
-            prefix = f"WORKING · GUIDE ONLY · {detail}" if detail else "WORKING · GUIDE ONLY"
+            badge = f"WORKING · GUIDE ONLY · {detail}" if detail else "WORKING · GUIDE ONLY"
         else:
-            prefix = f"WORKING · {detail}" if detail else "WORKING"
-        if len(prefix) > 40:
-            prefix = prefix[:37] + "..."
-        label = f"{prefix} · {working_hints}"
-        return BorderAppearance(mode, "#F97316", 6, label)
+            badge = f"WORKING · {detail}" if detail else "WORKING"
+        if len(badge) > 40:
+            badge = badge[:37] + "..."
+        return _build(mode, "#F97316", "#C2410C", 6, badge, all_hints)
     if guide_only:
-        return BorderAppearance("ready", "#14B8A6", 4, f"GUIDE ONLY · {all_hints}")
-    return BorderAppearance("ready", "#22C55E", 4, f"READY · {all_hints}")
+        return _build("ready", "#14B8A6", "#0F766E", 4, "READY · GUIDE ONLY", all_hints)
+    return _build("ready", "#22C55E", "#15803D", 4, "READY", all_hints)
+
+
+def _measure_text_w(
+    user32: ctypes.WinDLL,
+    gdi32: ctypes.WinDLL,
+    hdc: int,
+    font: int,
+    text: str,
+) -> int:
+    if not text:
+        return 0
+    calc_rc = wintypes.RECT(0, 0, 0, 0)
+    old_font = gdi32.SelectObject(hdc, font) if font else None
+    try:
+        user32.DrawTextW(
+            hdc, text, len(text), ctypes.byref(calc_rc),
+            DT_SINGLELINE | DT_CALCRECT,
+        )
+    finally:
+        if old_font:
+            gdi32.SelectObject(hdc, old_font)
+    return max(0, int(calc_rc.right - calc_rc.left))
 
 
 def _compute_pill_layout(
     user32: ctypes.WinDLL,
     gdi32: ctypes.WinDLL,
     hdc: int,
-    font: int,
+    badge_font: int,
+    hint_font: int,
     app: BorderAppearance,
     primary_mon: dict[str, Any],
     vx: int,
@@ -189,25 +278,32 @@ def _compute_pill_layout(
     pml = int(primary_mon["left"]) - vx
     pmt = int(primary_mon["top"]) - vy
     pmw = int(primary_mon["width"])
-    calc_rc = wintypes.RECT(0, 0, 0, 0)
-    old_font = gdi32.SelectObject(hdc, font) if font else None
-    try:
-        if app.label:
-            user32.DrawTextW(
-                hdc, app.label, len(app.label), ctypes.byref(calc_rc),
-                DT_SINGLELINE | DT_CALCRECT,
-            )
-    finally:
-        if old_font:
-            gdi32.SelectObject(hdc, old_font)
-    text_w = max(0, int(calc_rc.right - calc_rc.left))
+    badge_text = app.badge or app.label
+    hints_text = app.hints
+    badge_text_w = _measure_text_w(user32, gdi32, hdc, badge_font, badge_text)
+    hints_text_w = _measure_text_w(user32, gdi32, hdc, hint_font, hints_text)
     show_meter = app.mic_level is not None and not app.mic_no_signal
-    content_w = text_w + (_METER_GAP + _METER_W if show_meter else 0)
+    badge_w = _PILL_FRAME_PX + _BADGE_PAD_X + badge_text_w + _BADGE_PAD_X
+    has_tray = bool(hints_text or show_meter)
+    tray_w = (
+        _HINTS_PAD_X + hints_text_w + (_METER_GAP + _METER_W if show_meter else 0) + _HINTS_PAD_X
+        if has_tray
+        else 0
+    )
     max_pill_w = max(_MIN_PILL_W, pmw - 24)
-    pill_w = max(_MIN_PILL_W, min(max_pill_w, content_w + _PILL_PAD_X * 2))
+    pill_w = max(_MIN_PILL_W, min(max_pill_w, badge_w + tray_w + _PILL_FRAME_PX))
+    clamped_badge_w = min(badge_w, max(_PILL_FRAME_PX + 1, pill_w - _PILL_FRAME_PX))
     px1 = pml + (pmw - pill_w) // 2
     pill_rc = wintypes.RECT(px1, pmt, px1 + pill_w, pmt + _PILL_H)
-    return _PillLayout(rect=pill_rc, width=pill_w, height=_PILL_H, text_w=text_w, show_meter=show_meter)
+    return _PillLayout(
+        rect=pill_rc,
+        width=pill_w,
+        height=_PILL_H,
+        badge_w=clamped_badge_w,
+        badge_text_w=badge_text_w,
+        hints_text_w=hints_text_w,
+        show_meter=show_meter,
+    )
 
 
 def _draw_pill_contents(
@@ -217,41 +313,78 @@ def _draw_pill_contents(
     origin_x: int,
     origin_y: int,
     edge_brush: int,
-    font: int,
+    badge_font: int,
+    hint_font: int,
     app: BorderAppearance,
     layout: _PillLayout,
 ) -> None:
     local_rc = wintypes.RECT(origin_x, origin_y, origin_x + layout.width, origin_y + layout.height)
     user32.FillRect(target_dc, ctypes.byref(local_rc), edge_brush)
-    old_font = gdi32.SelectObject(target_dc, font) if font else None
     gdi32.SetBkMode(target_dc, TRANSPARENT_BK)
-    gdi32.SetTextColor(target_dc, 0x00FFFFFF)
-    if layout.show_meter and app.mic_level is not None:
-        text_rc = wintypes.RECT(
-            origin_x + _PILL_PAD_X,
-            origin_y,
-            origin_x + _PILL_PAD_X + layout.text_w,
-            origin_y + layout.height,
-        )
-        user32.DrawTextW(
-            target_dc, app.label, len(app.label), ctypes.byref(text_rc),
-            DT_SINGLELINE | DT_LEFT | DT_VCENTER,
-        )
-        meter_x = origin_x + _PILL_PAD_X + layout.text_w + _METER_GAP
-        meter_y = origin_y + (layout.height - _METER_H) // 2
-        meter_peak = app.mic_level if app.mic_peak is None else app.mic_peak
-        draw_obs_meter_bar(
-            user32, gdi32, target_dc,
-            meter_x, meter_y, _METER_W, _METER_H,
-            app.mic_level, meter_peak,
-        )
-    else:
-        user32.DrawTextW(
-            target_dc, app.label, len(app.label), ctypes.byref(local_rc),
-            DT_SINGLELINE | DT_CENTER | DT_VCENTER,
-        )
-    if old_font:
-        gdi32.SelectObject(target_dc, old_font)
+
+    inner_bottom = origin_y + layout.height - _PILL_FRAME_PX
+    badge_right = origin_x + layout.badge_w
+    tray_right = origin_x + layout.width - _PILL_FRAME_PX
+
+    badge_brush = gdi32.CreateSolidBrush(hex_to_colorref(app.badge_bg_hex or app.color_hex))
+    try:
+        badge_rc = wintypes.RECT(origin_x + _PILL_FRAME_PX, origin_y, badge_right, inner_bottom)
+        if badge_brush:
+            user32.FillRect(target_dc, ctypes.byref(badge_rc), badge_brush)
+        badge_text = app.badge or app.label
+        old_font = gdi32.SelectObject(target_dc, badge_font) if badge_font else None
+        try:
+            gdi32.SetTextColor(target_dc, hex_to_colorref(_BADGE_TEXT_HEX))
+            user32.DrawTextW(
+                target_dc, badge_text, len(badge_text), ctypes.byref(badge_rc),
+                DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS,
+            )
+        finally:
+            if old_font:
+                gdi32.SelectObject(target_dc, old_font)
+    finally:
+        if badge_brush:
+            gdi32.DeleteObject(badge_brush)
+
+    if tray_right > badge_right:
+        tray_brush = gdi32.CreateSolidBrush(hex_to_colorref(_TRAY_BG_HEX))
+        try:
+            tray_rc = wintypes.RECT(badge_right, origin_y, tray_right, inner_bottom)
+            if tray_brush:
+                user32.FillRect(target_dc, ctypes.byref(tray_rc), tray_brush)
+            text_left = badge_right + _HINTS_PAD_X
+            if layout.show_meter and app.mic_level is not None:
+                meter_x = tray_right - _HINTS_PAD_X - _METER_W
+                text_right = max(text_left, meter_x - _METER_GAP)
+            else:
+                meter_x = 0
+                text_right = max(text_left, tray_right - _HINTS_PAD_X)
+
+            if app.hints and text_right > text_left:
+                hints_rc = wintypes.RECT(text_left, origin_y, text_right, inner_bottom)
+                old_font = gdi32.SelectObject(target_dc, hint_font) if hint_font else None
+                try:
+                    gdi32.SetTextColor(target_dc, hex_to_colorref(_HINTS_TEXT_HEX))
+                    user32.DrawTextW(
+                        target_dc, app.hints, len(app.hints), ctypes.byref(hints_rc),
+                        DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+                    )
+                finally:
+                    if old_font:
+                        gdi32.SelectObject(target_dc, old_font)
+
+            if layout.show_meter and app.mic_level is not None:
+                inner_h = max(1, inner_bottom - origin_y)
+                meter_y = origin_y + (inner_h - _METER_H) // 2
+                meter_peak = app.mic_level if app.mic_peak is None else app.mic_peak
+                draw_obs_meter_bar(
+                    user32, gdi32, target_dc,
+                    meter_x, meter_y, _METER_W, _METER_H,
+                    app.mic_level, meter_peak,
+                )
+        finally:
+            if tray_brush:
+                gdi32.DeleteObject(tray_brush)
 
 
 def _rect_eq(a: wintypes.RECT | None, b: wintypes.RECT) -> bool:
@@ -268,7 +401,8 @@ def _paint_border_and_pill(
     user32: ctypes.WinDLL,
     gdi32: ctypes.WinDLL,
     hwnd: int,
-    font: int,
+    badge_font: int,
+    hint_font: int,
     app: BorderAppearance,
     phys: list[dict[str, Any]],
     bounds: tuple[int, int, int, int],
@@ -279,7 +413,9 @@ def _paint_border_and_pill(
     hdc = user32.BeginPaint(hwnd, ctypes.byref(ps))
     try:
         colorref = hex_to_colorref(app.color_hex)
-        layout = _compute_pill_layout(user32, gdi32, hdc, font, app, phys[0], vx, vy)
+        layout = _compute_pill_layout(
+            user32, gdi32, hdc, badge_font, hint_font, app, phys[0], vx, vy
+        )
         pill_rc = layout.rect
         pill_only_paint = (
             _rect_eq(last_pill_rect, pill_rc)
@@ -312,7 +448,9 @@ def _paint_border_and_pill(
             if mem_dc and mem_bmp:
                 old_bmp = gdi32.SelectObject(mem_dc, mem_bmp)
                 try:
-                    _draw_pill_contents(user32, gdi32, mem_dc, 0, 0, edge, font, app, layout)
+                    _draw_pill_contents(
+                        user32, gdi32, mem_dc, 0, 0, edge, badge_font, hint_font, app, layout
+                    )
                     gdi32.BitBlt(hdc, pill_rc.left, pill_rc.top, layout.width, layout.height, mem_dc, 0, 0, SRCCOPY)
                 finally:
                     if old_bmp:
@@ -324,7 +462,9 @@ def _paint_border_and_pill(
                     gdi32.DeleteDC(mem_dc)
                 if mem_bmp:
                     gdi32.DeleteObject(mem_bmp)
-                _draw_pill_contents(user32, gdi32, hdc, pill_rc.left, pill_rc.top, edge, font, app, layout)
+                _draw_pill_contents(
+                    user32, gdi32, hdc, pill_rc.left, pill_rc.top, edge, badge_font, hint_font, app, layout
+                )
         finally:
             gdi32.DeleteObject(edge)
         return pill_rc
@@ -421,7 +561,8 @@ class StatusBorderOverlay:
         bounds = get_virtual_desktop_bounds()
         monitors = list_monitors()
         phys = monitors[1:] if len(monitors) > 1 else monitors
-        font = create_segoe_ui_font(gdi32)
+        badge_font = create_segoe_ui_font(gdi32, height=-13, weight=FW_BOLD)
+        hint_font = create_segoe_ui_font(gdi32, height=-12, weight=FW_SEMIBOLD)
         last_pill_rect: wintypes.RECT | None = None
         current_timer_ms = 250
 
@@ -431,7 +572,7 @@ class StatusBorderOverlay:
                 app = self.current_appearance()
                 self._last_appearance = app
                 last_pill_rect = _paint_border_and_pill(
-                    user32, gdi32, hwnd, font, app, phys, bounds, last_pill_rect
+                    user32, gdi32, hwnd, badge_font, hint_font, app, phys, bounds, last_pill_rect
                 )
                 return 0
             if msg == WM_APP_UPDATE or msg == WM_TIMER:
@@ -447,7 +588,10 @@ class StatusBorderOverlay:
                         and last_pill_rect is not None
                         and prev.mode == nxt.mode
                         and prev.color_hex == nxt.color_hex
+                        and prev.badge_bg_hex == nxt.badge_bg_hex
                         and prev.border_px == nxt.border_px
+                        and prev.badge == nxt.badge
+                        and prev.hints == nxt.hints
                         and prev.label == nxt.label
                         and prev.mic_no_signal == nxt.mic_no_signal
                     )
@@ -474,8 +618,10 @@ class StatusBorderOverlay:
         def _on_cleanup() -> None:
             self._hwnd = 0
             self._thread_id = 0
-            if font:
-                gdi32.DeleteObject(font)
+            if badge_font:
+                gdi32.DeleteObject(badge_font)
+            if hint_font:
+                gdi32.DeleteObject(hint_font)
 
         created = run_layered_overlay_window(
             user32,

@@ -21,22 +21,29 @@ from win_computer_use_mcp.win32.status_border import StatusBorderOverlay, resolv
 
 def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     inactive = resolve_border_appearance({"mode": "inactive"})
-    assert inactive.mode == "inactive" and inactive.border_px == 0 and inactive.label == ""
+    assert (
+        inactive.mode == "inactive"
+        and inactive.border_px == 0
+        and inactive.label == ""
+        and inactive.badge == ""
+        and inactive.hints == ""
+        and inactive.badge_bg_hex == ""
+    )
 
     ready = resolve_border_appearance({"mode": "ready"})
-    assert (
-        ready.color_hex == "#22C55E"
-        and ready.label
-        == "READY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
-    )
+    assert ready.color_hex == "#22C55E"
+    assert ready.badge_bg_hex == "#15803D"
+    assert ready.badge == "READY"
+    assert ready.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert ready.label == "READY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     assert ready.mic_level is None and ready.mic_peak is None and ready.mic_no_signal is False
 
     guide = resolve_border_appearance({"mode": "ready", "guide_only": True})
-    assert (
-        guide.color_hex == "#14B8A6"
-        and guide.label
-        == "GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
-    )
+    assert guide.color_hex == "#14B8A6"
+    assert guide.badge_bg_hex == "#0F766E"
+    assert guide.badge == "READY · GUIDE ONLY"
+    assert guide.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert guide.label == "READY · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
 
     listening = resolve_border_appearance(
         {"mode": "listening"},
@@ -46,53 +53,79 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
         key_stop="ctrl+alt+f12",
         key_exit="ctrl+alt+q",
     )
+    assert listening.color_hex == "#10B981" and listening.badge_bg_hex == "#047857"
+    assert listening.badge == "LISTENING"
+    assert listening.hints == "F6 Audio · F7 Screen · F11 Pause · Ctrl+Alt+F12 Stop · Ctrl+Alt+Q Exit"
     assert (
         listening.label
         == "LISTENING · F6 Audio · F7 Screen · F11 Pause · Ctrl+Alt+F12 Stop · Ctrl+Alt+Q Exit"
     )
 
     listening_guide = resolve_border_appearance({"mode": "listening", "guide_only": True})
+    assert listening_guide.color_hex == "#14B8A6" and listening_guide.badge_bg_hex == "#0F766E"
+    assert listening_guide.badge == "LISTENING · GUIDE ONLY"
     assert (
         listening_guide.label
         == "LISTENING · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
-        and listening_guide.color_hex == "#14B8A6"
     )
 
     stopped = resolve_border_appearance({"mode": "stopped"})
+    assert stopped.color_hex == "#22C55E" and stopped.badge_bg_hex == "#15803D"
+    assert stopped.badge == "STOPPED"
+    assert stopped.label == "STOPPED · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+
+    stopped_guide = resolve_border_appearance({"mode": "stopped", "guide_only": True})
+    assert stopped_guide.color_hex == "#14B8A6" and stopped_guide.badge_bg_hex == "#0F766E"
+    assert stopped_guide.badge == "STOPPED · GUIDE ONLY"
     assert (
-        stopped.color_hex == "#22C55E"
-        and stopped.label
-        == "STOPPED · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        stopped_guide.label
+        == "STOPPED · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working = resolve_border_appearance({"mode": "working", "detail": "click"})
+    assert working.color_hex == "#F97316" and working.badge_bg_hex == "#C2410C"
+    assert working.badge == "WORKING · click"
+    assert working.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     assert (
-        working.color_hex == "#F97316"
-        and working.label
-        == "WORKING · click · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        working.label
+        == "WORKING · click · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working_guide = resolve_border_appearance({"mode": "working", "guide_only": True})
+    assert working_guide.color_hex == "#F97316" and working_guide.badge_bg_hex == "#C2410C"
+    assert working_guide.badge == "WORKING · GUIDE ONLY"
     assert (
-        working_guide.color_hex == "#F97316"
-        and working_guide.label
-        == "WORKING · GUIDE ONLY · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        working_guide.label
+        == "WORKING · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working_guide_detail = resolve_border_appearance(
         {"mode": "working", "guide_only": True, "detail": "ocr"}
     )
+    assert working_guide_detail.color_hex == "#F97316"
+    assert working_guide_detail.badge == "WORKING · GUIDE ONLY · ocr"
     assert (
-        working_guide_detail.color_hex == "#F97316"
-        and working_guide_detail.label
-        == "WORKING · GUIDE ONLY · ocr · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        working_guide_detail.label
+        == "WORKING · GUIDE ONLY · ocr · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working_long = resolve_border_appearance(
         {"mode": "working", "detail": "performing a very long desktop automation action name"}
     )
-    assert working_long.label.endswith("... · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit")
-    assert len(working_long.label.split(" · F10 Pause")[0]) == 40
+    assert len(working_long.badge) == 40
+    assert working_long.badge.endswith("...")
+    assert working_long.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+
+    queued_one = resolve_border_appearance({"mode": "steering_queued", "pending_count": 1})
+    assert queued_one.color_hex == "#8B5CF6" and queued_one.badge_bg_hex == "#6D28D9"
+    assert queued_one.badge == "STEERING QUEUED"
+    assert queued_one.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
+
+    queued_multi_guide = resolve_border_appearance(
+        {"mode": "steering_queued", "pending_count": 3, "guide_only": True}
+    )
+    assert queued_multi_guide.color_hex == "#8B5CF6" and queued_multi_guide.badge_bg_hex == "#6D28D9"
+    assert queued_multi_guide.badge == "STEERING QUEUED (3) · GUIDE ONLY"
 
     rec_a = resolve_border_appearance({
         "mode": "recording_audio",
@@ -101,9 +134,22 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
         "recording_audio_peak": 0.82,
         "recording_had_signal": True,
     })
-    assert rec_a.color_hex == "#3B82F6"
+    assert rec_a.color_hex == "#3B82F6" and rec_a.badge_bg_hex == "#1D4ED8"
+    assert rec_a.badge == "REC AUDIO 0:05"
+    assert rec_a.hints == "F8 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
     assert rec_a.label == "REC AUDIO 0:05 · F8 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
     assert rec_a.mic_level == 0.55 and rec_a.mic_peak == 0.82 and rec_a.mic_no_signal is False
+
+    rec_a_paused = resolve_border_appearance({
+        "mode": "recording_audio",
+        "paused": True,
+        "recording_elapsed_sec": 12.0,
+        "recording_audio_level": 0.3,
+        "recording_had_signal": True,
+    })
+    assert rec_a_paused.color_hex == "#3B82F6" and rec_a_paused.badge_bg_hex == "#1D4ED8"
+    assert rec_a_paused.badge == "REC AUDIO 0:12 · PAUSED"
+    assert rec_a_paused.hints == "F8 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
 
     rec_v_silent = resolve_border_appearance({
         "mode": "recording_video",
@@ -111,7 +157,9 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
         "recording_audio_level": 0.0,
         "recording_had_signal": False,
     })
-    assert rec_v_silent.color_hex == "#0EA5E9"
+    assert rec_v_silent.color_hex == "#0EA5E9" and rec_v_silent.badge_bg_hex == "#DC2626"
+    assert rec_v_silent.badge == "REC SCREEN 0:03 · NO MIC"
+    assert rec_v_silent.hints == "F9 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
     assert (
         rec_v_silent.label
         == "REC SCREEN 0:03 · NO MIC · F9 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
@@ -119,16 +167,39 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     assert rec_v_silent.mic_no_signal is True and rec_v_silent.mic_level == 0.0
 
     encoding = resolve_border_appearance({"mode": "encoding"})
-    assert encoding.color_hex == "#2563EB"
+    assert encoding.color_hex == "#2563EB" and encoding.badge_bg_hex == "#1E40AF"
+    assert encoding.badge == "SAVING CLIP..."
+    assert encoding.hints == "Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
     assert encoding.label == "SAVING CLIP... · Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
 
     paused_custom = resolve_border_appearance(
-        {"mode": "paused"}, key_pause="f12", key_stop="ctrl+f12", key_exit="ctrl+alt+f12"
+        {"mode": "paused"},
+        key_audio="f6",
+        key_video="f7",
+        key_pause="f12",
+        key_stop="ctrl+f12",
+        key_exit="ctrl+alt+f12",
     )
-    assert paused_custom.label == "PAUSED · F12 Resume · Ctrl+F12 Stop · Ctrl+Alt+F12 Exit"
+    assert paused_custom.badge == "PAUSED"
+    assert paused_custom.hints == "F12 Resume · F6 Audio · F7 Screen · Ctrl+F12 Stop · Ctrl+Alt+F12 Exit"
+    assert (
+        paused_custom.label
+        == "PAUSED · F12 Resume · F6 Audio · F7 Screen · Ctrl+F12 Stop · Ctrl+Alt+F12 Exit"
+    )
     paused_default = resolve_border_appearance({"mode": "paused"})
-    assert paused_default.color_hex == "#EF4444"
-    assert paused_default.label == "PAUSED · F10 Resume · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert paused_default.color_hex == "#EF4444" and paused_default.badge_bg_hex == "#B91C1C"
+    assert paused_default.badge == "PAUSED"
+    assert (
+        paused_default.label
+        == "PAUSED · F10 Resume · F8 Audio · F9 Screen · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    )
+
+    paused_q1 = resolve_border_appearance({"mode": "paused", "pending_count": 1})
+    assert paused_q1.badge == "PAUSED · STEERING QUEUED"
+    paused_q2 = resolve_border_appearance({"mode": "paused", "pending_count": 2})
+    assert paused_q2.badge == "PAUSED · 2 CLIPS QUEUED"
+    paused_guide = resolve_border_appearance({"mode": "paused", "guide_only": True})
+    assert paused_guide.badge == "PAUSED · GUIDE ONLY"
 
 
 def test_status_border_overlay_forwards_key_stop_and_key_exit() -> None:
@@ -215,6 +286,8 @@ def test_visual_status_priority_and_session_lifecycle() -> None:
 
 
 def test_status_border_overlay_restart_cycle_smoke() -> None:
+    from win_computer_use_mcp.state import GuidanceClip
+
     cfg = ComputerUseConfig.from_env()
     state = SessionState()
     border = StatusBorderOverlay(state=state, config=cfg)
@@ -231,13 +304,25 @@ def test_status_border_overlay_restart_cycle_smoke() -> None:
             time.sleep(0.07)
             state.update_recording_metrics(0.92, True, peak=0.96)
             time.sleep(0.07)
-            state.finish_recording(None)
+            state.finish_recording(
+                GuidanceClip(
+                    id="smoke1",
+                    kind="audio",
+                    path="C:/tmp/smoke1.mp3",
+                    duration_sec=1.0,
+                    created_at="2026-12-26T00:00:00+00:00",
+                )
+            )
+            assert state.visual_status()["mode"] == "steering_queued"
+            time.sleep(0.05)
+            state.set_paused(True)
+            assert state.visual_status()["mode"] == "paused"
+            time.sleep(0.05)
+            state.set_paused(False)
+            state.drain_pending()
             state.set_guide_only(True)
             state.set_visual_activity("ready")
             time.sleep(0.05)
-            state.set_paused(True)
-            time.sleep(0.05)
-            state.set_paused(False)
             state.set_guide_only(False)
         finally:
             border.stop()

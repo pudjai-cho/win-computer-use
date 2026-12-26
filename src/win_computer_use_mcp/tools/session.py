@@ -62,7 +62,7 @@ def register_session_tools(mcp: MCPServer) -> None:
     def set_guide_only(ctx: Context, enabled: bool) -> str:
         """Toggle guide-only mode (allows screenshot, ocr_screen, inspect_ui, highlight, speak, focus; blocks clicks/typing/clipboard-write/launch)."""
         app = get_app(ctx)
-        blocked = guard_tool_call(app)
+        blocked = guard_tool_call(app, check_guidance=False)
         if blocked is not None:
             return json_response(blocked)
         new_val = app.state.set_guide_only(enabled)
@@ -78,7 +78,7 @@ def register_session_tools(mcp: MCPServer) -> None:
     def wait(ctx: Context, seconds: float = 1.5) -> str:
         """Wait up to `seconds` (0.05..30) for UI/app loading; wakes immediately on pause, stop/cancel, or guidance."""
         app = get_app(ctx)
-        blocked = guard_tool_call(app, cleanup_clips=True)
+        blocked = guard_tool_call(app, cleanup_clips=True, check_guidance=False)
         if blocked is not None:
             return json_response(blocked)
         with app.state.track_working("waiting", hold_sec=app.config.working_hold_sec):
@@ -180,8 +180,8 @@ def register_session_tools(mcp: MCPServer) -> None:
                 "error": app.hotkeys.startup_error,
                 "recording_mode": app.config.recording_mode,
                 "bindings": {
-                    ka: f"{rec_verb} audio (.mp3)",
-                    kv: f"{rec_verb} screen + cursor + audio (.mp4)",
+                    ka: f"{rec_verb} audio (.mp3) anytime during an active session (including working or paused)",
+                    kv: f"{rec_verb} screen + cursor + audio (.mp4) anytime during an active session (including working or paused)",
                     kp: "tap to pause / resume agent input",
                     ks: "tap to cancel current task and wait for new recording",
                     ke: "tap to end the session completely (hide border, release hotkeys, stop agent)",
@@ -286,7 +286,7 @@ def register_session_tools(mcp: MCPServer) -> None:
     def set_paused(ctx: Context, paused: bool) -> str:
         """Explicitly pause or resume agent mouse/keyboard/window input (same state toggled by pause hotkey)."""
         app = get_app(ctx)
-        blocked = guard_tool_call(app)
+        blocked = guard_tool_call(app, check_guidance=False)
         if blocked is not None:
             return json_response(blocked)
         new_state = app.state.set_paused(paused)

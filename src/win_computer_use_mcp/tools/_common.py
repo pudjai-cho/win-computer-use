@@ -42,8 +42,9 @@ def guard_tool_call(
     *,
     mutating: bool | None = None,
     cleanup_clips: bool = False,
+    check_guidance: bool = True,
 ) -> dict[str, Any] | None:
-    """Run the standard cancel check, session activation, optional clip cleanup, and action guard."""
+    """Run the standard cancel check, session activation, optional clip cleanup, and action/guidance guard."""
     blocked = app.state.cancel_blocker()
     if blocked is not None:
         return blocked
@@ -52,6 +53,8 @@ def guard_tool_call(
         cleanup_read_clips(app)
     if mutating is not None:
         return app.state.guard_action(mutating=mutating)
+    if check_guidance:
+        return app.state.guard_guidance_only()
     return None
 
 

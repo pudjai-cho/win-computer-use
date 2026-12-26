@@ -101,52 +101,93 @@ def test_hold_mode_down_starts_and_up_stops(tmp_path: Path) -> None:
     recorder.stop.assert_called_once_with()
 
 
-def test_recording_hotkeys_gated_to_listening_ready_or_stopped(tmp_path: Path) -> None:
+def test_recording_hotkeys_active_in_session_and_blocked_when_inactive_or_encoding(
+    tmp_path: Path,
+) -> None:
     mgr, recorder, state = _make_manager(tmp_path, recording_mode="toggle")
 
-    # Orange working state: F8/F9 pass through, F10, Shift+F10, and Ctrl+Shift+F10 stay intercepted.
+    # Orange working state (idle or inside track_working): all hotkeys stay intercepted.
     assert state.visual_status()["mode"] == "working"
+    assert mgr.should_intercept_action("audio") is True
+    assert mgr.should_intercept_action("video") is True
+    assert mgr.should_intercept_action("pause") is True
+    assert mgr.should_intercept_action("stop") is True
+    assert mgr.should_intercept_action("exit") is True
+
+    with state.track_working("click"):
+        assert mgr.should_intercept_action("audio") is True
+        assert mgr.should_intercept_action("video") is True
+        mgr._handle_command("toggle", "audio")
+        recorder.start.assert_called_once_with("audio")
+        assert state.begin_recording("audio") is True
+        # Active recording can always be stopped.
+        mgr._handle_command("toggle", "audio")
+        recorder.stop.assert_called_once_with()
+
+    # During encoding, starting a new recording is blocked.
+    state.begin_encoding()
     assert mgr.should_intercept_action("audio") is False
     assert mgr.should_intercept_action("video") is False
     assert mgr.should_intercept_action("pause") is True
     assert mgr.should_intercept_action("stop") is True
     assert mgr.should_intercept_action("exit") is True
+    state.finish_recording(None)
 
-    mgr._handle_command("toggle", "audio")
-    mgr._handle_command("down", "audio")
-    recorder.start.assert_not_called()
-
-    # After Shift+F10 stop -> STOPPED (green), F8/F9 become active.
+    # After Shift+F10 stop -> STOPPED (green), F8/F9 remain active.
     mgr._handle_command("down", "stop")
     assert state.visual_status()["mode"] == "stopped"
     assert mgr.should_intercept_action("audio") is True
     assert mgr.should_intercept_action("video") is True
 
-    mgr._handle_command("toggle", "audio")
-    recorder.start.assert_called_once_with("audio")
-    assert state.begin_recording("audio") is True
-
-    # Even if listening is cleared while recording, stopping the active recording works.
-    state.clear_cancel()
+    # Steering queued state allows additional F8/F9 recordings.
+    state.finish_recording(
+        GuidanceClip(
+            id="q1",
+            kind="audio",
+            path=str((tmp_path / "recordings" / "q1.mp3").resolve()),
+            duration_sec=1.0,
+            created_at="2026-12-26T00:00:00+00:00",
+        )
+    )
+    assert state.visual_status()["mode"] == "steering_queued"
     assert mgr.should_intercept_action("audio") is True
-    mgr._handle_command("toggle", "audio")
-    recorder.stop.assert_called_once_with()
-    state.finish_recording(None)
-
-    # Back in working without cancel/ready/listening: F8/F9 pass through again.
-    assert mgr.should_intercept_action("audio") is False
+    assert mgr.should_intercept_action("video") is True
 
     # Explicit ready state allows F8/F9.
+    state.drain_pending()
     state.set_visual_activity("ready")
     assert mgr.should_intercept_action("audio") is True
     assert mgr.should_intercept_action("video") is True
     assert mgr.should_intercept_action("exit") is True
 
-    # Paused state blocks starting new recordings, but exit stays intercepted.
+    # Paused state allows F8/F9 and stays paused after saving the clip.
     state.set_paused(True)
-    assert mgr.should_intercept_action("audio") is False
+    assert mgr.should_intercept_action("audio") is True
+    assert mgr.should_intercept_action("video") is True
     assert mgr.should_intercept_action("exit") is True
+    recorder.reset_mock()
+    mgr._handle_command("toggle", "audio")
+    recorder.start.assert_called_once_with("audio")
+    assert state.begin_recording("audio") is True
+    state.finish_recording(
+        GuidanceClip(
+            id="p1",
+            kind="audio",
+            path=str((tmp_path / "recordings" / "p1.mp3").resolve()),
+            duration_sec=1.5,
+            created_at="2026-12-26T00:00:01+00:00",
+        )
+    )
+    assert state.paused is True
+    assert state.pending_count() == 1
+    assert state.visual_status()["mode"] == "paused"
     state.set_paused(False)
+    assert state.visual_status()["mode"] == "steering_queued"
+
+    # Inactive session blocks F8/F9.
+    state.deactivate_session()
+    assert mgr.should_intercept_action("audio") is False
+    assert mgr.should_intercept_action("video") is False
 
     # Active hold recording can always be released to stop.
     mgr_hold, rec_hold, st_hold = _make_manager(tmp_path, recording_mode="hold")
