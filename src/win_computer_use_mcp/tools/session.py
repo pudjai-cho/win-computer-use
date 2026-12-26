@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from mcp.server.mcpserver import Context, MCPServer
+from pydantic import BaseModel, ConfigDict
 
 from ..app import (
     cleanup_and_attach_pending,
@@ -15,6 +16,7 @@ from ..app import (
     stop_session as stop_session_ctrl,
 )
 from ..media import get_default_input_device_info
+from ..task_list import TaskStatus
 from ..win32 import (
     get_dpi_awareness_mode,
     list_monitors,
@@ -23,6 +25,15 @@ from ..win32 import (
 )
 from ._common import guard_tool_call
 from ._labels import label_highlight
+
+
+class TaskStepInput(BaseModel):
+    """Single task checklist item for the top-right status card."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str
+    status: TaskStatus = "pending"
 
 
 def register_session_tools(mcp: MCPServer) -> None:
@@ -154,6 +165,40 @@ def register_session_tools(mcp: MCPServer) -> None:
             hold_sec=app.config.working_hold_sec,
         )
         payload: dict[str, Any] = {"ok": True, "visual_status": vs}
+        cleanup_and_attach_pending(payload, app)
+        return json_response(payload)
+
+    @mcp.tool()
+    def set_tasks(
+        ctx: Context,
+        steps: list[TaskStepInput] | None = None,
+        clear: bool = False,
+    ) -> str:
+        """Show/update the top-right task checklist card (finished steps crossed out with strikethrough), or `clear=True` to hide it."""
+        app = get_app(ctx)
+        if clear:
+            ended = app.state.ended_blocker()
+            if ended is not None:
+                return json_response(ended)
+            app.state.set_tasks([])
+            payload: dict[str, Any] = {
+                "ok": True,
+                "tasks": [],
+                "visual_status": app.state.visual_status(),
+            }
+            cleanup_and_attach_pending(payload, app)
+            return json_response(payload)
+        blocked = app.state.cancel_blocker()
+        if blocked is not None:
+            return json_response(blocked)
+        ensure_session_active(app)
+        raw_steps = [{"title": s.title, "status": s.status} for s in (steps or [])]
+        updated = app.state.set_tasks(raw_steps)
+        payload = {
+            "ok": True,
+            "tasks": updated,
+            "visual_status": app.state.visual_status(),
+        }
         cleanup_and_attach_pending(payload, app)
         return json_response(payload)
 

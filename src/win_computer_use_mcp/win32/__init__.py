@@ -31,6 +31,7 @@ from .ocr import WindowsOCR
 from .overlay import HighlightManager, show_click_pulse, show_highlight
 from .send_input import INPUT
 from .status_border import BorderAppearance, StatusBorderOverlay, resolve_border_appearance
+from .task_card import TaskCardLayout, TaskCardRowLayout, compute_task_card_layout
 from .uia import WindowsUIA
 from .windows import (
     get_foreground_hwnd,
@@ -48,11 +49,14 @@ __all__ = [
     "MeterBarLayout",
     "MeterSegment",
     "StatusBorderOverlay",
+    "TaskCardLayout",
+    "TaskCardRowLayout",
     "VK_LBUTTON",
     "VK_RBUTTON",
     "WindowsOCR",
     "WindowsUIA",
     "compute_meter_bar_layout",
+    "compute_task_card_layout",
     "ensure_dpi_awareness",
     "get_clipboard_text",
     "get_cursor_pos",

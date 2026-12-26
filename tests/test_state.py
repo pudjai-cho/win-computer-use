@@ -581,3 +581,61 @@ def test_persistent_task_label_and_thinking_flag() -> None:
     state.deactivate_session()
     assert state.visual_status()["task"] == ""
     assert state.visual_status()["thinking"] is False
+
+
+def test_task_checklist_lifecycle_and_listening_persistence() -> None:
+    state = SessionState()
+    state.activate_session(task="Old single label")
+
+    raw_steps = [
+        {"title": "  Pause   song  ", "status": "done"},
+        {"title": "   ", "status": "pending"},  # empty title dropped
+        {"title": "Open YouTube tab", "status": "in_progress"},
+        {"title": "Play Star Wars theme", "status": "bogus"},  # invalid -> pending
+    ] + [{"title": f"Extra {i}", "status": "pending"} for i in range(15)]
+
+    saved = state.set_tasks(raw_steps)
+    assert len(saved) == 12
+    assert saved[0] == {"title": "Pause song", "status": "done"}
+    assert saved[1] == {"title": "Open YouTube tab", "status": "in_progress"}
+    assert saved[2] == {"title": "Play Star Wars theme", "status": "pending"}
+    assert state.visual_status()["task"] == ""
+    assert state.visual_status()["tasks"] == saved
+
+    # Mid-task steering recording preserves an in-progress checklist
+    state.finish_recording(_clip("mid1", "audio"))
+    assert len(state.tasks()) == 12
+    state.drain_pending()
+
+    # Completed checklist stays visible during listening mode
+    done_steps = [
+        {"title": "Pause song", "status": "done"},
+        {"title": "Play Star Wars theme", "status": "skipped"},
+    ]
+    state.set_tasks(done_steps)
+    assert state.tasks() == done_steps
+
+    def _next_clip() -> None:
+        time.sleep(0.05)
+        assert state.visual_status()["mode"] == "listening"
+        assert state.visual_status()["tasks"] == done_steps
+        state.finish_recording(_clip("next1", "audio"))
+
+    t = threading.Thread(target=_next_clip)
+    t.start()
+    guided = state.wait_for_guidance(timeout_sec=2.0)
+    t.join(timeout=1.0)
+    assert guided["status"] == "guidance_received"
+    # New clip clears the previously completed checklist
+    assert state.tasks() == []
+
+    # Cancel and deactivate clear tasks
+    state.set_tasks([{"title": "Step A", "status": "in_progress"}])
+    state.cancel_current_task()
+    assert state.tasks() == []
+
+    state.clear_cancel()
+    state.set_tasks([{"title": "Step B", "status": "pending"}])
+    state.deactivate_session()
+    assert state.tasks() == []
+    assert state.visual_status()["tasks"] == []

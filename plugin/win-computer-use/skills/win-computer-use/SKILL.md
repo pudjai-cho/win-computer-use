@@ -50,14 +50,15 @@ Whenever `pending_guidance` is non-empty:
    - Use `speak("...")` for brief 1-sentence spoken updates.
    - Use `highlight(x, y, width, height, centered=True, label="...")` or `highlight(box=[x, y, w, h], label="...")` to point without clicking; call `highlight(clear=True)` to dismiss early.
    - When the user only wants you to find and point at UI (no accidental clicks near sensitive controls like billing or remote access), use `start_session(guide_only=True)` or `set_guide_only(True)` — observation, OCR, UIA, highlight, speak, and `window_action("focus")` still work while mutating actions are blocked.
-7. When waiting for the user's next instruction in live mode, call `wait_for_guidance(timeout_sec=120)`.
+7. When finishing a live desktop task, mark all steps `"done"` via `set_tasks(...)`, speak a concise update via `speak(...)`, and call `wait_for_guidance(timeout_sec=120)` to transition to green `LISTENING` mode (keeping the crossed-off checklist visible for the next instruction; auto-stops after 2 minutes of silence).
 
 ## Session Lifecycle (Dormant by Default)
 
 On Antigravity startup, the border overlay and global `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` hotkeys stay **OFF**.
-- **Start:** Call `start_session()` (or `start_session(guide_only=True)`, optional `task="Opening Firefox"` to pin a readable task label on the border) when beginning a session.
-- **Task label:** Call `set_status("working", detail="...")` to update the persistent task label as phases change (pass `detail=""` to clear it). Tool calls also automatically show readable action labels (`Opening Firefox`, `Focusing Chrome`, `Clicking "Settings"`, `Hotkey Ctrl+T`, etc.), and the badge switches to `THINKING` between tool calls after ~1.5s when no task label is pinned.
-- **End:** Always call `stop_session()` (or `set_status("off")`) immediately when finishing a desktop task or switching away to coding/chat so the border and highlights disappear and `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` release right away. Pressing `Ctrl+Shift+F10` does this immediately as well. `wait_for_guidance` auto-stops on timeout, and idle sessions auto-stop after 90 seconds.
+- **Start:** Call `start_session()` (or `start_session(guide_only=True)`, optional `task="Opening Firefox"` for a single-step label) when beginning a session.
+- **Task checklist:** For multi-step desktop tasks, break the plan into 2–12 short steps via `set_tasks(steps=[{"title": "...", "status": "in_progress"}, {"title": "...", "status": "pending"}])` instead of stuffing a long multi-step sentence into `set_status("working", detail=...)`. Update statuses as you go (`"in_progress"` highlights the active step and shows `i/n Title` on the orange pill; `"done"` / `"skipped"` crosses it out with dimmed strikethrough text on the top-right checklist card; `"failed"` marks an error). Mark all steps `"done"` when finished — the completed checklist stays visible during green `LISTENING` mode until a new recording/task starts or the session ends.
+- **Task label:** For quick single-step tasks, call `set_status("working", detail="...")` to pin a short label (pass `detail=""` to clear it). Tool calls also automatically show readable action labels (`Opening Firefox`, `Focusing Chrome`, `Clicking "Settings"`, `Hotkey Ctrl+T`, etc.), and the badge switches to `THINKING` between tool calls after ~1.5s when no active step or task label is pinned.
+- **After finishing a task:** Stay in green `LISTENING` mode by calling `wait_for_guidance(timeout_sec=120)` so the user can give follow-up `F8`/`F9` instructions without restarting the session (it auto-stops after 2 minutes of silence). Only call `stop_session()` (or `set_status("off")`) when the user explicitly asks to exit/stop or when switching away to non-desktop coding/chat work. Pressing `Ctrl+Shift+F10` ends the session immediately as well, and idle sessions auto-stop after 90 seconds.
 
 ## Hotkeys & Screen Border
 

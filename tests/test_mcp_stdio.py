@@ -1,4 +1,4 @@
-"""End-to-end MCP stdio client test verifying all 21 tools, read-only status, guide-only mode, OCR, and safety guards."""
+"""End-to-end MCP stdio client test verifying all 22 tools, read-only status, guide-only mode, OCR, and safety guards."""
 
 from __future__ import annotations
 
@@ -58,6 +58,7 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
                 "wait_for_guidance",
                 "ack_guidance",
                 "set_status",
+                "set_tasks",
                 "get_status",
                 "speak",
                 "highlight",
@@ -117,6 +118,41 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
 
             ws_res = await session.call_tool("set_status", {"status": "working", "detail": "test"})
             assert json.loads(ws_res.content[0].text)["visual_status"]["mode"] == "working"
+
+            tasks_res = await session.call_tool(
+                "set_tasks",
+                {
+                    "steps": [
+                        {"title": "Pause song", "status": "done"},
+                        {"title": "Play theme", "status": "in_progress"},
+                    ]
+                },
+            )
+            tasks_data = json.loads(tasks_res.content[0].text)
+            assert tasks_data["ok"] is True
+            assert len(tasks_data["tasks"]) == 2
+            assert tasks_data["visual_status"]["tasks"] == tasks_data["tasks"]
+
+            status_with_tasks = json.loads((await session.call_tool("get_status", {})).content[0].text)
+            assert status_with_tasks["visual_status"]["tasks"] == tasks_data["tasks"]
+
+            done_res = await session.call_tool(
+                "set_tasks",
+                {
+                    "steps": [
+                        {"title": "Pause song", "status": "done"},
+                        {"title": "Play theme", "status": "done"},
+                    ]
+                },
+            )
+            assert all(t["status"] == "done" for t in json.loads(done_res.content[0].text)["tasks"])
+
+            clr_res = await session.call_tool("set_tasks", {"clear": True})
+            clr_data = json.loads(clr_res.content[0].text)
+            assert clr_data["ok"] is True
+            assert clr_data["tasks"] == []
+            assert clr_data["visual_status"]["tasks"] == []
+
             rs_res = await session.call_tool("set_status", {"status": "ready"})
             assert json.loads(rs_res.content[0].text)["visual_status"]["mode"] == "ready"
             off_res = await session.call_tool("set_status", {"status": "off"})

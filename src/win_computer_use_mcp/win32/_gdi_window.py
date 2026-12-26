@@ -38,12 +38,14 @@ NULL_BRUSH = 5
 TRANSPARENT_BK = 1
 DT_LEFT = 0x0000
 DT_CENTER = 0x0001
+DT_RIGHT = 0x0002
 DT_VCENTER = 0x0004
 DT_SINGLELINE = 0x0020
 DT_CALCRECT = 0x0400
 DT_END_ELLIPSIS = 0x00008000
 SW_HIDE = 0
 SW_SHOWNOACTIVATE = 4
+FW_NORMAL = 400
 FW_SEMIBOLD = 600
 FW_BOLD = 700
 DEFAULT_CHARSET = 1
@@ -238,9 +240,11 @@ def create_segoe_ui_font(
     gdi32: ctypes.WinDLL,
     height: int = -13,
     weight: int = FW_SEMIBOLD,
+    *,
+    strikeout: bool = False,
 ) -> int:
     return gdi32.CreateFontW(
-        height, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET,
+        height, 0, 0, 0, weight, 0, 0, 1 if strikeout else 0, DEFAULT_CHARSET,
         0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI",
     )
 

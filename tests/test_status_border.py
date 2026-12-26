@@ -7,6 +7,7 @@ import time
 
 from win_computer_use_mcp.config import ComputerUseConfig
 from win_computer_use_mcp.state import SessionState
+from win_computer_use_mcp.task_list import TaskItem
 from win_computer_use_mcp.win32.meter_bar import (
     PEAK_HIGH_HEX,
     PEAK_LOW_HEX,
@@ -17,10 +18,13 @@ from win_computer_use_mcp.win32.meter_bar import (
     compute_meter_bar_layout,
 )
 from win_computer_use_mcp.win32.status_border import StatusBorderOverlay, resolve_border_appearance
+from win_computer_use_mcp.win32.task_card import compute_task_card_layout
 
 
 def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
-    inactive = resolve_border_appearance({"mode": "inactive"})
+    inactive = resolve_border_appearance(
+        {"mode": "inactive", "tasks": [{"title": "Ignored", "status": "pending"}]}
+    )
     assert (
         inactive.mode == "inactive"
         and inactive.border_px == 0
@@ -28,6 +32,7 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
         and inactive.badge == ""
         and inactive.hints == ""
         and inactive.badge_bg_hex == ""
+        and inactive.tasks == ()
     )
 
     ready = resolve_border_appearance({"mode": "ready"})
@@ -143,6 +148,28 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
         {"mode": "working", "task": "Opening Firefox", "guide_only": True}
     )
     assert working_task_guide.badge == "WORKING · GUIDE ONLY · Opening Firefox"
+
+    task_steps = [
+        {"title": "Pause Final Countdown", "status": "done"},
+        {"title": "Open YouTube tab", "status": "in_progress"},
+        {"title": "Play Star Wars theme", "status": "pending"},
+    ]
+    working_with_tasks = resolve_border_appearance(
+        {"mode": "working", "task": "Fallback", "tasks": task_steps, "thinking": True}
+    )
+    assert working_with_tasks.badge == "WORKING · 2/3 Open YouTube tab"
+    assert len(working_with_tasks.tasks) == 3
+
+    listening_with_tasks = resolve_border_appearance(
+        {"mode": "listening", "tasks": [{"title": "Pause song", "status": "done"}]}
+    )
+    assert listening_with_tasks.badge == "LISTENING"
+    assert listening_with_tasks.tasks == (TaskItem(title="Pause song", status="done"),)
+
+    paused_with_tasks = resolve_border_appearance({"mode": "paused", "tasks": task_steps})
+    assert len(paused_with_tasks.tasks) == 3
+    ready_with_tasks = resolve_border_appearance({"mode": "ready", "tasks": task_steps})
+    assert len(ready_with_tasks.tasks) == 3
 
     queued_one = resolve_border_appearance({"mode": "steering_queued", "pending_count": 1})
     assert queued_one.color_hex == "#8B5CF6" and queued_one.badge_bg_hex == "#6D28D9"
@@ -313,6 +340,61 @@ def test_visual_status_priority_and_session_lifecycle() -> None:
     assert "recording_video" in events and "inactive" in events
 
 
+def test_compute_task_card_layout_top_right_and_strikethrough() -> None:
+    primary = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+    assert (
+        compute_task_card_layout(
+            [], accent_hex="#F97316", primary_mon=primary, vx=0, vy=0
+        )
+        is None
+    )
+
+    items = [
+        TaskItem("Pause Final Countdown", "done"),
+        TaskItem("Open YouTube tab", "in_progress"),
+        TaskItem("Play theme", "pending"),
+        TaskItem("Skip ad", "skipped"),
+        TaskItem("Check audio", "failed"),
+    ]
+    layout = compute_task_card_layout(
+        items, accent_hex="#F97316", primary_mon=primary, vx=-1920, vy=-100, border_px=6, max_text_px=500
+    )
+    assert layout is not None
+    # Multi-monitor offset places card at top-right of primary monitor in virtual-desktop coords
+    pml = 0 - (-1920)
+    pmt = 0 - (-100)
+    assert layout.width == 360  # clamped to max width
+    assert layout.x + layout.width == pml + 1920 - 6 - 12
+    assert layout.y == pmt + 38
+    assert layout.header_text == "TASKS"
+    assert layout.progress_text == "2/5"
+    assert layout.all_done is False
+
+    r_done, r_active, r_pending, r_skipped, r_failed = layout.rows
+    assert r_done.strikeout is True and r_done.bold is False and r_done.text_hex == "#64748B"
+    assert r_done.indicator not in ("✓", "✗", "✕", "X")
+    assert r_skipped.strikeout is True and r_skipped.text_hex == "#64748B"
+    assert r_active.strikeout is False and r_active.bold is True
+    assert r_active.bg_hex != "" and r_active.accent_stripe_hex == "#F97316"
+    assert r_pending.strikeout is False and r_pending.bold is False
+    assert r_failed.strikeout is False and r_failed.bold is True
+
+    # Narrow text uses minimum card width; all finished switches header
+    done_layout = compute_task_card_layout(
+        [TaskItem("A", "done"), TaskItem("B", "skipped")],
+        accent_hex="#10B981",
+        primary_mon=primary,
+        vx=0,
+        vy=0,
+        max_text_px=20,
+    )
+    assert done_layout is not None
+    assert done_layout.width == 210
+    assert done_layout.all_done is True
+    assert done_layout.header_text == "TASKS · DONE"
+    assert done_layout.progress_text == "2/2"
+
+
 def test_status_border_overlay_restart_cycle_smoke() -> None:
     from win_computer_use_mcp.state import GuidanceClip
 
@@ -325,8 +407,13 @@ def test_status_border_overlay_restart_cycle_smoke() -> None:
         try:
             assert border.start() is True
             assert border.is_running is True
+            state.set_tasks([
+                {"title": "Pause Final Countdown", "status": "done"},
+                {"title": "Open YouTube tab", "status": "in_progress"},
+                {"title": "Play Star Wars theme", "status": "pending"},
+            ])
             state.set_visual_activity("working", "smoke", hold_sec=1.0)
-            time.sleep(0.05)
+            time.sleep(0.06)
             assert state.begin_recording("audio") is True
             state.update_recording_metrics(0.55, True, peak=0.82)
             time.sleep(0.07)
@@ -348,9 +435,16 @@ def test_status_border_overlay_restart_cycle_smoke() -> None:
             time.sleep(0.05)
             state.set_paused(False)
             state.drain_pending()
+            state.set_tasks([
+                {"title": "Pause Final Countdown", "status": "done"},
+                {"title": "Open YouTube tab", "status": "done"},
+                {"title": "Play Star Wars theme", "status": "done"},
+            ])
             state.set_guide_only(True)
             state.set_visual_activity("ready")
-            time.sleep(0.05)
+            time.sleep(0.06)
+            state.set_tasks([])
+            time.sleep(0.04)
             state.set_guide_only(False)
         finally:
             border.stop()

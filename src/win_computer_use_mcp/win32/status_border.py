@@ -12,6 +12,7 @@ from typing import Any
 
 from ..config import ComputerUseConfig
 from ..state import SessionState
+from ..task_list import TaskItem, active_task_summary, normalize_task_items
 from ._gdi_window import (
     COLOR_KEY_MAGENTA,
     DT_CALCRECT,
@@ -21,6 +22,7 @@ from ._gdi_window import (
     DT_SINGLELINE,
     DT_VCENTER,
     FW_BOLD,
+    FW_NORMAL,
     FW_SEMIBOLD,
     PAINTSTRUCT,
     SRCCOPY,
@@ -39,6 +41,7 @@ from ._gdi_window import (
 )
 from .dpi import get_virtual_desktop_bounds, list_monitors
 from .meter_bar import draw_obs_meter_bar
+from .task_card import compute_task_card_layout, draw_task_card
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +102,7 @@ class BorderAppearance:
     badge: str = ""
     hints: str = ""
     badge_bg_hex: str = ""
+    tasks: tuple[TaskItem, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -126,6 +130,7 @@ def resolve_border_appearance(
     guide_only = bool(visual_status.get("guide_only", False))
     pending_count = max(0, int(visual_status.get("pending_count") or 0))
     paused = bool(visual_status.get("paused", False))
+    tasks = normalize_task_items(visual_status.get("tasks"))
     ka = _format_hotkey_label(key_audio)
     kv = _format_hotkey_label(key_video)
     kp = _format_hotkey_label(key_pause)
@@ -159,6 +164,7 @@ def resolve_border_appearance(
             badge=badge,
             hints=hints,
             badge_bg_hex=badge_bg_hex,
+            tasks=tasks,
         )
 
     if mode == "inactive":
@@ -230,7 +236,8 @@ def resolve_border_appearance(
             all_hints,
         )
     if mode == "working":
-        task = str(visual_status.get("task") or "").strip()
+        active_step = active_task_summary(tasks)
+        task = active_step or str(visual_status.get("task") or "").strip()
         thinking = bool(visual_status.get("thinking", False))
         if task and detail and detail.lower() != task.lower():
             activity = f"{task} · {detail}"
@@ -415,6 +422,7 @@ def _paint_border_and_pill(
     hwnd: int,
     badge_font: int,
     hint_font: int,
+    card_fonts: tuple[int, int, int, int],
     app: BorderAppearance,
     phys: list[dict[str, Any]],
     bounds: tuple[int, int, int, int],
@@ -477,6 +485,61 @@ def _paint_border_and_pill(
                 _draw_pill_contents(
                     user32, gdi32, hdc, pill_rc.left, pill_rc.top, edge, badge_font, hint_font, app, layout
                 )
+
+            if app.tasks and not pill_only_paint:
+                card_header_font, card_active_font, card_normal_font, card_done_font = card_fonts
+                max_text_w = max(
+                    (_measure_text_w(user32, gdi32, hdc, card_active_font, t.title) for t in app.tasks),
+                    default=0,
+                )
+                card_layout = compute_task_card_layout(
+                    app.tasks,
+                    accent_hex=app.color_hex,
+                    primary_mon=phys[0],
+                    vx=vx,
+                    vy=vy,
+                    border_px=max(2, app.border_px),
+                    max_text_px=max_text_w,
+                )
+                if card_layout is not None:
+                    card_dc = gdi32.CreateCompatibleDC(hdc)
+                    card_bmp = (
+                        gdi32.CreateCompatibleBitmap(hdc, card_layout.width, card_layout.height)
+                        if card_dc
+                        else 0
+                    )
+                    if card_dc and card_bmp:
+                        old_card_bmp = gdi32.SelectObject(card_dc, card_bmp)
+                        try:
+                            draw_task_card(
+                                user32, gdi32, card_dc, 0, 0, card_layout,
+                                header_font=card_header_font,
+                                active_font=card_active_font,
+                                normal_font=card_normal_font,
+                                done_font=card_done_font,
+                            )
+                            gdi32.BitBlt(
+                                hdc, card_layout.x, card_layout.y,
+                                card_layout.width, card_layout.height,
+                                card_dc, 0, 0, SRCCOPY,
+                            )
+                        finally:
+                            if old_card_bmp:
+                                gdi32.SelectObject(card_dc, old_card_bmp)
+                            gdi32.DeleteObject(card_bmp)
+                            gdi32.DeleteDC(card_dc)
+                    else:
+                        if card_dc:
+                            gdi32.DeleteDC(card_dc)
+                        if card_bmp:
+                            gdi32.DeleteObject(card_bmp)
+                        draw_task_card(
+                            user32, gdi32, hdc, card_layout.x, card_layout.y, card_layout,
+                            header_font=card_header_font,
+                            active_font=card_active_font,
+                            normal_font=card_normal_font,
+                            done_font=card_done_font,
+                        )
         finally:
             gdi32.DeleteObject(edge)
         return pill_rc
@@ -575,6 +638,11 @@ class StatusBorderOverlay:
         phys = monitors[1:] if len(monitors) > 1 else monitors
         badge_font = create_segoe_ui_font(gdi32, height=-13, weight=FW_BOLD)
         hint_font = create_segoe_ui_font(gdi32, height=-12, weight=FW_SEMIBOLD)
+        card_header_font = create_segoe_ui_font(gdi32, height=-11, weight=FW_BOLD)
+        card_active_font = create_segoe_ui_font(gdi32, height=-12, weight=FW_SEMIBOLD)
+        card_normal_font = create_segoe_ui_font(gdi32, height=-12, weight=FW_NORMAL)
+        card_done_font = create_segoe_ui_font(gdi32, height=-12, weight=FW_NORMAL, strikeout=True)
+        card_fonts = (card_header_font, card_active_font, card_normal_font, card_done_font)
         last_pill_rect: wintypes.RECT | None = None
         current_timer_ms = 250
 
@@ -584,7 +652,7 @@ class StatusBorderOverlay:
                 app = self.current_appearance()
                 self._last_appearance = app
                 last_pill_rect = _paint_border_and_pill(
-                    user32, gdi32, hwnd, badge_font, hint_font, app, phys, bounds, last_pill_rect
+                    user32, gdi32, hwnd, badge_font, hint_font, card_fonts, app, phys, bounds, last_pill_rect
                 )
                 return 0
             if msg == WM_APP_UPDATE or msg == WM_TIMER:
@@ -606,6 +674,7 @@ class StatusBorderOverlay:
                         and prev.hints == nxt.hints
                         and prev.label == nxt.label
                         and prev.mic_no_signal == nxt.mic_no_signal
+                        and prev.tasks == nxt.tasks
                     )
                     if meter_only and last_pill_rect is not None:
                         user32.InvalidateRect(hwnd, ctypes.byref(last_pill_rect), False)
@@ -634,6 +703,9 @@ class StatusBorderOverlay:
                 gdi32.DeleteObject(badge_font)
             if hint_font:
                 gdi32.DeleteObject(hint_font)
+            for fnt in card_fonts:
+                if fnt:
+                    gdi32.DeleteObject(fnt)
 
         created = run_layered_overlay_window(
             user32,

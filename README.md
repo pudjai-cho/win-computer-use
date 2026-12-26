@@ -12,9 +12,9 @@ Every recording tracks peak/RMS dBFS levels, shows a live elapsed timer + OBS-st
 
 ## Screen Border Status Overlay (Active Only During a Session)
 
-On Antigravity boot, `win-computer-use` stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` are **not** hooked until a session starts (`start_session` or any active desktop/steering tool). Calling `stop_session()` / `set_status("off")`, pressing `Ctrl+Shift+F10`, timing out in `wait_for_guidance`, or staying idle for 90 seconds hides the border, clears highlights, and releases the hotkeys.
+On Antigravity boot, `win-computer-use` stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` are **not** hooked until a session starts (`start_session` or any active desktop/steering tool). After finishing a live desktop task, the agent stays in green `LISTENING` mode (`wait_for_guidance`, keeping the crossed-off top-right task checklist visible) so you can give follow-up instructions without restarting. Calling `stop_session()` / `set_status("off")`, pressing `Ctrl+Shift+F10`, timing out in `wait_for_guidance` (2 minutes by default), or staying idle for 90 seconds hides the border, clears highlights and checklist, and releases the hotkeys.
 
-While active, the click-through screen border + two-part top-center pill (**bold state badge** on the left + dark-slate **active hotkey hints tray** on the right) displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
+While active, the click-through screen border + two-part top-center pill (**bold state badge** on the left + dark-slate **active hotkey hints tray** on the right) + optional **top-right task checklist card** (showing each step with `▸` active highlight and dimmed strikethrough for finished steps) displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
 
 | Color | State | Meaning |
 | :--- | :--- | :--- |
@@ -25,7 +25,7 @@ While active, the click-through screen border + two-part top-center pill (**bold
 | **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | `REC AUDIO <timer>` / `REC SCREEN <timer>` (optional `· PAUSED` and/or `· NO MIC`) · `F8/F9 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit` with OBS-style dB meter bar (peak hold), or `SAVING CLIP...` · `Shift+F10 Cancel · Ctrl+Shift+F10 Exit` |
 | **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` (`PAUSED`, `PAUSED · STEERING QUEUED`, `PAUSED · N CLIPS QUEUED`, or `PAUSED · GUIDE ONLY` · `F10 Resume · F8 Audio · F9 Screen · Shift+F10 Stop · Ctrl+Shift+F10 Exit`) |
 
-## Tools (21 total)
+## Tools (22 total)
 
 ### Desktop Control (`tools/desktop.py`, `tools/sequence.py`, 10 tools)
 | Tool | Purpose |
@@ -41,7 +41,7 @@ While active, the click-through screen border + two-part top-center pill (**bold
 | `wait_for_change` | Poll for visual screen/window/region change and settle before returning; wakes immediately on pause, stop, or guidance |
 | `action_sequence` | Run a short deterministic batch (1..15 steps, flat `op` schema) with per-step F8/F9/F10/Shift+F10/guide-only guards, fail-fast stop on error/`no_change` (`require_change` defaults true on `wait_for_change`, false on input ops), and optional final `screenshot_after` |
 
-### Session & Steering (`tools/session.py`, 11 tools)
+### Session & Steering (`tools/session.py`, 12 tools)
 | Tool | Purpose |
 | :--- | :--- |
 | `start_session` | Show screen border overlay and enable global `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` hotkeys (optional `guide_only=True`, optional `task="Opening Firefox"`) |
@@ -52,6 +52,7 @@ While active, the click-through screen border + two-part top-center pill (**bold
 | `ack_guidance` | Delete delivered `.mp3`/`.mp4` clips immediately after reading them via `read_file` |
 | `get_status` | Strictly read-only status (never drains or deletes clips): session state, `guide_only`, border, hotkeys, monitors, active mic, recent/pending clips |
 | `set_status` | Set screen border to Green (`ready`), Orange (`working`, where `detail` pins a persistent high-level task label like `"Opening Firefox"`), or hide & deactivate (`off`) |
+| `set_tasks` | Show/update the top-right click-through task checklist card (finished steps crossed out with dimmed strikethrough, active step reflected as `i/n Title` on the orange pill), or `clear=True` to hide it |
 | `speak` | Non-blocking offline Windows SAPI text-to-speech |
 | `highlight` | Managed click-through highlight box (`x,y,width,height` or `box=[x,y,w,h]`, `centered`, `replace`, `exclude_from_capture`, `clear=True`) with Segoe UI label |
 | `set_paused` | Explicitly set pause state (same state toggled by pause hotkey) |
@@ -63,7 +64,7 @@ src/win_computer_use_mcp/
 ├── config.py, state.py, app.py, server.py, selftest.py
 ├── win32/     # dpi, send_input, keyboard, mouse, windows, clipboard, launcher, uia, ocr, overlay, status_border
 ├── media/     # beeps, ffmpeg, screenshot, recorder, hotkeys, tts
-└── tools/     # desktop (9 tools), sequence (1 tool), session (11 tools)
+└── tools/     # desktop (9 tools), sequence (1 tool), session (12 tools)
 ```
 
 ## Setup & Self-Test

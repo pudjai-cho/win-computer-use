@@ -11,8 +11,9 @@ import time
 from typing import Any, Literal
 
 from .guidance_queue import GuidanceClip, GuidanceQueue
+from .task_list import TaskItem, all_tasks_finished, normalize_task_items
 
-__all__ = ["GuidanceClip", "SessionState", "utc_now_iso"]
+__all__ = ["GuidanceClip", "SessionState", "TaskItem", "utc_now_iso"]
 
 _CANCELLED_TASK_MSG = (
     "User pressed the Stop hotkey (Shift+F10) to cancel all current tasks. "
@@ -64,6 +65,7 @@ class SessionState:
         self._working_until: float = 0.0
         self._working_detail: str = ""
         self._task_label: str = ""
+        self._tasks: tuple[TaskItem, ...] = ()
         self._listening: bool = False
         self._explicit_ready: bool = False
         self._listen_epoch: int = 0
@@ -82,6 +84,7 @@ class SessionState:
         self._working_until = 0.0
         self._working_detail = ""
         self._task_label = ""
+        self._tasks = ()
 
     def _snapshot_listeners_locked(self) -> list[Callable[[], None]]:
         return list(self._listeners)
@@ -332,6 +335,8 @@ class SessionState:
             if clip is not None:
                 self.cancelled_by_user = False
                 self._task_label = ""
+                if all_tasks_finished(self._tasks):
+                    self._tasks = ()
                 self._clips.add(clip)
             self._cond.notify_all()
             listeners = self._snapshot_listeners_locked()
@@ -396,6 +401,30 @@ class SessionState:
             self._notify_listeners(listeners)
         return cleaned
 
+    def set_tasks(
+        self,
+        steps: Sequence[TaskItem | dict[str, Any]] | None,
+    ) -> list[dict[str, str]]:
+        """Replace or clear the structured task checklist displayed on the top-right card."""
+        new_tasks = normalize_task_items(steps)
+        with self._cond:
+            changed = self._tasks != new_tasks
+            self._tasks = new_tasks
+            if new_tasks and self._task_label:
+                self._task_label = ""
+                changed = True
+            self.last_activity_at = time.monotonic()
+            listeners = self._snapshot_listeners_locked()
+            out = [t.to_dict() for t in self._tasks]
+        if changed:
+            self._notify_listeners(listeners)
+        return out
+
+    def tasks(self) -> list[dict[str, str]]:
+        """Return the current task checklist as a list of serializable dicts."""
+        with self._cond:
+            return [t.to_dict() for t in self._tasks]
+
     def set_visual_activity(
         self,
         status: Literal["ready", "working"],
@@ -431,6 +460,7 @@ class SessionState:
                 "mode": "inactive",
                 "detail": "",
                 "task": "",
+                "tasks": [],
                 "thinking": False,
                 "working_expires_in_sec": None,
                 "guide_only": False,
@@ -466,6 +496,7 @@ class SessionState:
             "mode": mode,
             "detail": self._working_detail if has_detail else "",
             "task": self._task_label,
+            "tasks": [t.to_dict() for t in self._tasks],
             "thinking": bool(mode == "working" and not action_active),
             "working_expires_in_sec": (
                 round(rem, 2)
