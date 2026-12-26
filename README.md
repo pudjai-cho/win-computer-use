@@ -32,14 +32,14 @@ While active, the click-through screen border + two-part top-center pill (**bold
 | :--- | :--- |
 | `screenshot` | Capture monitor, window (`window_only=True` or `hwnd`), or zoomed `region=[x, y, w, h]` JPEG; optional `0..1000` `grid` overlay |
 | `ocr_screen` | Offline Windows 11 WinRT OCR on screen/window/region returning normalized `0..1000` line boxes or tight `query` word-span matches |
-| `mouse_action` | `move`, `click`, `double_click`, `right_click`, `middle_click`, `drag`, `scroll` (V+H, `modifiers`, click pulse ring, `detect_change`, `screenshot_after`) |
+| `mouse_action` | `move`, `click`, `double_click`, `right_click`, `middle_click`, `drag`, `drag_path`, `move_path` (`spline`, `polyline`, `bezier`, `arc` curves), `scroll` (V+H, `modifiers`, click pulse ring, `detect_change`, `screenshot_after`) |
 | `keyboard_action` | `type` (Unicode), `press` (`repeat` 1..50), `hotkey` (scan codes + pacing; supports `ctrl+-`, `ctrl++`); optional `screenshot_after` |
 | `window_action` | `list` (with `process_name`/`class_name`, shell/overlay noise filtered), `focus`, `minimize`, `maximize`, `restore`, `close` (match by `title`, `process`, or `hwnd`; optional `screenshot_after`) |
 | `clipboard_action` | `get` (read exact copied context), `set`, `paste` (set + `Ctrl+V`) |
 | `open_target` | Launch apps, folders, files, or URLs directly via ShellExecute |
 | `inspect_ui` | Wrapper-aware deep Windows UI Automation (`0..1000` boxes, `query` filter, `uia_sparse` hint for Electron/custom apps) |
 | `wait_for_change` | Poll for visual screen/window/region change and settle before returning; wakes immediately on pause, stop, or guidance |
-| `action_sequence` | Run a short deterministic batch (1..15 steps, flat `op` schema) with per-step F8/F9/F10/Shift+F10/guide-only guards, fail-fast stop on error/`no_change` (`require_change` defaults true on `wait_for_change`, false on input ops), and optional final `screenshot_after` |
+| `action_sequence` | Run a short deterministic batch (1..15 steps, flat `op` schema, including curved `drag_path`/`move_path`) with per-step F8/F9/F10/Shift+F10/guide-only guards, fail-fast stop on error/`no_change` (`require_change` defaults true on `wait_for_change`, false on input ops), and optional final `screenshot_after` |
 
 ### Session & Steering (`tools/session.py`, 12 tools)
 | Tool | Purpose |

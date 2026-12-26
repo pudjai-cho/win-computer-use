@@ -27,6 +27,7 @@ from ..win32 import (
     mouse_click,
     mouse_drag,
     mouse_move,
+    mouse_path,
     mouse_scroll,
     normalized_to_screen,
     paste_text,
@@ -35,7 +36,14 @@ from ..win32 import (
     show_click_pulse,
     window_op,
 )
-from ._common import MouseOps, execute_mouse_op, format_maybe_screenshot, poll_for_change, text_result
+from ._common import (
+    MouseOps,
+    execute_mouse_op,
+    format_maybe_screenshot,
+    poll_for_change,
+    text_result,
+    validate_path_params,
+)
 from ._labels import label_sequence_step
 from ._sequence_targets import run_click_ui, run_wait_for_text, run_wait_for_ui
 
@@ -44,12 +52,13 @@ NON_MUTATING_OPS = frozenset({"focus", "wait", "wait_for_change", "wait_for_ui",
 WAIT_OPS = frozenset({"wait", "wait_for_change", "wait_for_ui", "wait_for_text"})
 REQUIRE_CHANGE_DEFAULT_OPS = frozenset({"wait_for_change", "wait_for_ui", "wait_for_text"})
 MOUSE_OPS = frozenset(
-    {"move", "click", "double_click", "right_click", "middle_click", "drag", "scroll"}
+    {"move", "click", "double_click", "right_click", "middle_click", "drag", "drag_path", "move_path", "scroll"}
 )
 _OP_DEFAULT_DELAY_MS: dict[str, int] = {
     "type": 50,
     "clipboard_set": 50,
     "move": 50,
+    "move_path": 50,
     "press": 80,
     "paste": 80,
     "scroll": 80,
@@ -62,6 +71,8 @@ StepOp = Literal[
     "middle_click",
     "move",
     "drag",
+    "drag_path",
+    "move_path",
     "scroll",
     "click_ui",
     "type",
@@ -88,10 +99,18 @@ class ActionStep(BaseModel):
     y: float | None = None
     x2: float | None = None
     y2: float | None = None
+    points: list[list[float]] | None = None
+    curve: Literal["spline", "polyline", "bezier", "arc"] = "spline"
+    closed: bool = False
+    radius: float | None = None
+    radius_y: float | None = None
+    start_angle: float = 0.0
+    end_angle: float = 360.0
+    steps: int | None = None
     scroll_delta: int = 0
     scroll_x: int = 0
     modifiers: list[str] | None = None
-    duration_ms: int = 180
+    duration_ms: int | None = None
     # UIA / OCR target fields
     query: str = ""
     control_type: str = ""
@@ -133,6 +152,22 @@ def validate_steps(steps: list[ActionStep]) -> str | None:
         elif step.op == "drag":
             if step.x is None or step.y is None or step.x2 is None or step.y2 is None:
                 return f"step {idx} (drag): x, y, x2, and y2 are required"
+        elif step.op in ("drag_path", "move_path"):
+            path_err = validate_path_params(
+                curve=step.curve,
+                points=step.points,
+                x=step.x,
+                y=step.y,
+                radius=step.radius,
+                radius_y=step.radius_y,
+                start_angle=step.start_angle,
+                end_angle=step.end_angle,
+                steps=step.steps,
+                button=step.button,
+                duration_ms=step.duration_ms,
+            )
+            if path_err is not None:
+                return f"step {idx} ({step.op}): {path_err}"
         elif step.op in ("click", "double_click", "right_click", "middle_click"):
             if (step.x is None) != (step.y is None):
                 return f"step {idx} ({step.op}): both x and y must be provided together"
@@ -251,6 +286,7 @@ def _current_mouse_ops() -> MouseOps:
         mouse_move=mouse_move,
         mouse_click=mouse_click,
         mouse_drag=mouse_drag,
+        mouse_path=mouse_path,
         mouse_scroll=mouse_scroll,
         show_click_pulse=show_click_pulse,
     )
@@ -296,6 +332,15 @@ def _run_step(
             y=step.y,
             x2=step.x2,
             y2=step.y2,
+            points=step.points,
+            curve=step.curve,
+            closed=step.closed,
+            radius=step.radius,
+            radius_y=step.radius_y,
+            start_angle=step.start_angle,
+            end_angle=step.end_angle,
+            steps=step.steps,
+            button=step.button,
             scroll_delta=step.scroll_delta,
             scroll_x=step.scroll_x,
             modifiers=step.modifiers,
@@ -303,6 +348,7 @@ def _run_step(
             monitor=eff_mon,
             end_monitor=step.end_monitor,
             click_feedback=app.config.click_feedback,
+            should_stop=app.state.should_stop_input,
             ops=_current_mouse_ops(),
         )
         step_res.update(fields)
@@ -655,7 +701,7 @@ def register_sequence_tools(mcp: MCPServer) -> None:
         after_delay_ms: int = 350,
         grid: bool = False,
     ) -> CallToolResult:
-        """Run a short deterministic batch (1..15 steps) with a flat `op` schema, guarded `click_ui` (exact, single-match, enabled, focus+occlusion+post-scan checks), read-only `wait_for_ui`/`wait_for_text`, per-step F8/F9/F10/Shift+F10/guide-only guards, op-aware delays, and smart-settle `screenshot_after`."""
+        """Run a short deterministic batch (1..15 steps) with a flat `op` schema, curved `drag_path`/`move_path` (`spline`, `polyline`, `bezier`, `arc`), guarded `click_ui` (exact, single-match, enabled, focus+occlusion+post-scan checks), read-only `wait_for_ui`/`wait_for_text`, per-step F8/F9/F10/Shift+F10/guide-only guards, op-aware delays, and smart-settle `screenshot_after`."""
         app = get_app(ctx)
         return execute_action_sequence(
             app,

@@ -76,9 +76,17 @@ def _patch_io(monkeypatch: Any, calls: list[tuple[str, Any]]) -> None:
     monkeypatch.setattr(
         seq_mod,
         "mouse_drag",
-        lambda x1, y1, x2, y2, duration_ms=180, modifiers=None: calls.append(
+        lambda x1, y1, x2, y2, duration_ms=180, modifiers=None, button="left", should_stop=None: calls.append(
             ("mouse_drag", (x1, y1, x2, y2, duration_ms, modifiers))
         ),
+    )
+    monkeypatch.setattr(
+        seq_mod,
+        "mouse_path",
+        lambda points, press_button=None, duration_ms=400, modifiers=None, should_stop=None: (
+            calls.append(("mouse_path", (list(points), press_button, duration_ms, modifiers))),
+            {"points_sent": len(points), "total_points": len(points), "interrupted": False},
+        )[1],
     )
     monkeypatch.setattr(
         seq_mod,

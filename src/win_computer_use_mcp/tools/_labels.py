@@ -87,6 +87,8 @@ _MOUSE_LABELS: dict[str, str] = {
     "middle_click": "Middle-clicking",
     "move": "Moving cursor",
     "drag": "Dragging",
+    "drag_path": "Drawing curve",
+    "move_path": "Moving along curve",
 }
 
 _CLIPBOARD_LABELS: dict[str, str] = {
@@ -209,6 +211,7 @@ def label_mouse_action(
     *,
     scroll_delta: int = 0,
     scroll_x: int = 0,
+    curve: str | None = None,
 ) -> str:
     """Format a readable label for `mouse_action`."""
     act = (action or "").strip().lower()
@@ -222,6 +225,13 @@ def label_mouse_action(
         if scroll_x < 0:
             return "Scrolling left"
         return "Scrolling"
+    if act == "drag_path":
+        curve_norm = (curve or "").strip().lower()
+        if curve_norm == "arc":
+            return "Drawing arc"
+        if curve_norm == "polyline":
+            return "Drawing path"
+        return "Drawing curve"
     return _MOUSE_LABELS.get(act, act.replace("_", " ").capitalize() or "Mouse action")
 
 
@@ -313,6 +323,7 @@ def label_sequence_step(idx: int, total: int, step: Any) -> str:
             op,
             scroll_delta=int(getattr(step, "scroll_delta", 0) or 0),
             scroll_x=int(getattr(step, "scroll_x", 0) or 0),
+            curve=getattr(step, "curve", None),
         )
     elif op == "wait_for_change":
         desc = label_capture_action("wait_for_change")

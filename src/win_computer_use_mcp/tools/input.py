@@ -52,23 +52,42 @@ def register_input_tools(mcp: MCPServer) -> None:
     @mcp.tool()
     def mouse_action(
         ctx: Context,
-        action: Literal["move", "click", "double_click", "right_click", "middle_click", "drag", "scroll"],
+        action: Literal[
+            "move",
+            "click",
+            "double_click",
+            "right_click",
+            "middle_click",
+            "drag",
+            "drag_path",
+            "move_path",
+            "scroll",
+        ],
         x: float | None = None,
         y: float | None = None,
         x2: float | None = None,
         y2: float | None = None,
+        points: list[list[float]] | None = None,
+        curve: Literal["spline", "polyline", "bezier", "arc"] = "spline",
+        closed: bool = False,
+        radius: float | None = None,
+        radius_y: float | None = None,
+        start_angle: float = 0.0,
+        end_angle: float = 360.0,
+        steps: int | None = None,
+        button: Literal["left", "right", "middle"] = "left",
         scroll_delta: int = 0,
         scroll_x: int = 0,
         modifiers: list[str] | None = None,
         monitor: str = "active",
         end_monitor: str | None = None,
-        duration_ms: int = 180,
+        duration_ms: int | None = None,
         detect_change: bool = False,
         screenshot_after: bool = False,
         after_delay_ms: int = 350,
         window_only: bool = False,
     ) -> CallToolResult:
-        """Perform a DPI-aware mouse action (0..1000 coords; optional `end_monitor` for cross-monitor drag) with click pulse, change diff, and `screenshot_after`."""
+        """Perform a DPI-aware mouse action (0..1000 coords; `drag_path`/`move_path` support `spline`, `polyline`, `bezier`, `arc`; optional `end_monitor` for cross-monitor drag) with click pulse, change diff, and `screenshot_after`."""
         app = get_app(ctx)
         blocked = guard_tool_call(app, mutating=True, cleanup_clips=True)
         if blocked is not None:
@@ -80,7 +99,7 @@ def register_input_tools(mcp: MCPServer) -> None:
         diff_rect: dict[str, int] | None = None
 
         with app.state.track_working(
-            label_mouse_action(action, scroll_delta=scroll_delta, scroll_x=scroll_x),
+            label_mouse_action(action, scroll_delta=scroll_delta, scroll_x=scroll_x, curve=curve),
             hold_sec=app.config.working_hold_sec,
         ):
             if want_before_thumb:
@@ -97,6 +116,15 @@ def register_input_tools(mcp: MCPServer) -> None:
                 y=y,
                 x2=x2,
                 y2=y2,
+                points=points,
+                curve=curve,
+                closed=closed,
+                radius=radius,
+                radius_y=radius_y,
+                start_angle=start_angle,
+                end_angle=end_angle,
+                steps=steps,
+                button=button,
                 scroll_delta=scroll_delta,
                 scroll_x=scroll_x,
                 modifiers=modifiers,
@@ -104,6 +132,7 @@ def register_input_tools(mcp: MCPServer) -> None:
                 monitor=monitor,
                 end_monitor=end_monitor,
                 click_feedback=app.config.click_feedback,
+                should_stop=app.state.should_stop_input,
             )
             if err is not None:
                 return text_result({"ok": False, "error": err})

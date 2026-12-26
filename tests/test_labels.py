@@ -36,6 +36,12 @@ def test_label_window_mouse_keyboard_clipboard_and_capture() -> None:
     assert label_mouse_action("middle_click") == "Middle-clicking"
     assert label_mouse_action("move") == "Moving cursor"
     assert label_mouse_action("drag") == "Dragging"
+    assert label_mouse_action("drag_path") == "Drawing curve"
+    assert label_mouse_action("drag_path", curve="spline") == "Drawing curve"
+    assert label_mouse_action("drag_path", curve="bezier") == "Drawing curve"
+    assert label_mouse_action("drag_path", curve="polyline") == "Drawing path"
+    assert label_mouse_action("drag_path", curve="arc") == "Drawing arc"
+    assert label_mouse_action("move_path") == "Moving along curve"
     assert label_mouse_action("scroll", scroll_delta=-3) == "Scrolling down"
     assert label_mouse_action("scroll", scroll_delta=3) == "Scrolling up"
     assert label_mouse_action("scroll", scroll_x=2) == "Scrolling right"
@@ -73,3 +79,11 @@ def test_label_sequence_step_readable_and_private() -> None:
     assert label_sequence_step(3, 4, ActionStep(op="wait_for_text", query="Saved")) == '4/4 Waiting for "Saved"'
     assert label_sequence_step(0, 1, ActionStep(op="paste", text="private-token")) == "1/1 Pasting text"
     assert label_sequence_step(0, 1, ActionStep(op="hotkey", keys="ctrl+t")) == "1/1 Hotkey Ctrl+T"
+    assert (
+        label_sequence_step(0, 1, ActionStep(op="drag_path", curve="arc", x=500, y=500, radius=100))
+        == "1/1 Drawing arc"
+    )
+    assert (
+        label_sequence_step(0, 1, ActionStep(op="drag_path", curve="polyline", points=[[0, 0], [10, 10]]))
+        == "1/1 Drawing path"
+    )

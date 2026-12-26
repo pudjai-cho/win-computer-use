@@ -1,6 +1,15 @@
 """Windows 11 DPI-aware input, clipboard, launcher, UIA, OCR, and overlay primitives."""
 
 from .clipboard import get_clipboard_text, paste_text, set_clipboard_text
+from .curves import (
+    CURVE_TYPES,
+    MAX_CONTROL_POINTS,
+    finalize_pixel_path,
+    sample_arc,
+    sample_bezier,
+    sample_polyline,
+    sample_spline,
+)
 from .dpi import (
     ensure_dpi_awareness,
     get_display_topology_key,
@@ -25,6 +34,7 @@ from .mouse import (
     mouse_click,
     mouse_drag,
     mouse_move,
+    mouse_path,
     mouse_scroll,
 )
 from .ocr import WindowsOCR
@@ -44,8 +54,10 @@ from .windows import (
 
 __all__ = [
     "BorderAppearance",
+    "CURVE_TYPES",
     "HighlightManager",
     "INPUT",
+    "MAX_CONTROL_POINTS",
     "MeterBarLayout",
     "MeterSegment",
     "StatusBorderOverlay",
@@ -58,6 +70,7 @@ __all__ = [
     "compute_meter_bar_layout",
     "compute_task_card_layout",
     "ensure_dpi_awareness",
+    "finalize_pixel_path",
     "get_clipboard_text",
     "get_cursor_pos",
     "get_display_topology_key",
@@ -76,6 +89,7 @@ __all__ = [
     "mouse_click",
     "mouse_drag",
     "mouse_move",
+    "mouse_path",
     "mouse_scroll",
     "normalized_to_screen",
     "open_target",
@@ -86,6 +100,10 @@ __all__ = [
     "resolve_border_appearance",
     "resolve_monitor",
     "resolve_monitor_for_rect",
+    "sample_arc",
+    "sample_bezier",
+    "sample_polyline",
+    "sample_spline",
     "screen_to_normalized",
     "screen_to_virtual_absolute_from_bounds",
     "set_clipboard_text",
