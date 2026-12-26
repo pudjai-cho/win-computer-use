@@ -13,6 +13,7 @@ import mss
 from PIL import Image
 
 from ._ps_worker import PersistentPowerShellWorker
+from .dpi import get_display_topology_key
 from .geometry import rect_to_normalized_box, resolve_capture_rect
 
 _EDGE_PUNCT = string.punctuation
@@ -20,12 +21,21 @@ _MSS_LOCAL = threading.local()
 
 
 def _grab_rgb(capture_rect: dict[str, int]) -> Image.Image:
-    """Capture `capture_rect` using a thread-local mss instance, resetting on error."""
+    """Capture `capture_rect` using a thread-local mss instance, resetting on hot-plug or error."""
+    topo = get_display_topology_key()
     sct = getattr(_MSS_LOCAL, "sct", None)
+    if sct is not None and getattr(_MSS_LOCAL, "topo", None) != topo:
+        try:
+            sct.close()
+        except Exception:
+            pass
+        sct = None
+        _MSS_LOCAL.sct = None
     if sct is None:
         mss_cls = getattr(mss, "MSS", mss.mss)
         sct = mss_cls()
         _MSS_LOCAL.sct = sct
+        _MSS_LOCAL.topo = topo
     try:
         shot = sct.grab(capture_rect)
     except Exception:
@@ -37,6 +47,7 @@ def _grab_rgb(capture_rect: dict[str, int]) -> Image.Image:
         mss_cls = getattr(mss, "MSS", mss.mss)
         sct = mss_cls()
         _MSS_LOCAL.sct = sct
+        _MSS_LOCAL.topo = topo
         shot = sct.grab(capture_rect)
     return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
 

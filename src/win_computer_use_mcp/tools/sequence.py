@@ -113,6 +113,7 @@ class ActionStep(BaseModel):
     region: list[float] | None = None
     window_only: bool | None = None
     monitor: str | None = None
+    end_monitor: str | None = None
     require_change: bool | None = None
     delay_after_ms: int | None = None
 
@@ -284,6 +285,7 @@ def _run_step(
             modifiers=step.modifiers,
             duration_ms=step.duration_ms,
             monitor=eff_mon,
+            end_monitor=step.end_monitor,
             click_feedback=app.config.click_feedback,
             ops=_current_mouse_ops(),
         )

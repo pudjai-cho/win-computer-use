@@ -622,3 +622,77 @@ def test_op_aware_default_delays(tmp_path: Path, monkeypatch: Any) -> None:
     waited.clear()
     seq_mod._sleep_between_steps(app, ActionStep(op="type", text="x"), default_delay_ms=200)
     assert waited == [0.2]
+
+
+def test_click_ui_uses_exact_screen_center_across_monitors(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    _patch_io(monkeypatch, calls)
+
+    monkeypatch.setattr(seq_mod, "get_foreground_hwnd", lambda: 2002)
+    monkeypatch.setattr(seq_mod, "get_root_window_at_point", lambda _x, _y: 2002)
+
+    seen_kwargs: list[dict[str, Any]] = []
+
+    class _CrossMonUIA:
+        def inspect(self, **kwargs: Any) -> dict[str, Any]:
+            seen_kwargs.append(kwargs)
+            return {
+                "ok": True,
+                "hwnd": 2002,
+                "elements": [
+                    {
+                        "type": "Button",
+                        "name": "OK",
+                        "center": [-234.0, 296.0],
+                        "screen_center": [-450, 320],
+                        "rect_normalized": {},
+                    }
+                ],
+            }
+
+        def close(self) -> None:
+            pass
+
+    app.uia = _CrossMonUIA()  # type: ignore[assignment]
+    res = execute_action_sequence(
+        app,
+        [ActionStep(op="click_ui", query="OK")],
+        hwnd=2002,
+        default_delay_ms=0,
+    )
+    data = json.loads(res.content[0].text)
+    assert data["ok"] is True
+    assert seen_kwargs[0]["include_screen_center"] is True
+    assert data["results"][0]["screen_pos"] == {"x": -450, "y": 320}
+    assert ("mouse_move", (-450, 320)) in calls
+
+
+def test_drag_with_end_monitor_across_mismatched_resolutions(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    _patch_io(monkeypatch, calls)
+
+    mon1 = {"index": 1, "left": 0, "top": 0, "width": 1920, "height": 1080}
+    mon2 = {"index": 2, "left": 1920, "top": 0, "width": 2560, "height": 1440}
+    monkeypatch.setattr(seq_mod, "resolve_monitor", lambda m: mon2 if m == "2" else mon1)
+    monkeypatch.setattr(
+        seq_mod,
+        "normalized_to_screen",
+        lambda x, y, mon: (
+            mon["left"] + round((x / 1000.0) * (mon["width"] - 1)),
+            mon["top"] + round((y / 1000.0) * (mon["height"] - 1)),
+        ),
+    )
+
+    res = execute_action_sequence(
+        app,
+        [ActionStep(op="drag", x=500, y=500, x2=500, y2=500, monitor="1", end_monitor="2", duration_ms=300)],
+        default_delay_ms=0,
+    )
+    data = json.loads(res.content[0].text)
+    assert data["ok"] is True
+    assert data["results"][0]["end_monitor_index"] == 2
+    assert data["results"][0]["screen_pos"] == {"x": 960, "y": 540}
+    assert data["results"][0]["end_screen_pos"] == {"x": 3200, "y": 720}
+    assert calls[1] == ("mouse_drag", (960, 540, 3200, 720, 300, None))

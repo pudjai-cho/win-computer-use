@@ -15,6 +15,7 @@ from ..win32 import (
     VK_LBUTTON,
     VK_RBUTTON,
     get_cursor_pos,
+    get_display_topology_key,
     is_mouse_button_down,
     screen_to_normalized,
 )
@@ -24,11 +25,20 @@ _MSS_LOCAL = threading.local()
 
 
 def _get_mss() -> Any:
+    topo = get_display_topology_key()
     sct = getattr(_MSS_LOCAL, "sct", None)
+    if sct is not None and getattr(_MSS_LOCAL, "topo", None) != topo:
+        try:
+            sct.close()
+        except Exception:
+            pass
+        sct = None
+        _MSS_LOCAL.sct = None
     if sct is None:
         mss_cls = getattr(mss, "MSS", mss.mss)
         sct = mss_cls()
         _MSS_LOCAL.sct = sct
+        _MSS_LOCAL.topo = topo
     return sct
 
 

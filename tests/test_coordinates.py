@@ -50,3 +50,46 @@ def test_region_normalized_to_screen_clamping() -> None:
         region_normalized_to_screen([0, 0, 0, 100], mon)
     with pytest.raises(ValueError):
         region_normalized_to_screen([0, 0, 100], mon)
+
+
+def test_resolve_monitor_for_rect_mismatched_and_negative_offsets(monkeypatch: pytest.MonkeyPatch) -> None:
+    from win_computer_use_mcp.win32 import dpi as dpi_mod
+
+    monitors = [
+        {"index": 0, "kind": "virtual_all", "left": -1920, "top": 0, "width": 6400, "height": 1440},
+        {"index": 1, "kind": "primary", "left": 0, "top": 0, "width": 1920, "height": 1080},
+        {"index": 2, "kind": "secondary", "left": 1920, "top": 0, "width": 2560, "height": 1440},
+        {"index": 3, "kind": "secondary", "left": -1920, "top": 0, "width": 1920, "height": 1080},
+    ]
+    monkeypatch.setattr(dpi_mod, "list_monitors", lambda: monitors)
+
+    # Fully inside negative-offset monitor 3
+    assert dpi_mod.resolve_monitor_for_rect({"left": -1500, "top": 100, "width": 800, "height": 600})["index"] == 3
+    # Straddling monitor 1 (200px wide overlap) and monitor 2 (600px wide overlap) -> picks 2
+    assert dpi_mod.resolve_monitor_for_rect({"left": 1720, "top": 100, "width": 800, "height": 600})["index"] == 2
+    # Off-screen near monitor 2 bottom -> nearest center picks 2
+    assert dpi_mod.resolve_monitor_for_rect({"left": 2500, "top": 2000, "width": 200, "height": 200})["index"] == 2
+
+
+def test_resolve_capture_rect_follows_window_monitor_when_cursor_elsewhere(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from win_computer_use_mcp.win32 import geometry as geo_mod
+
+    mon1 = {"index": 1, "kind": "primary", "left": 0, "top": 0, "width": 1920, "height": 1080}
+    mon2 = {"index": 2, "kind": "secondary", "left": 1920, "top": 0, "width": 2560, "height": 1440}
+    fg_win = {"hwnd": 202, "title": "Editor", "rect": {"left": 2000, "top": 100, "right": 3200, "bottom": 900}}
+
+    monkeypatch.setattr(geo_mod, "resolve_monitor", lambda _m: mon1)
+    monkeypatch.setattr(geo_mod, "get_foreground_window_info", lambda: fg_win)
+    monkeypatch.setattr(
+        geo_mod,
+        "get_window_rect",
+        lambda hwnd: {"left": 2000, "top": 100, "width": 1200, "height": 800} if hwnd == 202 else None,
+    )
+    monkeypatch.setattr(geo_mod, "resolve_monitor_for_rect", lambda _r, fallback="active": mon2)
+
+    mon, rect, win_info = geo_mod.resolve_capture_rect(monitor="active", window_only=True)
+    assert mon["index"] == 2
+    assert rect == {"left": 2000, "top": 100, "width": 1200, "height": 800}
+    assert win_info["hwnd"] == 202

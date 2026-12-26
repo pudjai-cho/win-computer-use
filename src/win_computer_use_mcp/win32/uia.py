@@ -5,8 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from ._ps_worker import PersistentPowerShellWorker
-from .dpi import resolve_monitor
+from .dpi import resolve_monitor, resolve_monitor_for_rect
 from .geometry import rect_to_normalized_box
+from .windows import get_window_rect
 
 _PS_UIA_LOOP = r"""
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
@@ -247,6 +248,7 @@ class WindowsUIA:
         control_type: str = "",
         enabled_only: bool = False,
         timeout_ms: int = 2500,
+        include_screen_center: bool = False,
     ) -> dict[str, Any]:
         clean_query = (query or "").strip()
         clean_ct = (control_type or "").strip()
@@ -265,7 +267,16 @@ class WindowsUIA:
         if not data.get("ok"):
             return data
 
-        mon = resolve_monitor(monitor)
+        resolved_hwnd = int(data.get("hwnd") or hwnd or 0)
+        mode = (monitor or "active").strip().lower()
+        mon: dict[str, Any] | None = None
+        if mode in {"active", "cursor"} and resolved_hwnd:
+            wrect = get_window_rect(resolved_hwnd)
+            if wrect is not None:
+                mon = resolve_monitor_for_rect(wrect, fallback=monitor)
+        if mon is None:
+            mon = resolve_monitor(monitor)
+
         normalized: list[dict[str, Any]] = []
         for el in data.get("elements") or []:
             norm_box = rect_to_normalized_box(el["left"], el["top"], el["width"], el["height"], mon)
@@ -276,6 +287,11 @@ class WindowsUIA:
                 "depth": int(el.get("depth", 1)),
                 **norm_box,
             }
+            if include_screen_center:
+                item["screen_center"] = [
+                    int(round(el["left"] + el["width"] / 2.0)),
+                    int(round(el["top"] + el["height"] / 2.0)),
+                ]
             auto_id = el.get("automation_id", "")
             if auto_id:
                 item["automation_id"] = auto_id
@@ -284,7 +300,7 @@ class WindowsUIA:
         result: dict[str, Any] = {
             "ok": True,
             "window_title": data.get("window_title", ""),
-            "hwnd": int(data.get("hwnd") or 0),
+            "hwnd": resolved_hwnd,
             "monitor_index": mon["index"],
             "elapsed_ms": data.get("elapsed_ms", 0),
             "truncated": bool(data.get("truncated", False)),

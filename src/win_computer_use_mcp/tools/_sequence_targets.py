@@ -62,6 +62,7 @@ def run_click_ui(
         exact=exact,
         control_type=step.control_type,
         enabled_only=True,
+        include_screen_center=True,
     )
     if not res.get("ok"):
         step_res["ok"] = False
@@ -81,8 +82,12 @@ def run_click_ui(
 
     el = elements[0]
     cx, cy = (float(el["center"][0]), float(el["center"][1]))
-    mon = ops.resolve_monitor(eff_mon)
-    px, py = ops.normalized_to_screen(cx, cy, mon)
+    sc = el.get("screen_center")
+    if isinstance(sc, (list, tuple)) and len(sc) == 2:
+        px, py = int(sc[0]), int(sc[1])
+    else:
+        mon = ops.resolve_monitor(eff_mon)
+        px, py = ops.normalized_to_screen(cx, cy, mon)
 
     # 3) WindowFromPoint occlusion check
     resolved_hwnd = target_hwnd or int(res.get("hwnd") or 0)

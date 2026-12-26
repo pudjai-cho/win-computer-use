@@ -14,6 +14,7 @@ SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
 SM_CXVIRTUALSCREEN = 78
 SM_CYVIRTUALSCREEN = 79
+SM_CMONITORS = 80
 
 _DPI_AWARENESS_MODE = "unknown"
 
@@ -130,6 +131,23 @@ def get_virtual_desktop_bounds() -> tuple[int, int, int, int]:
     )
 
 
+def get_display_topology_key() -> tuple[int, int, int, int, int]:
+    """Return a lightweight `(vx, vy, vw, vh, count)` key that changes on display hot-plug/resize."""
+    if sys.platform != "win32":
+        return (0, 0, 0, 0, 0)
+    try:
+        user32 = ctypes.windll.user32
+        return (
+            int(user32.GetSystemMetrics(SM_XVIRTUALSCREEN)),
+            int(user32.GetSystemMetrics(SM_YVIRTUALSCREEN)),
+            int(user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)),
+            int(user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)),
+            int(user32.GetSystemMetrics(SM_CMONITORS)),
+        )
+    except Exception:
+        return (0, 0, 0, 0, 0)
+
+
 def screen_to_virtual_absolute(px: int, py: int) -> tuple[int, int]:
     vx, vy, vw, vh = get_virtual_desktop_bounds()
     return screen_to_virtual_absolute_from_bounds(px, py, vx, vy, vw, vh)
@@ -191,3 +209,40 @@ def resolve_monitor(monitor: str = "active") -> dict[str, Any]:
                 return m
         raise ValueError(f"Monitor index {idx} not found (available: 0..{len(monitors) - 1})")
     raise ValueError(f"Invalid monitor selector: {monitor!r}")
+
+
+def resolve_monitor_for_rect(rect: dict[str, int], fallback: str = "active") -> dict[str, Any]:
+    """Return the physical monitor with the largest overlap with `rect` (or nearest center)."""
+    monitors = list_monitors()
+    physical = monitors[1:] if len(monitors) > 1 else monitors
+    if not physical:
+        return resolve_monitor(fallback)
+
+    rl = int(rect["left"])
+    rt = int(rect["top"])
+    rr = rl + int(rect["width"])
+    rb = rt + int(rect["height"])
+
+    best_mon: dict[str, Any] | None = None
+    best_area = 0
+    for m in physical:
+        ml, mt = int(m["left"]), int(m["top"])
+        mr, mb = ml + int(m["width"]), mt + int(m["height"])
+        ow = max(0, min(rr, mr) - max(rl, ml))
+        oh = max(0, min(rb, mb) - max(rt, mt))
+        area = ow * oh
+        if area > best_area:
+            best_area = area
+            best_mon = m
+    if best_mon is not None:
+        return best_mon
+
+    cx = rl + (rr - rl) / 2.0
+    cy = rt + (rb - rt) / 2.0
+    return min(
+        physical,
+        key=lambda m: (
+            (int(m["left"]) + int(m["width"]) / 2.0 - cx) ** 2
+            + (int(m["top"]) + int(m["height"]) / 2.0 - cy) ** 2
+        ),
+    )

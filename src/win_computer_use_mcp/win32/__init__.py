@@ -3,12 +3,14 @@
 from .clipboard import get_clipboard_text, paste_text, set_clipboard_text
 from .dpi import (
     ensure_dpi_awareness,
+    get_display_topology_key,
     get_dpi_awareness_mode,
     get_virtual_desktop_bounds,
     list_monitors,
     normalized_to_screen,
     region_normalized_to_screen,
     resolve_monitor,
+    resolve_monitor_for_rect,
     screen_to_normalized,
     screen_to_virtual_absolute_from_bounds,
 )
@@ -54,6 +56,7 @@ __all__ = [
     "ensure_dpi_awareness",
     "get_clipboard_text",
     "get_cursor_pos",
+    "get_display_topology_key",
     "get_dpi_awareness_mode",
     "get_foreground_hwnd",
     "get_foreground_window_info",
@@ -78,6 +81,7 @@ __all__ = [
     "region_normalized_to_screen",
     "resolve_border_appearance",
     "resolve_monitor",
+    "resolve_monitor_for_rect",
     "screen_to_normalized",
     "screen_to_virtual_absolute_from_bounds",
     "set_clipboard_text",

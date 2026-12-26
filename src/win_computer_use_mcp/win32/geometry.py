@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from .dpi import region_normalized_to_screen, resolve_monitor
+from .dpi import region_normalized_to_screen, resolve_monitor, resolve_monitor_for_rect
 from .windows import get_foreground_window_info, get_window_rect
 
 
@@ -32,10 +32,10 @@ def resolve_capture_rect(
     region: Sequence[float] | None = None,
 ) -> tuple[dict[str, Any], dict[str, int], dict[str, Any] | None]:
     """Resolve `(monitor_info, capture_rect, window_info)` clamped to monitor bounds."""
-    mon = resolve_monitor(monitor)
     fg = get_foreground_window_info()
 
     if region is not None:
+        mon = resolve_monitor(monitor)
         return mon, region_normalized_to_screen(region, mon), fg
 
     if hwnd or window_only:
@@ -43,6 +43,12 @@ def resolve_capture_rect(
         if target_hwnd:
             wrect = get_window_rect(target_hwnd)
             if wrect is not None:
+                mode = (monitor or "active").strip().lower()
+                mon = (
+                    resolve_monitor_for_rect(wrect, fallback=monitor)
+                    if mode in {"active", "cursor"}
+                    else resolve_monitor(monitor)
+                )
                 clamped = clamp_rect_to_monitor(wrect, mon)
                 if clamped is not None:
                     win_info = (
@@ -52,6 +58,7 @@ def resolve_capture_rect(
                     )
                     return mon, clamped, win_info
 
+    mon = resolve_monitor(monitor)
     full_rect = {
         "left": int(mon["left"]),
         "top": int(mon["top"]),

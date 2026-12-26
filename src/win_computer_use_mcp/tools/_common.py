@@ -90,6 +90,7 @@ def execute_mouse_op(
     modifiers: Sequence[str] | None = None,
     duration_ms: int = 180,
     monitor: str = "active",
+    end_monitor: str | None = None,
     click_feedback: bool = True,
     ops: MouseOps | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], str | None]:
@@ -120,10 +121,17 @@ def execute_mouse_op(
     elif action == "drag":
         if x is None or y is None or x2 is None or y2 is None:
             return fields, mon, "x, y, x2, y2 are required for drag"
-        px2, py2 = m.normalized_to_screen(x2, y2, mon)
+        end_mon = (
+            m.resolve_monitor(end_monitor)
+            if (end_monitor and end_monitor.strip())
+            else mon
+        )
+        px2, py2 = m.normalized_to_screen(x2, y2, end_mon)
         m.mouse_drag(px, py, px2, py2, duration_ms=duration_ms, modifiers=modifiers)
         fields["end_screen_pos"] = {"x": px2, "y": py2}
         fields["end_normalized_pos"] = {"x": x2, "y": y2}
+        if end_mon.get("index") != mon.get("index"):
+            fields["end_monitor_index"] = end_mon["index"]
     elif action == "scroll":
         m.mouse_scroll(delta_y=scroll_delta, delta_x=scroll_x)
         fields["scroll_delta"] = scroll_delta

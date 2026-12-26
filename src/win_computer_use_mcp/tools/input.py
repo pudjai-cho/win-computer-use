@@ -54,13 +54,14 @@ def register_input_tools(mcp: MCPServer) -> None:
         scroll_x: int = 0,
         modifiers: list[str] | None = None,
         monitor: str = "active",
+        end_monitor: str | None = None,
         duration_ms: int = 180,
         detect_change: bool = False,
         screenshot_after: bool = False,
         after_delay_ms: int = 350,
         window_only: bool = False,
     ) -> CallToolResult:
-        """Perform a DPI-aware mouse action (0..1000 coords) with optional click pulse, change diff, and `screenshot_after`."""
+        """Perform a DPI-aware mouse action (0..1000 coords; optional `end_monitor` for cross-monitor drag) with click pulse, change diff, and `screenshot_after`."""
         app = get_app(ctx)
         blocked = guard_tool_call(app, mutating=True, cleanup_clips=True)
         if blocked is not None:
@@ -91,6 +92,7 @@ def register_input_tools(mcp: MCPServer) -> None:
                 modifiers=modifiers,
                 duration_ms=duration_ms,
                 monitor=monitor,
+                end_monitor=end_monitor,
                 click_feedback=app.config.click_feedback,
             )
             if err is not None:
