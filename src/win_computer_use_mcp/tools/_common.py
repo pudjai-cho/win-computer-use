@@ -104,7 +104,8 @@ def execute_mouse_op(
 
     if x is not None and y is not None:
         px, py = m.normalized_to_screen(x, y, mon)
-        m.mouse_move(px, py)
+        if action != "drag":
+            m.mouse_move(px, py)
         fields["screen_pos"] = {"x": px, "y": py}
         fields["normalized_pos"] = {"x": x, "y": y}
     else:

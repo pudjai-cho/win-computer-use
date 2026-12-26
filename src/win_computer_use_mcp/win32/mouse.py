@@ -79,8 +79,10 @@ def mouse_drag(
 ) -> None:
     with hold_modifiers(modifiers):
         mouse_move(px1, py1)
-        time.sleep(0.02)
+        time.sleep(0.025)
         send_inputs([make_mouse_input(MOUSEEVENTF_LEFTDOWN)])
+        # Give DWM / WinUI 3 title bars and drag handlers time to capture the pointer.
+        time.sleep(0.035)
         steps = max(4, min(30, duration_ms // 12))
         step_sleep = max(0.005, (duration_ms / 1000.0) / steps)
         try:
@@ -88,6 +90,7 @@ def mouse_drag(
                 t = i / steps
                 mouse_move(round(px1 + (px2 - px1) * t), round(py1 + (py2 - py1) * t))
                 time.sleep(step_sleep)
+            time.sleep(0.025)
         finally:
             send_inputs([make_mouse_input(MOUSEEVENTF_LEFTUP)])
 

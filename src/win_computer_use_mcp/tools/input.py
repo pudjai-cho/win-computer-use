@@ -162,8 +162,8 @@ def register_input_tools(mcp: MCPServer) -> None:
             if screenshot_after and after_delay_ms > 0:
                 before_thumb = _try_grab_before_thumb(monitor=monitor, window_only=window_only)
             if action == "type":
-                keyboard_type(text)
-                result: dict[str, Any] = {"ok": True, "action": "type", "length": len(text)}
+                typed = keyboard_type(text, should_stop=app.state.should_stop_input)
+                result: dict[str, Any] = {"ok": True, "action": "type", "length": len(text), "typed": typed}
             elif action == "press":
                 if not keys:
                     return text_result({"ok": False, "error": "keys is required for press"})

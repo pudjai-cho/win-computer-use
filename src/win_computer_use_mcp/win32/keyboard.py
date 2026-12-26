@@ -8,7 +8,7 @@ import ctypes
 import sys
 import time
 
-from .send_input import KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, INPUT, make_key_input, send_inputs
+from .send_input import KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, make_key_input, send_inputs
 
 VK_MAP: dict[str, int] = {
     "backspace": 0x08, "bksp": 0x08,
@@ -175,29 +175,42 @@ def keyboard_press(
     return sent
 
 
-def keyboard_type(text: str) -> None:
-    """Type arbitrary Unicode text via SendInput KEYEVENTF_UNICODE."""
+def keyboard_type(
+    text: str,
+    char_delay_sec: float = 0.016,
+    should_stop: Callable[[], bool] | None = None,
+) -> int:
+    """Type arbitrary Unicode text via paced per-character SendInput KEYEVENTF_UNICODE.
+
+    Windows 11 WinUI 3 / RichEdit apps (e.g. modern Notepad) drop, truncate, or repeat
+    characters when large KEYEVENTF_UNICODE batches are submitted in one SendInput call.
+    Sending one code point per call (keeping UTF-16 surrogate pairs together for emoji)
+    with a ~16 ms pacing delay keeps ASCII, Thai, CJK, symbols, and emoji exact without
+    modifying the user's clipboard. Returns the number of characters typed.
+    """
     if not text:
-        return
-    inputs: list[INPUT] = []
-    for ch in text:
-        if ch == "\r":
-            continue
+        return 0
+    delay = max(0.0, float(char_delay_sec))
+    chars = [ch for ch in text if ch != "\r"]
+    sent = 0
+    for idx, ch in enumerate(chars):
+        if should_stop is not None and should_stop():
+            break
         if ch == "\n":
-            inputs.append(make_key_input(vk=0x0D))
-            inputs.append(make_key_input(vk=0x0D, flags=KEYEVENTF_KEYUP))
-            continue
-        if ch == "\t":
-            inputs.append(make_key_input(vk=0x09))
-            inputs.append(make_key_input(vk=0x09, flags=KEYEVENTF_KEYUP))
-            continue
-        raw = ch.encode("utf-16-le")
-        for i in range(0, len(raw), 2):
-            code_unit = int.from_bytes(raw[i : i + 2], "little")
-            inputs.append(make_key_input(vk=0, scan=code_unit, flags=KEYEVENTF_UNICODE))
-            inputs.append(make_key_input(vk=0, scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
-    chunk = 64
-    for i in range(0, len(inputs), chunk):
-        send_inputs(inputs[i : i + chunk])
-        if i + chunk < len(inputs):
-            time.sleep(0.01)
+            events = [make_key_input(vk=0x0D), make_key_input(vk=0x0D, flags=KEYEVENTF_KEYUP)]
+        elif ch == "\t":
+            events = [make_key_input(vk=0x09), make_key_input(vk=0x09, flags=KEYEVENTF_KEYUP)]
+        else:
+            raw = ch.encode("utf-16-le")
+            events = []
+            for i in range(0, len(raw), 2):
+                code_unit = int.from_bytes(raw[i : i + 2], "little")
+                events.append(make_key_input(vk=0, scan=code_unit, flags=KEYEVENTF_UNICODE))
+                events.append(
+                    make_key_input(vk=0, scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)
+                )
+        send_inputs(events)
+        sent += 1
+        if delay > 0 and idx + 1 < len(chars):
+            time.sleep(delay)
+    return sent

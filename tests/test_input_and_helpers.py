@@ -196,3 +196,44 @@ def test_format_maybe_screenshot_uses_smart_settle_when_before_thumb_provided(
     assert poll_calls[0]["base_thumb"] is thumb
     assert poll_calls[0]["settle_ms"] == 120
     assert poll_calls[0]["timeout_sec"] == 0.35
+
+
+def test_mouse_drag_settles_on_down_and_up_and_no_double_move(monkeypatch: Any) -> None:
+    from win_computer_use_mcp.tools import _common as common_mod
+    from win_computer_use_mcp.win32 import mouse as mouse_mod
+    from win_computer_use_mcp.win32.send_input import MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
+
+    events: list[tuple[str, Any]] = []
+    monkeypatch.setattr(mouse_mod, "mouse_move", lambda x, y: events.append(("move", (x, y))))
+    monkeypatch.setattr(
+        mouse_mod,
+        "send_inputs",
+        lambda inps: events.append(("flags", [i.u.mi.dwFlags for i in inps])),
+    )
+    monkeypatch.setattr(mouse_mod.time, "sleep", lambda s: events.append(("sleep", s)))
+
+    mouse_mod.mouse_drag(10, 20, 110, 120, duration_ms=48)
+    down_idx = next(i for i, e in enumerate(events) if e == ("flags", [MOUSEEVENTF_LEFTDOWN]))
+    up_idx = next(i for i, e in enumerate(events) if e == ("flags", [MOUSEEVENTF_LEFTUP]))
+    # Must settle after initial move, after LEFTDOWN (before first drag move), and before LEFTUP.
+    assert events[down_idx - 1][0] == "sleep"
+    assert events[down_idx + 1][0] == "sleep"
+    assert events[down_idx + 1][1] >= 0.03
+    assert events[up_idx - 1][0] == "sleep"
+    assert events[up_idx - 1][1] >= 0.02
+
+    moves: list[tuple[int, int]] = []
+    drags: list[tuple[int, int, int, int]] = []
+    ops = common_mod.MouseOps(
+        resolve_monitor=lambda _m: {"index": 1, "left": 0, "top": 0, "width": 1000, "height": 1000},
+        normalized_to_screen=lambda x, y, _mon: (int(x), int(y)),
+        get_cursor_pos=lambda: (0, 0),
+        mouse_move=lambda x, y: moves.append((x, y)),
+        mouse_click=lambda *_a, **_k: None,
+        mouse_drag=lambda x1, y1, x2, y2, **_k: drags.append((x1, y1, x2, y2)),
+        mouse_scroll=lambda *_a, **_k: None,
+        show_click_pulse=lambda *_a, **_k: True,
+    )
+    common_mod.execute_mouse_op("drag", x=10, y=20, x2=100, y2=200, ops=ops)
+    assert moves == []
+    assert drags == [(10, 20, 100, 200)]

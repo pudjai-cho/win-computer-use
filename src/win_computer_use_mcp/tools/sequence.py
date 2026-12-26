@@ -313,8 +313,9 @@ def _run_step(
         return step_res, None, None, None
 
     if step.op == "type":
-        keyboard_type(step.text)
+        typed = keyboard_type(step.text, should_stop=app.state.should_stop_input)
         step_res["length"] = len(step.text)
+        step_res["typed"] = typed
     elif step.op == "press":
         sent = keyboard_press(
             step.keys,

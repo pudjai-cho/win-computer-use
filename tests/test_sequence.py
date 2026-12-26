@@ -85,7 +85,11 @@ def _patch_io(monkeypatch: Any, calls: list[tuple[str, Any]]) -> None:
         "mouse_scroll",
         lambda delta_y=0, delta_x=0: calls.append(("mouse_scroll", (delta_y, delta_x))),
     )
-    monkeypatch.setattr(seq_mod, "keyboard_type", lambda text: calls.append(("type", text)))
+    monkeypatch.setattr(
+        seq_mod,
+        "keyboard_type",
+        lambda text, should_stop=None: (calls.append(("type", text)), len(text))[1],
+    )
     monkeypatch.setattr(
         seq_mod,
         "keyboard_press",
@@ -695,4 +699,4 @@ def test_drag_with_end_monitor_across_mismatched_resolutions(tmp_path: Path, mon
     assert data["results"][0]["end_monitor_index"] == 2
     assert data["results"][0]["screen_pos"] == {"x": 960, "y": 540}
     assert data["results"][0]["end_screen_pos"] == {"x": 3200, "y": 720}
-    assert calls[1] == ("mouse_drag", (960, 540, 3200, 720, 300, None))
+    assert calls == [("mouse_drag", (960, 540, 3200, 720, 300, None))]
