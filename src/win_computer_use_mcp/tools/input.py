@@ -28,6 +28,19 @@ from ._common import (
 )
 
 
+def _try_grab_before_thumb(
+    *,
+    monitor: str = "active",
+    window_only: bool = False,
+    hwnd: int | None = None,
+) -> Any:
+    try:
+        _, rect, _ = resolve_capture_rect(monitor=monitor, hwnd=hwnd, window_only=window_only)
+        return grab_thumbnail(rect)
+    except Exception:
+        return None
+
+
 def register_input_tools(mcp: MCPServer) -> None:
     @mcp.tool()
     def mouse_action(
@@ -54,16 +67,18 @@ def register_input_tools(mcp: MCPServer) -> None:
             return text_result(blocked)
 
         should_diff = bool(detect_change) or action == "scroll"
+        want_before_thumb = should_diff or (screenshot_after and after_delay_ms > 0)
         before_thumb = None
         diff_rect: dict[str, int] | None = None
 
         with app.state.track_working(action, hold_sec=app.config.working_hold_sec):
-            if should_diff:
-                _, diff_rect, _ = resolve_capture_rect(monitor=monitor, window_only=window_only)
+            if want_before_thumb:
                 try:
+                    _, diff_rect, _ = resolve_capture_rect(monitor=monitor, window_only=window_only)
                     before_thumb = grab_thumbnail(diff_rect)
                 except Exception:
                     before_thumb = None
+                    diff_rect = None
 
             fields, mon, err = execute_mouse_op(
                 action,
@@ -106,6 +121,7 @@ def register_input_tools(mcp: MCPServer) -> None:
             after_delay_ms=after_delay_ms,
             monitor=monitor,
             window_only=window_only,
+            before_thumb=before_thumb,
         )
 
     @mcp.tool()
@@ -126,7 +142,10 @@ def register_input_tools(mcp: MCPServer) -> None:
         if blocked is not None:
             return text_result(blocked)
 
+        before_thumb = None
         with app.state.track_working(action, hold_sec=app.config.working_hold_sec):
+            if screenshot_after and after_delay_ms > 0:
+                before_thumb = _try_grab_before_thumb(monitor=monitor, window_only=window_only)
             if action == "type":
                 keyboard_type(text)
                 result: dict[str, Any] = {"ok": True, "action": "type", "length": len(text)}
@@ -154,6 +173,7 @@ def register_input_tools(mcp: MCPServer) -> None:
             after_delay_ms=after_delay_ms,
             monitor=monitor,
             window_only=window_only,
+            before_thumb=before_thumb,
         )
 
     @mcp.tool()
@@ -173,7 +193,12 @@ def register_input_tools(mcp: MCPServer) -> None:
             blocked = guard_tool_call(app, mutating=(action != "focus"), cleanup_clips=True)
             if blocked is not None:
                 return text_result(blocked)
+            before_thumb = None
             with app.state.track_working(f"window {action}", hold_sec=app.config.working_hold_sec):
+                if screenshot_after and after_delay_ms > 0:
+                    before_thumb = _try_grab_before_thumb(
+                        monitor="active", window_only=window_only, hwnd=hwnd if window_only else None
+                    )
                 result = window_op(action=action, hwnd=hwnd, title=title, process=process)
             target_hwnd = (
                 int(result["window"]["hwnd"])
@@ -188,6 +213,7 @@ def register_input_tools(mcp: MCPServer) -> None:
                 monitor="active",
                 window_only=window_only,
                 hwnd=target_hwnd if window_only else None,
+                before_thumb=before_thumb,
             )
 
         result = window_op(action=action, hwnd=hwnd, title=title, process=process)

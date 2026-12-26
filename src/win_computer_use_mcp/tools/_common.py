@@ -144,12 +144,32 @@ def format_maybe_screenshot(
     window_only: bool = False,
     hwnd: int | None = None,
     grid: bool = False,
+    before_thumb: Any = None,
+    settle_ms: int = 120,
 ) -> CallToolResult:
     if not screenshot_after:
         cleanup_and_attach_pending(payload, app)
         return text_result(payload)
     delay_sec = max(0.0, min(5.0, float(after_delay_ms) / 1000.0))
-    if delay_sec >= 0.05:
+    if delay_sec >= 0.05 and before_thumb is not None:
+        _change_res, wait_res = poll_for_change(
+            app,
+            timeout_sec=max(0.15, min(1.5, float(after_delay_ms) / 1000.0)),
+            threshold=0.004,
+            settle_ms=settle_ms,
+            monitor=monitor,
+            hwnd=hwnd,
+            window_only=window_only,
+            base_thumb=before_thumb,
+            poll_interval_sec=0.05,
+        )
+        if wait_res is not None:
+            payload["after_wait"] = wait_res
+            payload["pending_guidance"] = wait_res.get("pending_guidance", [])
+            if wait_res.get("instruction"):
+                payload["instruction"] = wait_res["instruction"]
+            return text_result(payload)
+    elif delay_sec >= 0.05:
         wait_res = app.state.interruptible_wait(delay_sec)
         if wait_res.get("status") != "completed":
             payload["after_wait"] = wait_res
@@ -204,8 +224,18 @@ def poll_for_change(
     changed = False
     max_diff = 0.0
     last_change_at = 0.0
+    max_settle_ext = min(0.3, settle_sec)
 
-    while time.monotonic() < deadline:
+    while True:
+        now = time.monotonic()
+        if now >= deadline:
+            if not (
+                changed
+                and last_change_at > 0.0
+                and (now - last_change_at) < settle_sec
+                and now < (deadline + max_settle_ext)
+            ):
+                break
         wait_res = app.state.interruptible_wait(poll_interval_sec)
         if wait_res.get("status") != "completed":
             wait_res["changed"] = changed

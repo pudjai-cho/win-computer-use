@@ -22,18 +22,21 @@ Whenever `pending_guidance` is non-empty:
 
 ## Recommended Live Loop
 
+0. **Prefer the highest-level interface first:** Use CLI/PowerShell/APIs for file/system tasks and `chrome-devtools` MCP for browser tasks before falling back to pixel GUI control.
 1. Use `window_action(action="list")` to see visible apps with `process_name` and `class_name` (shell/overlay noise is filtered out). Prefer `window_action(action="focus", title="...")` or `process="..."` over Alt-Tab guessing.
-2. Capture what you need efficiently:
+2. Capture what you need efficiently (and **parallelize independent read-only calls** like `screenshot` + `inspect_ui` + `ack_guidance` in the same turn):
    - `screenshot(window_only=True, grid=True)` gives sharper text inside a floating window plus subtle `0..1000` monitor-normalized coordinate ticks.
    - `screenshot(region=[x, y, width, height])` captures a zoomed native-res crop.
 3. Locate controls accurately before clicking:
-   - Call `inspect_ui(query="...")` (wrapper-aware deep UIA traversal reaches nested controls).
+   - Call `inspect_ui(query="...")` (compiled C# `CacheRequest` deep UIA traversal reaches nested controls fast).
    - If `uia_sparse: true` (common in Electron/Chromium/custom-rendered apps) or you want to locate visible text directly, call `ocr_screen(query="...", window_only=True)` (offline WinRT OCR returning exact normalized `0..1000` word-span boxes and centers).
 4. Execute **short, interruptible actions** — use `action_sequence` for deterministic 2–6 step chains:
-   - `action_sequence(steps=[...], screenshot_after=True, window_only=True)`: flat `op` schema (max 15 steps) supporting `click`, `double_click`, `right_click`, `middle_click`, `move`, `drag`, `scroll`, `type`, `press`, `hotkey`, `paste`, `clipboard_set`, `focus`, `wait`, and `wait_for_change`.
-     - Ideal for known transitions like `focus` → `hotkey("ctrl+t")` → `type(url)` → `press("enter")` → `wait_for_change` in a single round-trip.
-     - Re-checks `F8`/`F9`/`F10`/`Shift+F10` and `guide_only` before **every** step, uses interruptible delays (`default_delay_ms=120`), and stops immediately on error or `no_change`.
-     - `wait_for_change` defaults to `require_change=True` (aborts remaining steps if the screen doesn't change; pass `require_change=False` for best-effort settle). Input ops default to `require_change=False` (opt-in assertion on critical clicks/keys).
+   - `action_sequence(steps=[...], screenshot_after=True, window_only=True)`: flat `op` schema (max 15 steps) supporting `click`, `double_click`, `right_click`, `middle_click`, `move`, `drag`, `scroll`, `click_ui`, `type`, `press`, `hotkey`, `paste`, `clipboard_set`, `focus`, `wait`, `wait_for_change`, `wait_for_ui`, and `wait_for_text`.
+     - Ideal for known transitions like `focus` → `hotkey("ctrl+t")` → `type(url)` → `press("enter")` → `wait_for_change` (or `click_ui(query="Settings")` → `wait_for_ui(query="Apply")`) in a single round-trip.
+     - **`click_ui`** is strictly guarded: enabled interactive OS controls only, exact single-match-only (aborts on 0 or 2+ matches with candidates), foreground `hwnd` drift guard, `WindowFromPoint` occlusion check, and post-scan `F8`/`F9`/`F10`/`Shift+F10`/`guide_only` re-check right before clicking.
+     - **`wait_for_ui` / `wait_for_text`** are strictly read-only (`wait_for_text` is change-gated to skip redundant OCR passes) and abort with `target_not_found` on timeout when `require_change` is true (default).
+     - Re-checks `F8`/`F9`/`F10`/`Shift+F10` and `guide_only` before **every** step, uses op-aware interruptible delays (`50 ms` type/move/clipboard_set, `80 ms` press/paste/scroll, `120 ms` clicks/drag/hotkey/focus), and smart-settles `screenshot_after`.
+     - **Safety rule:** Never bury destructive or irreversible commit clicks (`Delete`, `Send`, `Pay`, `Confirm`, `Uninstall`, UAC/security prompts) inside a blind `action_sequence` — confirm visually first.
      - Still use single-step tools whenever the next target depends on dynamic UI you haven't seen yet (search results, popups, dialogs, ads).
    - `mouse_action`: click/drag/scroll (`scroll_delta` vertical, `scroll_x` horizontal, `modifiers`). Pass `screenshot_after=True` to avoid an extra round-trip; `scroll` automatically reports `screen_changed` / `diff_pct` (or pass `detect_change=True` on clicks). Clicks show a brief visual click-pulse ring.
    - `keyboard_action`: `type` (Unicode), `press` (`repeat=1..50`), or `hotkey` (supports `ctrl+-`, `ctrl++`, `win+r`, etc.). Supports `screenshot_after=True`.

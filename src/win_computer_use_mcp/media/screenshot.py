@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import io
+import threading
 from typing import Any
 
 import mss
@@ -18,6 +19,30 @@ from ..win32 import (
     screen_to_normalized,
 )
 from ..win32.geometry import resolve_capture_rect
+
+_MSS_LOCAL = threading.local()
+
+
+def _get_mss() -> Any:
+    sct = getattr(_MSS_LOCAL, "sct", None)
+    if sct is None:
+        mss_cls = getattr(mss, "MSS", mss.mss)
+        sct = mss_cls()
+        _MSS_LOCAL.sct = sct
+    return sct
+
+
+def _grab_shot(rect: dict[str, int]) -> Any:
+    sct = _get_mss()
+    try:
+        return sct.grab(rect)
+    except Exception:
+        try:
+            sct.close()
+        except Exception:
+            pass
+        _MSS_LOCAL.sct = None
+        return _get_mss().grab(rect)
 
 __all__ = [
     "capture_screenshot",
@@ -115,13 +140,19 @@ def grab_thumbnail(
     rect: dict[str, int],
     size: tuple[int, int] = (160, 90),
 ) -> np.ndarray:
-    """Capture a tiny grayscale float32 thumbnail (0..1) for fast screen-change detection."""
-    mss_cls = getattr(mss, "MSS", mss.mss)
-    with mss_cls() as sct:
-        shot = sct.grab(rect)
-        img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-    thumb = img.convert("L").resize(size, Image.Resampling.BILINEAR)
-    return np.asarray(thumb, dtype=np.float32) / 255.0
+    """Capture a tiny grayscale float32 thumbnail (0..1) via strided NumPy subsampling."""
+    shot = _grab_shot(rect)
+    arr = np.frombuffer(shot.bgra, dtype=np.uint8).reshape(shot.height, shot.width, 4)
+    out_w, out_h = max(1, int(size[0])), max(1, int(size[1]))
+    ys = np.linspace(0, shot.height - 1, out_h, dtype=np.intp)
+    xs = np.linspace(0, shot.width - 1, out_w, dtype=np.intp)
+    sub = arr[np.ix_(ys, xs)]
+    gray = (
+        0.114 * sub[:, :, 0].astype(np.float32)
+        + 0.587 * sub[:, :, 1].astype(np.float32)
+        + 0.299 * sub[:, :, 2].astype(np.float32)
+    ) / 255.0
+    return gray
 
 
 def thumbnail_diff(a: np.ndarray, b: np.ndarray) -> float:
@@ -147,10 +178,8 @@ def capture_screenshot(
     )
 
     cx, cy = get_cursor_pos()
-    mss_cls = getattr(mss, "MSS", mss.mss)
-    with mss_cls() as sct:
-        shot = sct.grab(capture_rect)
-        img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+    shot = _grab_shot(capture_rect)
+    img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
 
     if draw_cursor:
         rel_x = cx - capture_rect["left"]
@@ -181,7 +210,7 @@ def capture_screenshot(
         img = draw_coordinate_grid(img, x0, y0, x1, y1, step=100)
 
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=jpeg_quality, optimize=True)
+    img.save(buf, format="JPEG", quality=jpeg_quality, optimize=False)
     nx, ny = screen_to_normalized(cx, cy, mon)
     meta: dict[str, Any] = {
         "monitor": mon,

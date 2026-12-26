@@ -36,3 +36,34 @@ def test_ocr_image_file_recognizes_synthetic_text(tmp_path: Path) -> None:
         assert rw < 420
     finally:
         ocr.close()
+
+
+def test_find_matching_spans_exact_avoids_substring_collisions() -> None:
+    line = {
+        "text": "Open Book Token OK!",
+        "words": [
+            {"text": "Open", "x": 10, "y": 10, "width": 40, "height": 20},
+            {"text": "Book", "x": 60, "y": 10, "width": 40, "height": 20},
+            {"text": "Token", "x": 110, "y": 10, "width": 50, "height": 20},
+            {"text": "OK!", "x": 170, "y": 10, "width": 30, "height": 20},
+        ],
+    }
+    sub_matches = _find_matching_spans(line, "ok", exact=False)
+    assert len(sub_matches) == 3
+
+    exact_matches = _find_matching_spans(line, "ok", exact=True)
+    assert len(exact_matches) == 1
+    assert exact_matches[0]["text"] == "OK!"
+
+    assert _find_matching_spans(line, "oo", exact=True) == []
+    assert _find_matching_spans(line, "book token", exact=True)[0]["text"] == "Book Token"
+
+
+def test_ocr_capture_bmp_path_smoke() -> None:
+    ocr = WindowsOCR()
+    try:
+        assert ocr.warm() is True
+        res = ocr.ocr_capture(monitor="primary", region=[0, 0, 200, 100])
+        assert res["ok"] is True
+    finally:
+        ocr.close()

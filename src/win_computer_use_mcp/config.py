@@ -77,6 +77,7 @@ class ComputerUseConfig:
     working_hold_sec: float = 8.0
     auto_start_on_boot: bool = False
     session_idle_timeout_sec: float = 90.0
+    prewarm_workers: bool = False
 
     @classmethod
     def from_env(cls) -> ComputerUseConfig:
@@ -148,5 +149,8 @@ class ComputerUseConfig:
             ),
             session_idle_timeout_sec=_parse_float(
                 os.environ.get("WIN_COMPUTER_USE_SESSION_IDLE_TIMEOUT_SEC"), 90.0, minimum=0.0
+            ),
+            prewarm_workers=_parse_bool(
+                os.environ.get("WIN_COMPUTER_USE_PREWARM_WORKERS"), True
             ),
         )

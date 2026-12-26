@@ -29,6 +29,48 @@ _IGNORED_CLASSES = {
 
 _EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 _KERNEL32: ctypes.WinDLL | None = None
+_USER32: ctypes.WinDLL | None = None
+GA_ROOT = 2
+
+
+def _get_user32() -> ctypes.WinDLL:
+    global _USER32
+    if _USER32 is None:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.WindowFromPoint.argtypes = [wintypes.POINT]
+        u32.WindowFromPoint.restype = wintypes.HWND
+        u32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        u32.GetAncestor.restype = wintypes.HWND
+        u32.GetForegroundWindow.argtypes = []
+        u32.GetForegroundWindow.restype = wintypes.HWND
+        _USER32 = u32
+    return _USER32
+
+
+def get_foreground_hwnd() -> int:
+    """Return the current foreground window handle (0 on non-Windows or none)."""
+    if sys.platform != "win32":
+        return 0
+    try:
+        return int(_get_user32().GetForegroundWindow() or 0)
+    except Exception:
+        return 0
+
+
+def get_root_window_at_point(px: int, py: int) -> int:
+    """Return the root top-level window handle visible at screen point `(px, py)`."""
+    if sys.platform != "win32":
+        return 0
+    try:
+        u32 = _get_user32()
+        pt = wintypes.POINT(int(px), int(py))
+        hwnd = u32.WindowFromPoint(pt)
+        if not hwnd:
+            return 0
+        root = u32.GetAncestor(hwnd, GA_ROOT)
+        return int(root or hwnd or 0)
+    except Exception:
+        return 0
 
 
 def _get_kernel32() -> ctypes.WinDLL:

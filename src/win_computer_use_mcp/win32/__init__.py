@@ -30,7 +30,14 @@ from .overlay import HighlightManager, show_click_pulse, show_highlight
 from .send_input import INPUT
 from .status_border import BorderAppearance, StatusBorderOverlay, resolve_border_appearance
 from .uia import WindowsUIA
-from .windows import get_foreground_window_info, get_window_rect, list_windows, window_op
+from .windows import (
+    get_foreground_hwnd,
+    get_foreground_window_info,
+    get_root_window_at_point,
+    get_window_rect,
+    list_windows,
+    window_op,
+)
 
 __all__ = [
     "BorderAppearance",
@@ -48,7 +55,9 @@ __all__ = [
     "get_clipboard_text",
     "get_cursor_pos",
     "get_dpi_awareness_mode",
+    "get_foreground_hwnd",
     "get_foreground_window_info",
+    "get_root_window_at_point",
     "get_virtual_desktop_bounds",
     "get_window_rect",
     "is_mouse_button_down",

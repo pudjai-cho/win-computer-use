@@ -19,6 +19,8 @@ from ..app import (
 from ..media import grab_thumbnail, resolve_capture_rect
 from ..win32 import (
     get_cursor_pos,
+    get_foreground_hwnd,
+    get_root_window_at_point,
     keyboard_hotkey,
     keyboard_press,
     keyboard_type,
@@ -34,12 +36,23 @@ from ..win32 import (
     window_op,
 )
 from ._common import MouseOps, execute_mouse_op, format_maybe_screenshot, poll_for_change, text_result
+from ._sequence_targets import run_click_ui, run_wait_for_text, run_wait_for_ui
 
 MAX_SEQUENCE_STEPS = 15
-NON_MUTATING_OPS = frozenset({"focus", "wait", "wait_for_change"})
+NON_MUTATING_OPS = frozenset({"focus", "wait", "wait_for_change", "wait_for_ui", "wait_for_text"})
+WAIT_OPS = frozenset({"wait", "wait_for_change", "wait_for_ui", "wait_for_text"})
+REQUIRE_CHANGE_DEFAULT_OPS = frozenset({"wait_for_change", "wait_for_ui", "wait_for_text"})
 MOUSE_OPS = frozenset(
     {"move", "click", "double_click", "right_click", "middle_click", "drag", "scroll"}
 )
+_OP_DEFAULT_DELAY_MS: dict[str, int] = {
+    "type": 50,
+    "clipboard_set": 50,
+    "move": 50,
+    "press": 80,
+    "paste": 80,
+    "scroll": 80,
+}
 
 StepOp = Literal[
     "click",
@@ -49,6 +62,7 @@ StepOp = Literal[
     "move",
     "drag",
     "scroll",
+    "click_ui",
     "type",
     "press",
     "hotkey",
@@ -57,6 +71,8 @@ StepOp = Literal[
     "focus",
     "wait",
     "wait_for_change",
+    "wait_for_ui",
+    "wait_for_text",
 ]
 
 
@@ -75,6 +91,12 @@ class ActionStep(BaseModel):
     scroll_x: int = 0
     modifiers: list[str] | None = None
     duration_ms: int = 180
+    # UIA / OCR target fields
+    query: str = ""
+    control_type: str = ""
+    exact: bool | None = None
+    button: Literal["left", "right", "middle"] = "left"
+    clicks: int = 1
     # Keyboard / clipboard fields
     text: str = ""
     keys: str = ""
@@ -112,6 +134,14 @@ def validate_steps(steps: list[ActionStep]) -> str | None:
         elif step.op in ("click", "double_click", "right_click", "middle_click"):
             if (step.x is None) != (step.y is None):
                 return f"step {idx} ({step.op}): both x and y must be provided together"
+        elif step.op == "click_ui":
+            if not step.query.strip():
+                return f"step {idx} (click_ui): query is required"
+            if step.clicks not in (1, 2):
+                return f"step {idx} (click_ui): clicks must be 1 or 2"
+        elif step.op in ("wait_for_ui", "wait_for_text"):
+            if not step.query.strip():
+                return f"step {idx} ({step.op}): query is required"
         elif step.op in ("press", "hotkey"):
             if not step.keys:
                 return f"step {idx} ({step.op}): keys is required"
@@ -371,8 +401,10 @@ def _sleep_between_steps(
 ) -> dict[str, Any] | None:
     if step.delay_after_ms is not None:
         delay_ms = max(0, min(5000, int(step.delay_after_ms)))
-    elif step.op in ("wait", "wait_for_change"):
+    elif step.op in WAIT_OPS:
         delay_ms = 0
+    elif default_delay_ms == 120:
+        delay_ms = _OP_DEFAULT_DELAY_MS.get(step.op, 120)
     else:
         delay_ms = max(0, min(5000, int(default_delay_ms)))
 
@@ -419,9 +451,11 @@ def execute_action_sequence(
     total = len(steps)
     results: list[dict[str, Any]] = []
     active_hwnd = hwnd
+    expected_hwnd = int(hwnd) if hwnd is not None else int(get_foreground_hwnd() or 0)
     stop_reason: str | None = None
     stopped_at: int | None = None
     last_op = ""
+    last_before_thumb: Any = None
 
     with app.state.track_working(f"sequence 1/{total}", hold_sec=app.config.working_hold_sec):
         for idx, step in enumerate(steps):
@@ -439,43 +473,97 @@ def execute_action_sequence(
                 eff_win_only = window_only if step.window_only is None else step.window_only
                 eff_hwnd = step.hwnd if step.hwnd is not None else active_hwnd
                 eff_require_change = (
-                    (step.op == "wait_for_change")
+                    (step.op in REQUIRE_CHANGE_DEFAULT_OPS)
                     if step.require_change is None
                     else bool(step.require_change)
+                )
+                need_step_thumb = eff_require_change and step.op not in REQUIRE_CHANGE_DEFAULT_OPS
+                need_after_thumb = (
+                    idx == total - 1
+                    and screenshot_after
+                    and after_delay_ms > 0
+                    and step.op not in WAIT_OPS
                 )
                 before_thumb = (
                     _capture_before_thumb(
                         monitor=eff_mon,
                         hwnd=eff_hwnd,
                         window_only=eff_win_only,
-                        region=step.region,
+                        region=step.region if need_step_thumb else None,
                     )
-                    if eff_require_change and step.op != "wait_for_change"
+                    if (need_step_thumb or need_after_thumb)
                     else None
                 )
+                if idx == total - 1 and need_after_thumb:
+                    last_before_thumb = before_thumb
 
-                step_res, new_hwnd, step_stop, int_res = _run_step(
-                    app,
-                    step,
-                    idx,
-                    eff_mon=eff_mon,
-                    eff_win_only=eff_win_only,
-                    eff_hwnd=eff_hwnd,
-                    eff_require_change=eff_require_change,
-                )
+                if step.op == "click_ui":
+                    step_res, step_stop, post_blocked = run_click_ui(
+                        app,
+                        step,
+                        idx,
+                        eff_mon=eff_mon,
+                        eff_hwnd=eff_hwnd,
+                        expected_hwnd=expected_hwnd,
+                        ops=_current_mouse_ops(),
+                        get_fg_hwnd=get_foreground_hwnd,
+                        get_root_at_point=get_root_window_at_point,
+                    )
+                    if post_blocked is not None:
+                        return text_result(
+                            _blocked_payload(
+                                post_blocked, results=results, total=total, stopped_at=idx
+                            )
+                        )
+                    new_hwnd, int_res = None, None
+                elif step.op == "wait_for_ui":
+                    step_res, step_stop, int_res = run_wait_for_ui(
+                        app,
+                        step,
+                        idx,
+                        eff_mon=eff_mon,
+                        eff_hwnd=eff_hwnd,
+                        eff_require_change=eff_require_change,
+                    )
+                    new_hwnd = None
+                elif step.op == "wait_for_text":
+                    step_res, step_stop, int_res = run_wait_for_text(
+                        app,
+                        step,
+                        idx,
+                        eff_mon=eff_mon,
+                        eff_hwnd=eff_hwnd,
+                        eff_win_only=eff_win_only,
+                        eff_require_change=eff_require_change,
+                        resolve_rect_fn=resolve_capture_rect,
+                        grab_thumb_fn=grab_thumbnail,
+                    )
+                    new_hwnd = None
+                else:
+                    step_res, new_hwnd, step_stop, int_res = _run_step(
+                        app,
+                        step,
+                        idx,
+                        eff_mon=eff_mon,
+                        eff_win_only=eff_win_only,
+                        eff_hwnd=eff_hwnd,
+                        eff_require_change=eff_require_change,
+                    )
+
                 if int_res is not None:
                     return text_result(
                         _interrupt_payload(int_res, results=results, total=total, stopped_at=idx)
                     )
                 if new_hwnd is not None:
                     active_hwnd = new_hwnd
+                    expected_hwnd = new_hwnd
                 if step_stop is not None:
                     results.append(step_res)
                     stop_reason = step_stop
                     stopped_at = idx
                     break
 
-                if eff_require_change and step.op != "wait_for_change" and before_thumb is not None:
+                if need_step_thumb and before_thumb is not None:
                     verify_stop, int_res = _verify_step_change(
                         app,
                         step,
@@ -517,7 +605,7 @@ def execute_action_sequence(
         final_payload["stop_reason"] = stop_reason
 
     final_delay_ms = (
-        0 if (stop_reason is not None or last_op in ("wait", "wait_for_change")) else after_delay_ms
+        0 if (stop_reason is not None or last_op in WAIT_OPS) else after_delay_ms
     )
     return format_maybe_screenshot(
         app,
@@ -528,6 +616,7 @@ def execute_action_sequence(
         window_only=window_only,
         hwnd=active_hwnd if window_only else hwnd,
         grid=grid,
+        before_thumb=last_before_thumb,
     )
 
 
@@ -544,7 +633,7 @@ def register_sequence_tools(mcp: MCPServer) -> None:
         after_delay_ms: int = 350,
         grid: bool = False,
     ) -> CallToolResult:
-        """Run a short deterministic batch (1..15 steps) with a flat `op` schema, per-step F8/F9/F10/Shift+F10/guide-only guards, fail-fast stop on error/no_change (`require_change` defaults true on `wait_for_change`, false on input ops), and optional final `screenshot_after`."""
+        """Run a short deterministic batch (1..15 steps) with a flat `op` schema, guarded `click_ui` (exact, single-match, enabled, focus+occlusion+post-scan checks), read-only `wait_for_ui`/`wait_for_text`, per-step F8/F9/F10/Shift+F10/guide-only guards, op-aware delays, and smart-settle `screenshot_after`."""
         app = get_app(ctx)
         return execute_action_sequence(
             app,

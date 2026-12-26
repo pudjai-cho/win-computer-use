@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+import string
 import tempfile
+import threading
 from typing import Any
 
 import mss
@@ -12,6 +14,31 @@ from PIL import Image
 
 from ._ps_worker import PersistentPowerShellWorker
 from .geometry import rect_to_normalized_box, resolve_capture_rect
+
+_EDGE_PUNCT = string.punctuation
+_MSS_LOCAL = threading.local()
+
+
+def _grab_rgb(capture_rect: dict[str, int]) -> Image.Image:
+    """Capture `capture_rect` using a thread-local mss instance, resetting on error."""
+    sct = getattr(_MSS_LOCAL, "sct", None)
+    if sct is None:
+        mss_cls = getattr(mss, "MSS", mss.mss)
+        sct = mss_cls()
+        _MSS_LOCAL.sct = sct
+    try:
+        shot = sct.grab(capture_rect)
+    except Exception:
+        try:
+            sct.close()
+        except Exception:
+            pass
+        _MSS_LOCAL.sct = None
+        mss_cls = getattr(mss, "MSS", mss.mss)
+        sct = mss_cls()
+        _MSS_LOCAL.sct = sct
+        shot = sct.grab(capture_rect)
+    return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
 
 _PS_OCR_LOOP = r"""
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
@@ -100,7 +127,21 @@ def _union_rect(words: Sequence[dict[str, Any]]) -> tuple[float, float, float, f
     return x1, y1, max(1.0, x2 - x1), max(1.0, y2 - y1)
 
 
-def _find_matching_spans(line: dict[str, Any], needle: str) -> list[dict[str, Any]]:
+def _token_matches(query_tok: str, word: str, *, exact: bool) -> bool:
+    if not exact:
+        return query_tok in word
+    if word == query_tok:
+        return True
+    stripped = word.strip(_EDGE_PUNCT)
+    return bool(stripped) and stripped == query_tok
+
+
+def _find_matching_spans(
+    line: dict[str, Any],
+    needle: str,
+    *,
+    exact: bool = False,
+) -> list[dict[str, Any]]:
     """Return tight word-span matches inside an OCR line for a case-insensitive query."""
     words = line.get("words") or []
     text = str(line.get("text") or "")
@@ -115,23 +156,25 @@ def _find_matching_spans(line: dict[str, Any], needle: str) -> list[dict[str, An
     if len(tokens) == 1:
         tok = tokens[0]
         for idx, lw in enumerate(lower_words):
-            if tok in lw:
+            if _token_matches(tok, lw, exact=exact):
                 rx, ry, rw, rh = _union_rect([words[idx]])
                 matches.append({"text": str(words[idx]["text"]), "rect": (rx, ry, rw, rh)})
     else:
         span_len = len(tokens)
         for start in range(0, len(lower_words) - span_len + 1):
             window = lower_words[start : start + span_len]
-            if all(tok in word for tok, word in zip(tokens, window)):
+            if all(_token_matches(tok, word, exact=exact) for tok, word in zip(tokens, window)):
                 slice_words = words[start : start + span_len]
                 rx, ry, rw, rh = _union_rect(slice_words)
                 matches.append(
                     {"text": " ".join(str(w["text"]) for w in slice_words), "rect": (rx, ry, rw, rh)}
                 )
 
-    if not matches and needle in text.lower():
-        rx, ry, rw, rh = _union_rect(words)
-        matches.append({"text": text, "rect": (rx, ry, rw, rh)})
+    if not matches:
+        line_lower = text.strip().lower()
+        if (line_lower == needle) if exact else (needle in line_lower):
+            rx, ry, rw, rh = _union_rect(words)
+            matches.append({"text": text, "rect": (rx, ry, rw, rh)})
     return matches
 
 
@@ -141,8 +184,11 @@ class WindowsOCR:
     def __init__(self) -> None:
         self._worker = PersistentPowerShellWorker(_PS_OCR_LOOP, "Windows OCR", capture_stdout=True)
 
+    def warm(self) -> bool:
+        return self._worker.warm()
+
     def ocr_image_file(self, image_path: Path) -> dict[str, Any]:
-        """Run OCR directly on a local PNG/image file and return raw line/word geometry."""
+        """Run OCR directly on a local PNG/BMP/image file and return raw line/word geometry."""
         resolved = str(Path(image_path).resolve())
         return self._worker.request({"path": resolved})
 
@@ -153,6 +199,7 @@ class WindowsOCR:
         window_only: bool = False,
         region: Sequence[float] | None = None,
         query: str = "",
+        exact: bool = False,
         max_results: int = 100,
     ) -> dict[str, Any]:
         """Capture screen/window/region and return OCR lines (and exact query matches) in 0..1000 coords."""
@@ -160,12 +207,9 @@ class WindowsOCR:
             monitor=monitor, hwnd=hwnd, window_only=window_only, region=region
         )
         with tempfile.TemporaryDirectory(prefix="wcu_ocr_") as td:
-            img_path = Path(td) / "capture.png"
-            mss_cls = getattr(mss, "MSS", mss.mss)
-            with mss_cls() as sct:
-                shot = sct.grab(capture_rect)
-                img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-            img.save(img_path, format="PNG")
+            img_path = Path(td) / "capture.bmp"
+            img = _grab_rgb(capture_rect)
+            img.save(img_path, format="BMP")
             raw = self.ocr_image_file(img_path)
 
         if not raw.get("ok"):
@@ -187,7 +231,7 @@ class WindowsOCR:
             norm_box = rect_to_normalized_box(lx, ly, lw, lh, mon, origin_x=origin_x, origin_y=origin_y)
             lines_out.append({"text": str(line.get("text") or ""), **norm_box})
             if needle:
-                for span in _find_matching_spans(line, needle):
+                for span in _find_matching_spans(line, needle, exact=exact):
                     sx, sy, sw, sh = span["rect"]
                     sbox = rect_to_normalized_box(sx, sy, sw, sh, mon, origin_x=origin_x, origin_y=origin_y)
                     matches_out.append(

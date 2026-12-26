@@ -416,3 +416,209 @@ def test_step_error_stops_immediately(tmp_path: Path, monkeypatch: Any) -> None:
     assert data["stop_reason"] == "step_error"
     assert data["stopped_at"] == 0
     assert calls == []
+
+
+def test_click_ui_guardrails(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    _patch_io(monkeypatch, calls)
+
+    monkeypatch.setattr(seq_mod, "get_foreground_hwnd", lambda: 1001)
+    monkeypatch.setattr(seq_mod, "get_root_window_at_point", lambda _x, _y: 1001)
+
+    uia_queries: list[dict[str, Any]] = []
+    uia_responses: list[dict[str, Any]] = []
+
+    class _MockUIA:
+        def inspect(self, **kwargs: Any) -> dict[str, Any]:
+            uia_queries.append(kwargs)
+            return uia_responses.pop(0)
+
+        def close(self) -> None:
+            pass
+
+    app.uia = _MockUIA()  # type: ignore[assignment]
+
+    # 1) Happy path: exact, single match, enabled_only, same fg & unoccluded
+    uia_responses.append({
+        "ok": True,
+        "hwnd": 1001,
+        "elements": [{"type": "Button", "name": "Apply", "center": [300.0, 400.0], "rect_normalized": {"x": 280.0, "y": 385.0, "width": 40.0, "height": 30.0}}],
+    })
+    res = execute_action_sequence(app, [ActionStep(op="click_ui", query="Apply")], hwnd=1001, default_delay_ms=0)
+    data = json.loads(res.content[0].text)
+    assert data["ok"] is True
+    assert data["results"][0]["matched_name"] == "Apply"
+    assert [c[0] for c in calls] == ["mouse_move", "mouse_click"]
+    assert uia_queries[0]["exact"] is True
+    assert uia_queries[0]["enabled_only"] is True
+    assert uia_queries[0]["interactive_only"] is True
+
+    # 2) target_not_found
+    calls.clear()
+    uia_responses.append({"ok": True, "hwnd": 1001, "elements": []})
+    data = json.loads(
+        execute_action_sequence(app, [ActionStep(op="click_ui", query="Missing")], hwnd=1001, default_delay_ms=0).content[0].text
+    )
+    assert data["ok"] is False and data["stop_reason"] == "target_not_found"
+    assert calls == []
+
+    # 3) ambiguous_target returns candidates without clicking
+    uia_responses.append({
+        "ok": True,
+        "hwnd": 1001,
+        "elements": [
+            {"type": "Button", "name": "Close", "center": [100.0, 100.0], "rect_normalized": {}},
+            {"type": "Button", "name": "Close", "center": [900.0, 100.0], "rect_normalized": {}},
+        ],
+    })
+    data = json.loads(
+        execute_action_sequence(app, [ActionStep(op="click_ui", query="Close")], hwnd=1001, default_delay_ms=0).content[0].text
+    )
+    assert data["ok"] is False and data["stop_reason"] == "ambiguous_target"
+    assert len(data["results"][0]["candidates"]) == 2
+    assert calls == []
+
+    # 4) focus_changed aborts before UIA scan
+    monkeypatch.setattr(seq_mod, "get_foreground_hwnd", lambda: 9999)
+    data = json.loads(
+        execute_action_sequence(app, [ActionStep(op="click_ui", query="Apply")], hwnd=1001, default_delay_ms=0).content[0].text
+    )
+    assert data["ok"] is False and data["stop_reason"] == "focus_changed"
+    assert calls == []
+
+    # 5) target_occluded aborts before clicking
+    monkeypatch.setattr(seq_mod, "get_foreground_hwnd", lambda: 1001)
+    monkeypatch.setattr(seq_mod, "get_root_window_at_point", lambda _x, _y: 7777)
+    uia_responses.append({
+        "ok": True,
+        "hwnd": 1001,
+        "elements": [{"type": "Button", "name": "Apply", "center": [300.0, 400.0], "rect_normalized": {}}],
+    })
+    data = json.loads(
+        execute_action_sequence(app, [ActionStep(op="click_ui", query="Apply")], hwnd=1001, default_delay_ms=0).content[0].text
+    )
+    assert data["ok"] is False and data["stop_reason"] == "target_occluded"
+    assert data["results"][0]["occluding_hwnd"] == 7777
+    assert calls == []
+
+    # 6) post-scan pause blocks click
+    monkeypatch.setattr(seq_mod, "get_root_window_at_point", lambda _x, _y: 1001)
+
+    class _PausingUIA:
+        def inspect(self, **_kw: Any) -> dict[str, Any]:
+            app.state.set_paused(True)
+            return {
+                "ok": True,
+                "hwnd": 1001,
+                "elements": [{"type": "Button", "name": "Apply", "center": [300.0, 400.0], "rect_normalized": {}}],
+            }
+
+        def close(self) -> None:
+            pass
+
+    app.uia = _PausingUIA()  # type: ignore[assignment]
+    data = json.loads(
+        execute_action_sequence(app, [ActionStep(op="click_ui", query="Apply")], hwnd=1001, default_delay_ms=0).content[0].text
+    )
+    assert data["ok"] is False and data["blocked"] is True and data["reason"] == "paused_by_user_f10"
+    assert calls == []
+
+
+def test_wait_for_ui_and_change_gated_wait_for_text(tmp_path: Path, monkeypatch: Any) -> None:
+    import numpy as np
+
+    app = _make_app(tmp_path)
+    monkeypatch.setattr(seq_mod, "get_foreground_hwnd", lambda: 1001)
+    monkeypatch.setattr(seq_mod, "resolve_capture_rect", lambda **_kw: ({}, {"left": 0, "top": 0, "width": 10, "height": 10}, None))
+
+    # wait_for_ui succeeds on 2nd poll
+    ui_calls = 0
+
+    class _SeqUIA:
+        def inspect(self, **_kw: Any) -> dict[str, Any]:
+            nonlocal ui_calls
+            ui_calls += 1
+            if ui_calls < 2:
+                return {"ok": True, "elements": []}
+            return {"ok": True, "elements": [{"type": "Text", "name": "Ready", "center": [50, 50]}]}
+
+        def close(self) -> None:
+            pass
+
+    app.uia = _SeqUIA()  # type: ignore[assignment]
+    data = json.loads(
+        execute_action_sequence(app, [ActionStep(op="wait_for_ui", query="Ready", timeout_sec=1.0)], default_delay_ms=0).content[0].text
+    )
+    assert data["ok"] is True
+    assert data["results"][0]["found"] is True
+    assert data["results"][0]["attempts"] == 2
+
+    # wait_for_text skips OCR when thumbnail is unchanged, re-runs when thumbnail changes
+    thumbs = iter([
+        np.zeros((10, 10), dtype=np.float32),
+        np.zeros((10, 10), dtype=np.float32),  # unchanged -> skip OCR
+        np.ones((10, 10), dtype=np.float32),   # changed -> re-run OCR -> match!
+    ])
+    monkeypatch.setattr(seq_mod, "grab_thumbnail", lambda _rect: next(thumbs))
+    ocr_calls = 0
+
+    class _SeqOCR:
+        def ocr_capture(self, **_kw: Any) -> dict[str, Any]:
+            nonlocal ocr_calls
+            ocr_calls += 1
+            if ocr_calls == 1:
+                return {"ok": True, "matches": []}
+            return {"ok": True, "matches": [{"text": "Loaded", "center": [100, 100]}]}
+
+        def close(self) -> None:
+            pass
+
+    app.ocr = _SeqOCR()  # type: ignore[assignment]
+    data = json.loads(
+        execute_action_sequence(app, [ActionStep(op="wait_for_text", query="Loaded", timeout_sec=1.5)], default_delay_ms=0).content[0].text
+    )
+    assert data["ok"] is True
+    assert data["results"][0]["found"] is True
+    assert data["results"][0]["ocr_runs"] == 2
+
+
+def test_validation_rejects_bad_target_ops(tmp_path: Path) -> None:
+    app = _make_app(tmp_path)
+    for bad in (
+        [ActionStep(op="click_ui", query="   ")],
+        [ActionStep(op="click_ui", query="Save", clicks=3)],
+        [ActionStep(op="wait_for_ui", query="")],
+        [ActionStep(op="wait_for_text", query="")],
+    ):
+        assert validate_steps(bad) is not None
+        data = json.loads(execute_action_sequence(app, bad, default_delay_ms=0).content[0].text)
+        assert data["ok"] is False
+
+
+def test_op_aware_default_delays(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    waited: list[float] = []
+    monkeypatch.setattr(
+        app.state,
+        "interruptible_wait",
+        lambda s: (waited.append(s), {"ok": True, "status": "completed", "elapsed_sec": s})[1],
+    )
+    for op, expected in (
+        ("type", 0.05),
+        ("press", 0.08),
+        ("click", 0.12),
+        ("wait_for_change", None),
+    ):
+        waited.clear()
+        res = seq_mod._sleep_between_steps(app, ActionStep(op=op, text="x", keys="a"), default_delay_ms=120)
+        assert res is None
+        if expected is None:
+            assert waited == []
+        else:
+            assert waited == [expected]
+
+    # Explicit non-default default_delay_ms overrides op-aware map
+    waited.clear()
+    seq_mod._sleep_between_steps(app, ActionStep(op="type", text="x"), default_delay_ms=200)
+    assert waited == [0.2]

@@ -41,6 +41,13 @@ class PersistentPowerShellWorker:
             logger.warning("Failed to start %s worker: %s", self._name, exc)
             return None
 
+    def warm(self) -> bool:
+        """Eagerly spawn the PowerShell worker subprocess so startup compiles in parallel."""
+        if sys.platform != "win32":
+            return False
+        with self._lock:
+            return self._ensure_started_locked() is not None
+
     def request(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Send a JSON-line request and parse one JSON-line response."""
         encoded = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")

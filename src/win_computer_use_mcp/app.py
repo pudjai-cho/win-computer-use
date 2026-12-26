@@ -47,7 +47,7 @@ def get_app(ctx: Context) -> AppContext:
 
 
 def json_response(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, ensure_ascii=False, indent=2)
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
 def cleanup_read_clips(
@@ -148,6 +148,17 @@ def ensure_session_active(
             if not app.border.start():
                 logger.warning("Status border did not start: %s", app.border.startup_error)
         _start_idle_watchdog_locked(app)
+        if app.config.prewarm_workers:
+            def _prewarm() -> None:
+                for worker in (app.uia, app.ocr):
+                    warm_fn = getattr(worker, "warm", None)
+                    if callable(warm_fn):
+                        try:
+                            warm_fn()
+                        except Exception:
+                            logger.debug("Worker pre-warm failed", exc_info=True)
+
+            threading.Thread(target=_prewarm, daemon=True, name="wcu-prewarm").start()
         logger.info("WinComputerUse session activated")
         return True
 

@@ -12,108 +12,209 @@ _PS_UIA_LOOP = r"""
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-Add-Type -TypeDefinition @"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+$cs = @"
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
-public static class WcuNative {
+using System.Text;
+using System.Windows;
+using System.Windows.Automation;
+
+public static class WcuUiaFast {
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+
+    private static readonly HashSet<string> Interactive = new HashSet<string>(StringComparer.Ordinal) {
+        "Button","Edit","ComboBox","CheckBox","RadioButton","TabItem",
+        "MenuItem","ListItem","Hyperlink","TreeItem","Slider","SplitButton",
+        "DataItem","Document","MenuBar","ToolBar"
+    };
+    private static readonly HashSet<string> Wrappers = new HashSet<string>(StringComparer.Ordinal) {
+        "Pane","Group","Custom","Window","Document","ScrollBar"
+    };
+
+    private static string Esc(string s) {
+        if (string.IsNullOrEmpty(s)) return "";
+        var sb = new StringBuilder(s.Length + 8);
+        for (int i = 0; i < s.Length; i++) {
+            char c = s[i];
+            if (c == '"') sb.Append("\\\"");
+            else if (c == '\\') sb.Append("\\\\");
+            else if (c == '\b') sb.Append("\\b");
+            else if (c == '\f') sb.Append("\\f");
+            else if (c == '\n') sb.Append("\\n");
+            else if (c == '\r') sb.Append("\\r");
+            else if (c == '\t') sb.Append("\\t");
+            else if (c < 0x20) sb.AppendFormat("\\u{0:x4}", (int)c);
+            else sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    private struct Node {
+        public AutomationElement El;
+        public int Sem;
+        public int Raw;
+    }
+
+    public static string Inspect(
+        long hwndVal,
+        int maxDepth,
+        int maxElements,
+        bool interactiveOnly,
+        string query,
+        bool exact,
+        string controlType,
+        bool enabledOnly,
+        int timeoutMs
+    ) {
+        var sw = Stopwatch.StartNew();
+        IntPtr hwnd = hwndVal != 0 ? new IntPtr(hwndVal) : GetForegroundWindow();
+        if (hwnd == IntPtr.Zero) return "{\"ok\":false,\"error\":\"No foreground window\"}";
+
+        var cr = new CacheRequest();
+        cr.Add(AutomationElement.ControlTypeProperty);
+        cr.Add(AutomationElement.NameProperty);
+        cr.Add(AutomationElement.AutomationIdProperty);
+        cr.Add(AutomationElement.BoundingRectangleProperty);
+        cr.Add(AutomationElement.IsOffscreenProperty);
+        cr.Add(AutomationElement.IsEnabledProperty);
+        cr.TreeFilter = Automation.ControlViewCondition;
+        cr.TreeScope = TreeScope.Element;
+
+        AutomationElement root;
+        using (cr.Activate()) {
+            root = AutomationElement.FromHandle(hwnd);
+        }
+        if (root == null) return "{\"ok\":false,\"error\":\"Failed to get AutomationElement for window\"}";
+
+        string winTitle = "";
+        try { winTitle = root.Cached.Name ?? ""; } catch {}
+
+        string q = (query ?? "").Trim().ToLowerInvariant();
+        string ctFilter = (controlType ?? "").Trim().ToLowerInvariant();
+        int maxRawDepth = Math.Max(24, maxDepth * 2);
+
+        var queue = new Queue<Node>();
+        queue.Enqueue(new Node { El = root, Sem = 0, Raw = 0 });
+        var sb = new StringBuilder(4096);
+        sb.Append("{\"ok\":true,\"window_title\":\"").Append(Esc(winTitle))
+          .Append("\",\"hwnd\":").Append(hwnd.ToInt64())
+          .Append(",\"elements\":[");
+
+        int count = 0;
+        bool truncated = false;
+        while (queue.Count > 0) {
+            if (count >= maxElements || sw.ElapsedMilliseconds >= timeoutMs) {
+                truncated = true;
+                break;
+            }
+            var item = queue.Dequeue();
+            try {
+                var cur = item.El.Cached;
+                string ct = "";
+                if (cur.ControlType != null) {
+                    ct = cur.ControlType.ProgrammaticName ?? "";
+                    if (ct.StartsWith("ControlType.", StringComparison.Ordinal)) ct = ct.Substring(12);
+                }
+                Rect rect = cur.BoundingRectangle;
+                bool validRect = (!rect.IsEmpty)
+                    && !double.IsNaN(rect.Left) && !double.IsInfinity(rect.Left)
+                    && !double.IsNaN(rect.Top) && !double.IsInfinity(rect.Top)
+                    && !double.IsNaN(rect.Width) && !double.IsInfinity(rect.Width)
+                    && !double.IsNaN(rect.Height) && !double.IsInfinity(rect.Height)
+                    && rect.Width >= 4.0 && rect.Height >= 4.0
+                    && (!cur.IsOffscreen);
+                string name = cur.Name ?? "";
+                string autoId = cur.AutomationId ?? "";
+                bool isEnabled = cur.IsEnabled;
+                if (name.Length > 80) name = name.Substring(0, 80);
+
+                if (item.Raw > 0 && validRect) {
+                    bool include = interactiveOnly
+                        ? Interactive.Contains(ct)
+                        : (name.Length > 0 || Interactive.Contains(ct));
+                    if (include && enabledOnly && !isEnabled) include = false;
+                    if (include && ctFilter.Length > 0 && ct.ToLowerInvariant() != ctFilter) include = false;
+                    if (include && q.Length > 0) {
+                        string nl = name.Trim().ToLowerInvariant();
+                        string al = autoId.Trim().ToLowerInvariant();
+                        include = exact ? (nl == q || al == q) : (nl.Contains(q) || al.Contains(q));
+                    }
+                    if (include) {
+                        if (count > 0) sb.Append(',');
+                        sb.Append("{\"type\":\"").Append(Esc(ct))
+                          .Append("\",\"name\":\"").Append(Esc(name)).Append('"');
+                        if (autoId.Length > 0) {
+                            sb.Append(",\"automation_id\":\"").Append(Esc(autoId)).Append('"');
+                        }
+                        sb.Append(",\"enabled\":").Append(isEnabled ? "true" : "false")
+                          .Append(",\"depth\":").Append(item.Sem)
+                          .Append(",\"left\":").Append((int)Math.Round(rect.Left))
+                          .Append(",\"top\":").Append((int)Math.Round(rect.Top))
+                          .Append(",\"width\":").Append((int)Math.Round(rect.Width))
+                          .Append(",\"height\":").Append((int)Math.Round(rect.Height))
+                          .Append('}');
+                        count++;
+                    }
+                }
+
+                int nextSem = Wrappers.Contains(ct) ? item.Sem : item.Sem + 1;
+                if (nextSem <= maxDepth && item.Raw < maxRawDepth) {
+                    AutomationElementCollection children = null;
+                    try {
+                        using (cr.Activate()) {
+                            children = item.El.FindAll(TreeScope.Children, Condition.TrueCondition);
+                        }
+                    } catch {}
+                    if (children != null) {
+                        for (int i = 0; i < children.Count; i++) {
+                            if (sw.ElapsedMilliseconds >= timeoutMs) {
+                                truncated = true;
+                                break;
+                            }
+                            try {
+                                queue.Enqueue(new Node { El = children[i], Sem = nextSem, Raw = item.Raw + 1 });
+                            } catch {}
+                        }
+                    }
+                }
+            } catch {}
+        }
+
+        sb.Append("],\"elapsed_ms\":").Append((int)sw.ElapsedMilliseconds)
+          .Append(",\"truncated\":").Append(truncated ? "true" : "false")
+          .Append('}');
+        return sb.ToString();
+    }
 }
-"@ -ErrorAction SilentlyContinue | Out-Null
-
-try { [void][WcuNative]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}
-
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-$interactiveTypes = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
-    'Button','Edit','ComboBox','CheckBox','RadioButton','TabItem',
-    'MenuItem','ListItem','Hyperlink','TreeItem','Slider','SplitButton',
-    'DataItem','Document','MenuBar','ToolBar'
-))
-$wrapperTypes = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
-    'Pane','Group','Custom','Window','Document','ScrollBar'
-))
+"@
+Add-Type -TypeDefinition $cs -ReferencedAssemblies @("UIAutomationClient", "UIAutomationTypes", "WindowsBase") -ErrorAction Stop | Out-Null
+try { [void][WcuUiaFast]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}
 
 while ($null -ne ($line = [Console]::In.ReadLine())) {
     if ([string]::IsNullOrWhiteSpace($line)) { continue }
     try {
         $req = $line | ConvertFrom-Json
         if ($req.cmd -eq 'quit') { break }
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $hwnd = if ($null -ne $req.hwnd -and [int64]$req.hwnd -ne 0) { [IntPtr][int64]$req.hwnd } else { [WcuNative]::GetForegroundWindow() }
-        if ($hwnd -eq [IntPtr]::Zero) {
-            [Console]::Out.WriteLine('{"ok":false,"error":"No foreground window"}')
-            [Console]::Out.Flush()
-            continue
-        }
-        $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-        $maxDepth = [int]$req.max_depth
-        $maxRawDepth = [Math]::Max(24, $maxDepth * 2)
-        $maxElements = [int]$req.max_elements
-        $interactiveOnly = [bool]$req.interactive_only
-        $timeoutMs = [int]$req.timeout_ms
-        $query = if ($null -ne $req.query) { ([string]$req.query).Trim().ToLowerInvariant() } else { '' }
-
-        $queue = New-Object 'System.Collections.Generic.Queue[object]'
-        $queue.Enqueue(@{ el = $root; sem = 0; raw = 0 })
-        $elements = New-Object 'System.Collections.Generic.List[object]'
-        $truncated = $false
-
-        while ($queue.Count -gt 0) {
-            if ($elements.Count -ge $maxElements -or $sw.ElapsedMilliseconds -ge $timeoutMs) {
-                $truncated = $true
-                break
-            }
-            $item = $queue.Dequeue()
-            $el = $item.el
-            $sem = $item.sem
-            $raw = $item.raw
-            try {
-                $cur = $el.Current
-                $ct = $cur.ControlType.ProgrammaticName -replace '^ControlType\.', ''
-                $rect = $cur.BoundingRectangle
-                $validRect = (-not $rect.IsEmpty) -and ($rect.Width -ge 4) -and ($rect.Height -ge 4) -and (-not $cur.IsOffscreen)
-                $name = if ($cur.Name) { [string]$cur.Name } else { '' }
-                $autoId = if ($cur.AutomationId) { [string]$cur.AutomationId } else { '' }
-                if ($name.Length -gt 80) { $name = $name.Substring(0, 80) }
-                if ($raw -gt 0 -and $validRect) {
-                    $include = if ($interactiveOnly) { $interactiveTypes.Contains($ct) } else { ($name -ne '') -or $interactiveTypes.Contains($ct) }
-                    if ($include -and $query -ne '') {
-                        $include = $name.ToLowerInvariant().Contains($query) -or $autoId.ToLowerInvariant().Contains($query)
-                    }
-                    if ($include) {
-                        $elements.Add([ordered]@{
-                            type = $ct
-                            name = $name
-                            automation_id = $autoId
-                            enabled = [bool]$cur.IsEnabled
-                            depth = $sem
-                            raw_depth = $raw
-                            left = [int][Math]::Round($rect.Left)
-                            top = [int][Math]::Round($rect.Top)
-                            width = [int][Math]::Round($rect.Width)
-                            height = [int][Math]::Round($rect.Height)
-                        })
-                    }
-                }
-                $nextSem = if ($wrapperTypes.Contains($ct)) { $sem } else { $sem + 1 }
-                if ($nextSem -le $maxDepth -and $raw -lt $maxRawDepth) {
-                    $child = $walker.GetFirstChild($el)
-                    while ($null -ne $child) {
-                        if ($sw.ElapsedMilliseconds -ge $timeoutMs) { $truncated = $true; break }
-                        $queue.Enqueue(@{ el = $child; sem = $nextSem; raw = $raw + 1 })
-                        $child = $walker.GetNextSibling($child)
-                    }
-                }
-            } catch {}
-        }
-        $out = [ordered]@{
-            ok = $true
-            window_title = if ($root.Current.Name) { [string]$root.Current.Name } else { '' }
-            elapsed_ms = [int]$sw.ElapsedMilliseconds
-            truncated = $truncated
-            elements = $elements
-        } | ConvertTo-Json -Depth 5 -Compress
+        $hwndVal = if ($null -ne $req.hwnd) { [int64]$req.hwnd } else { [int64]0 }
+        $queryVal = if ($null -ne $req.query) { [string]$req.query } else { '' }
+        $exactVal = if ($null -ne $req.exact) { [bool]$req.exact } else { $false }
+        $ctVal = if ($null -ne $req.control_type) { [string]$req.control_type } else { '' }
+        $enabledVal = if ($null -ne $req.enabled_only) { [bool]$req.enabled_only } else { $false }
+        $out = [WcuUiaFast]::Inspect(
+            $hwndVal,
+            [int]$req.max_depth,
+            [int]$req.max_elements,
+            [bool]$req.interactive_only,
+            $queryVal,
+            $exactVal,
+            $ctVal,
+            $enabledVal,
+            [int]$req.timeout_ms
+        )
         [Console]::Out.WriteLine($out)
         [Console]::Out.Flush()
     } catch {
@@ -126,10 +227,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 
 
 class WindowsUIA:
-    """Thread-safe Windows UI Automation inspector using a persistent PowerShell worker."""
+    """Thread-safe Windows UI Automation inspector using a persistent compiled-C# PowerShell worker."""
 
     def __init__(self) -> None:
         self._worker = PersistentPowerShellWorker(_PS_UIA_LOOP, "Windows UIA", capture_stdout=True)
+
+    def warm(self) -> bool:
+        return self._worker.warm()
 
     def inspect(
         self,
@@ -139,15 +243,22 @@ class WindowsUIA:
         max_elements: int = 80,
         interactive_only: bool = True,
         query: str = "",
+        exact: bool = False,
+        control_type: str = "",
+        enabled_only: bool = False,
         timeout_ms: int = 2500,
     ) -> dict[str, Any]:
         clean_query = (query or "").strip()
+        clean_ct = (control_type or "").strip()
         req = {
             "hwnd": int(hwnd) if hwnd else 0,
             "max_depth": max(1, min(24, int(max_depth))),
             "max_elements": max(1, min(250, int(max_elements))),
             "interactive_only": bool(interactive_only),
             "query": clean_query,
+            "exact": bool(exact),
+            "control_type": clean_ct,
+            "enabled_only": bool(enabled_only),
             "timeout_ms": max(300, min(8000, int(timeout_ms))),
         }
         data = self._worker.request(req)
@@ -158,20 +269,22 @@ class WindowsUIA:
         normalized: list[dict[str, Any]] = []
         for el in data.get("elements") or []:
             norm_box = rect_to_normalized_box(el["left"], el["top"], el["width"], el["height"], mon)
-            normalized.append(
-                {
-                    "type": el["type"],
-                    "name": el["name"],
-                    "automation_id": el.get("automation_id", ""),
-                    "enabled": bool(el.get("enabled", True)),
-                    "depth": int(el.get("depth", 1)),
-                    **norm_box,
-                }
-            )
-        uia_sparse = len(normalized) <= 4 and interactive_only and not clean_query
+            item: dict[str, Any] = {
+                "type": el["type"],
+                "name": el["name"],
+                "enabled": bool(el.get("enabled", True)),
+                "depth": int(el.get("depth", 1)),
+                **norm_box,
+            }
+            auto_id = el.get("automation_id", "")
+            if auto_id:
+                item["automation_id"] = auto_id
+            normalized.append(item)
+        uia_sparse = len(normalized) <= 4 and interactive_only and not clean_query and not clean_ct
         result: dict[str, Any] = {
             "ok": True,
             "window_title": data.get("window_title", ""),
+            "hwnd": int(data.get("hwnd") or 0),
             "monitor_index": mon["index"],
             "elapsed_ms": data.get("elapsed_ms", 0),
             "truncated": bool(data.get("truncated", False)),

@@ -155,3 +155,44 @@ def test_geometry_clamp_and_normalize() -> None:
         "rect_normalized": {"x": 100.0, "y": 200.0, "width": 200.0, "height": 200.0},
         "center": [200.0, 300.0],
     }
+
+
+def test_json_response_is_compact() -> None:
+    from win_computer_use_mcp.app import json_response
+
+    out = json_response({"ok": True, "items": [1, 2], "text": "hello"})
+    assert "\n" not in out
+    assert ": " not in out
+    assert out == '{"ok":true,"items":[1,2],"text":"hello"}'
+
+
+def test_format_maybe_screenshot_uses_smart_settle_when_before_thumb_provided(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from win_computer_use_mcp.tools import _common as common_mod
+
+    app = _make_app(tmp_path)
+    poll_calls: list[dict[str, Any]] = []
+
+    def _fake_poll(_app: AppContext, **kwargs: Any) -> tuple[dict[str, Any], None]:
+        poll_calls.append(kwargs)
+        return ({"ok": True, "status": "changed", "changed": True, "diff_pct": 5.0, "elapsed_sec": 0.1}, None)
+
+    monkeypatch.setattr(common_mod, "poll_for_change", _fake_poll)
+    monkeypatch.setattr(common_mod, "capture_screenshot", lambda **_kw: (b"jpeg", {"ok": True}))
+
+    thumb = np.zeros((10, 10), dtype=np.float32)
+    res = common_mod.format_maybe_screenshot(
+        app,
+        {"ok": True},
+        screenshot_after=True,
+        after_delay_ms=350,
+        monitor="active",
+        before_thumb=thumb,
+        settle_ms=120,
+    )
+    assert res.content[0].type == "image"
+    assert len(poll_calls) == 1
+    assert poll_calls[0]["base_thumb"] is thumb
+    assert poll_calls[0]["settle_ms"] == 120
+    assert poll_calls[0]["timeout_sec"] == 0.35
