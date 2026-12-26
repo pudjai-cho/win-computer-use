@@ -61,11 +61,11 @@ On Antigravity startup, the border overlay and global `F8`/`F9`/`F10`/`Shift+F10
 ## Hotkeys & Screen Border
 
 While active, the click-through border + pill is excluded from screenshots/recordings:
-- **Green** (`#22C55E` / `#10B981`): Only when waiting/idle for you — `LISTENING · F8 Audio · F9 Screen` (`wait_for_guidance`), `STOPPED · F8 Audio · F9 Screen` (`Shift+F10`), or explicit `READY · F8 Audio · F9 Screen` (`set_status("ready")`)
-- **Teal** (`#14B8A6`): Guide-only mode when listening/ready (`GUIDE ONLY` — mutating actions blocked)
-- **Orange** (`#F97316`): Working (`WORKING` / `WORKING · <action>` / `WORKING · GUIDE ONLY`) — stays active throughout the session while Antigravity is working or thinking, until `wait_for_guidance()`, `Shift+F10`, `set_status("ready")`, or `stop_session()`
-- **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`): Recording `F8` (audio) / `F9` (screen) with live timer & OBS-style green/yellow/red dB meter bar (peak hold, or `NO MIC`), or `SAVING CLIP...`
-- **Red** (`#EF4444`): Paused (`F10`)
+- **Green** (`#22C55E` / `#10B981`): Only when waiting/idle for you — shows all 4 keys: `LISTENING · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop` (`wait_for_guidance`), `STOPPED · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop` (`Shift+F10`), or explicit `READY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop` (`set_status("ready")`)
+- **Teal** (`#14B8A6`): Guide-only mode when listening/ready (`GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop` / `LISTENING · GUIDE ONLY · ...` — mutating actions blocked)
+- **Orange** (`#F97316`): Working (`WORKING · F10 Pause · Shift+F10 Stop`, with optional `<action>` or `GUIDE ONLY` prefix) — stays active throughout the session while Antigravity is working or thinking, until `wait_for_guidance()`, `Shift+F10`, `set_status("ready")`, or `stop_session()`
+- **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`): Recording (`REC AUDIO <timer> · F8 Done · Shift+F10 Cancel` / `REC SCREEN <timer> · F9 Done · Shift+F10 Cancel`) with live timer & OBS-style green/yellow/red dB meter bar (peak hold, or `NO MIC`), or `SAVING CLIP... · Shift+F10 Cancel`
+- **Red** (`#EF4444`): Paused (`PAUSED · F10 Resume · Shift+F10 Stop`)
 
 - **Tap `F8`** (`WIN_COMPUTER_USE_KEY_AUDIO`): Toggle audio recording → `.mp3` *(only active when the border is Green: `LISTENING`, `STOPPED`, or explicit `READY`; passes through normally while Orange `WORKING`)*
 - **Tap `F9`** (`WIN_COMPUTER_USE_KEY_VIDEO`): Toggle screen + cursor + audio recording → `.mp4` *(only active when the border is Green; passes through normally while Orange `WORKING`)*

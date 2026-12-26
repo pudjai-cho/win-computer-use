@@ -54,6 +54,31 @@ def _format_mmss(elapsed_sec: float) -> str:
     return f"{total // 60}:{total % 60:02d}"
 
 
+_MODIFIER_DISPLAY: dict[str, str] = {
+    "shift": "Shift",
+    "lshift": "LShift",
+    "rshift": "RShift",
+    "ctrl": "Ctrl",
+    "control": "Ctrl",
+    "lctrl": "LCtrl",
+    "rctrl": "RCtrl",
+    "alt": "Alt",
+    "menu": "Alt",
+    "lalt": "LAlt",
+    "ralt": "RAlt",
+    "win": "Win",
+    "lwin": "Win",
+    "rwin": "RWin",
+}
+
+
+def _format_hotkey_label(spec: str) -> str:
+    """Format a hotkey spec for display (e.g. 'shift+f10' -> 'Shift+F10')."""
+    tokens = [tok.strip() for tok in (spec or "").split("+") if tok.strip()]
+    parts = [_MODIFIER_DISPLAY.get(tok.lower(), tok.upper()) for tok in tokens]
+    return "+".join(parts)
+
+
 @dataclass(frozen=True)
 class BorderAppearance:
     mode: str
@@ -79,13 +104,19 @@ def resolve_border_appearance(
     key_audio: str = "F8",
     key_video: str = "F9",
     key_pause: str = "F10",
+    key_stop: str = "Shift+F10",
 ) -> BorderAppearance:
     """Map current visual status to screen border color, thickness, pill label, and mic meter."""
     mode = str(visual_status.get("mode") or "ready")
     detail = str(visual_status.get("detail") or "").strip()
     guide_only = bool(visual_status.get("guide_only", False))
-    ka, kv, kp = key_audio.upper(), key_video.upper(), key_pause.upper()
-    hints = f"{ka} Audio · {kv} Screen"
+    ka = _format_hotkey_label(key_audio)
+    kv = _format_hotkey_label(key_video)
+    kp = _format_hotkey_label(key_pause)
+    ks = _format_hotkey_label(key_stop)
+    all_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {ks} Stop"
+    working_hints = f"{kp} Pause · {ks} Stop"
+    paused_hints = f"{kp} Resume · {ks} Stop"
 
     if mode == "inactive":
         return BorderAppearance("inactive", "#22C55E", 0, "")
@@ -97,12 +128,15 @@ def resolve_border_appearance(
         had_signal = bool(visual_status.get("recording_had_signal", False))
         no_mic = elapsed >= 2.0 and not had_signal
         timer = _format_mmss(elapsed)
-        prefix = (
-            f"REC {ka} · AUDIO {timer}"
-            if mode == "recording_audio"
-            else f"REC {kv} · SCREEN {timer}"
+        rec_key = ka if mode == "recording_audio" else kv
+        rec_kind = "AUDIO" if mode == "recording_audio" else "SCREEN"
+        rec_hints = f"{rec_key} Done · {ks} Cancel"
+        prefix = f"REC {rec_kind} {timer}"
+        label = (
+            f"{prefix} · NO MIC · {rec_hints}"
+            if no_mic
+            else f"{prefix} · {rec_hints}"
         )
-        label = f"{prefix} · NO MIC" if no_mic else prefix
         color = "#3B82F6" if mode == "recording_audio" else "#0EA5E9"
         return BorderAppearance(
             mode,
@@ -114,29 +148,30 @@ def resolve_border_appearance(
             mic_no_signal=no_mic,
         )
     if mode == "encoding":
-        return BorderAppearance(mode, "#2563EB", 6, "SAVING CLIP...")
+        return BorderAppearance(mode, "#2563EB", 6, f"SAVING CLIP... · {ks} Cancel")
     if mode == "paused":
-        return BorderAppearance(mode, "#EF4444", 7, f"PAUSED ({kp})")
+        return BorderAppearance(mode, "#EF4444", 7, f"PAUSED · {paused_hints}")
     if mode == "listening":
         label = (
-            f"LISTENING · GUIDE ONLY · {hints}"
+            f"LISTENING · GUIDE ONLY · {all_hints}"
             if guide_only
-            else f"LISTENING · {hints}"
+            else f"LISTENING · {all_hints}"
         )
         return BorderAppearance(mode, "#14B8A6" if guide_only else "#10B981", 5, label)
     if mode == "stopped":
-        return BorderAppearance(mode, "#22C55E", 5, f"STOPPED · {hints}")
+        return BorderAppearance(mode, "#22C55E", 5, f"STOPPED · {all_hints}")
     if mode == "working":
         if guide_only:
-            label = f"WORKING · GUIDE ONLY · {detail}" if detail else "WORKING · GUIDE ONLY"
+            prefix = f"WORKING · GUIDE ONLY · {detail}" if detail else "WORKING · GUIDE ONLY"
         else:
-            label = f"WORKING · {detail}" if detail else "WORKING"
-        if len(label) > 40:
-            label = label[:37] + "..."
+            prefix = f"WORKING · {detail}" if detail else "WORKING"
+        if len(prefix) > 40:
+            prefix = prefix[:37] + "..."
+        label = f"{prefix} · {working_hints}"
         return BorderAppearance(mode, "#F97316", 6, label)
     if guide_only:
-        return BorderAppearance("ready", "#14B8A6", 4, f"GUIDE ONLY · {hints}")
-    return BorderAppearance("ready", "#22C55E", 4, f"READY · {hints}")
+        return BorderAppearance("ready", "#14B8A6", 4, f"GUIDE ONLY · {all_hints}")
+    return BorderAppearance("ready", "#22C55E", 4, f"READY · {all_hints}")
 
 
 def _compute_pill_layout(
@@ -324,6 +359,7 @@ class StatusBorderOverlay:
             key_audio=self.config.key_audio,
             key_video=self.config.key_video,
             key_pause=self.config.key_pause,
+            key_stop=self.config.key_stop,
         )
 
     def start(self) -> bool:

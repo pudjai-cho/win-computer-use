@@ -17,11 +17,11 @@ While active, the click-through screen border + compact top-center pill displays
 
 | Color | State | Meaning |
 | :--- | :--- | :--- |
-| **Green** (`#22C55E` / `#10B981`) | Listening / Stopped / Explicit Ready | Only when waiting in `wait_for_guidance` (`LISTENING · F8 Audio · F9 Screen`), cancelled via `Shift+F10` (`STOPPED · F8 Audio · F9 Screen`), or explicitly set via `set_status("ready")` (`READY · F8 Audio · F9 Screen`) |
-| **Teal** (`#14B8A6`) | Guide-Only | Safe mode when listening/ready: observation, OCR, UIA, highlight, speak, and window focus allowed; mutating actions blocked |
-| **Orange** (`#F97316`) | Working | Antigravity is active or thinking (`WORKING` / `WORKING · <action>` / `WORKING · GUIDE ONLY`) — stays Orange throughout the session until `wait_for_guidance()`, `Shift+F10`, `set_status("ready")`, or `stop_session()` |
-| **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | Recording `F8` (audio) or `F9` (screen+audio) with elapsed timer & OBS-style dB meter bar (peak hold or `NO MIC`), or encoding clip |
-| **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` |
+| **Green** (`#22C55E` / `#10B981`) | Listening / Stopped / Explicit Ready | Shows all 4 keys: `LISTENING · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop`, `STOPPED · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop`, or `READY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop` |
+| **Teal** (`#14B8A6`) | Guide-Only | Safe mode when listening/ready: observation, OCR, UIA, highlight, speak, and window focus allowed; mutating actions blocked (`GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop` / `LISTENING · GUIDE ONLY · ...`) |
+| **Orange** (`#F97316`) | Working | Antigravity is active or thinking (`WORKING · F10 Pause · Shift+F10 Stop`, with optional `<action>` or `GUIDE ONLY` prefix) — stays Orange throughout the session until `wait_for_guidance()`, `Shift+F10`, `set_status("ready")`, or `stop_session()` |
+| **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | Recording `REC AUDIO <timer> · F8 Done · Shift+F10 Cancel` / `REC SCREEN <timer> · F9 Done · Shift+F10 Cancel` with OBS-style dB meter bar (peak hold or `NO MIC`), or `SAVING CLIP... · Shift+F10 Cancel` |
+| **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` (`PAUSED · F10 Resume · Shift+F10 Stop`) |
 
 ## Tools (21 total)
 
