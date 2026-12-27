@@ -56,6 +56,14 @@ def _default_tts_model_dir() -> Path:
     return (base / "win-computer-use" / "models" / "kokoro").resolve()
 
 
+def _default_tts_zh_model_dir() -> Path:
+    repo_root = Path(__file__).resolve().parents[2]
+    if (repo_root / "pyproject.toml").exists():
+        return (repo_root / "models" / "kokoro-int8-multi-lang-v1_1").resolve()
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+    return (base / "win-computer-use" / "models" / "kokoro-int8-multi-lang-v1_1").resolve()
+
+
 @dataclass(frozen=True)
 class ComputerUseConfig:
     recordings_dir: Path
@@ -85,9 +93,11 @@ class ComputerUseConfig:
     subtitle_linger_sec: float = 2.0
     click_feedback: bool = True
     tts_backend: str = "auto"
-    tts_voice: str = "am_michael"
+    tts_voice: str = "am_santa"
+    tts_zh_voice: str = "zf_001"
     tts_lang: str = "en-us"
     tts_model_dir: Path | None = None
+    tts_zh_model_dir: Path | None = None
     silence_threshold_db: float = -50.0
     working_hold_sec: float = 1.5
     auto_start_on_boot: bool = False
@@ -126,6 +136,13 @@ class ComputerUseConfig:
             Path(raw_tts_model_dir).expanduser().resolve()
             if raw_tts_model_dir and raw_tts_model_dir.strip()
             else _default_tts_model_dir()
+        )
+
+        raw_tts_zh_model_dir = os.environ.get("WIN_COMPUTER_USE_TTS_ZH_MODEL_DIR")
+        tts_zh_model_dir = (
+            Path(raw_tts_zh_model_dir).expanduser().resolve()
+            if raw_tts_zh_model_dir and raw_tts_zh_model_dir.strip()
+            else _default_tts_zh_model_dir()
         )
 
         return cls(
@@ -173,9 +190,11 @@ class ComputerUseConfig:
                 os.environ.get("WIN_COMPUTER_USE_CLICK_FEEDBACK"), True
             ),
             tts_backend=tts_backend,
-            tts_voice=(os.environ.get("WIN_COMPUTER_USE_TTS_VOICE") or "am_michael").strip() or "am_michael",
+            tts_voice=(os.environ.get("WIN_COMPUTER_USE_TTS_VOICE") or "am_santa").strip() or "am_santa",
+            tts_zh_voice=(os.environ.get("WIN_COMPUTER_USE_TTS_ZH_VOICE") or "zf_001").strip() or "zf_001",
             tts_lang=(os.environ.get("WIN_COMPUTER_USE_TTS_LANG") or "en-us").strip().lower() or "en-us",
             tts_model_dir=tts_model_dir,
+            tts_zh_model_dir=tts_zh_model_dir,
             silence_threshold_db=_parse_signed_float(
                 os.environ.get("WIN_COMPUTER_USE_SILENCE_THRESHOLD_DB"), -50.0
             ),

@@ -14,9 +14,20 @@ from win_computer_use_mcp.config import ComputerUseConfig
 from win_computer_use_mcp.media import tts as tts_mod
 from win_computer_use_mcp.media.tts import WindowsTTS
 from win_computer_use_mcp.media.tts_kokoro import (
+    contains_cjk,
     rate_to_speed,
     resolve_kokoro_model_files,
+    resolve_tts_routing,
     split_sentences,
+    to_simplified_for_g2p,
+    to_traditional_tw,
+)
+from win_computer_use_mcp.media.tts_kokoro_zh import (
+    TAIWAN_ZH_LEXICON_OVERRIDES,
+    apply_mandarin_tone_sandhi,
+    prepare_zh_text_for_v11,
+    resolve_kokoro_v11_dir,
+    resolve_v11_speaker_id,
 )
 
 
@@ -240,25 +251,70 @@ def test_windows_tts_sapi_fallback_when_configured_or_missing_models(
         tts2.close()
 
 
-def test_windows_tts_synthesizes_full_utterance_and_defaults_to_am_michael(
+def test_split_sentences_cjk_and_english() -> None:
+    assert split_sentences("第一句。第二句！第三句？完成；最後一句") == [
+        "第一句。",
+        "第二句！",
+        "第三句？",
+        "完成；",
+        "最後一句",
+    ]
+    assert split_sentences("First sentence. 第二句。 Done!") == [
+        "First sentence.",
+        "第二句。",
+        "Done!",
+    ]
+
+
+def test_opencc_taiwan_traditional_and_g2p_simplified() -> None:
+    src = "我用鼠标点击了软件"
+    trad = to_traditional_tw(src)
+    assert trad == "我用滑鼠點選了軟體"
+    assert to_traditional_tw(trad) == trad
+    assert to_simplified_for_g2p(trad) == "我用滑鼠点选了软体"
+
+    eng = "Opening Chrome settings now."
+    assert contains_cjk(eng) is False
+    assert contains_cjk(trad) is True
+    assert to_traditional_tw(eng) == eng
+    assert to_simplified_for_g2p(eng) == eng
+
+
+def test_resolve_tts_routing() -> None:
+    assert resolve_tts_routing("Hello world.") == ("am_santa", "en-us", False)
+    assert resolve_tts_routing("打開設定。") == ("zf_xiaobei", "zh", True)
+    assert resolve_tts_routing("Hello", lang="zh-tw") == ("zf_xiaobei", "zh", True)
+    assert resolve_tts_routing("你好", lang="en-us") == ("am_santa", "en-us", False)
+    assert resolve_tts_routing("Hello", voice="zm_yunxi") == ("zm_yunxi", "zh", True)
+    assert resolve_tts_routing("你好", voice="bm_george") == ("bm_george", "en-gb", False)
+    assert resolve_tts_routing("Hello", voice="am_fenrir") == ("am_fenrir", "en-us", False)
+
+
+def test_windows_tts_pipelines_sentences_and_defaults(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     synth_calls: list[str] = []
-    play_calls: list[int] = []
+    chunk_lens: list[int] = []
     done = threading.Event()
 
-    def _fake_play(samples, sample_rate, is_cancelled, stream_holder, lock) -> bool:
-        del sample_rate, is_cancelled, stream_holder, lock
-        play_calls.append(len(samples))
-        return True
+    def _fake_play_chunks(chunks, is_cancelled, stream_holder, lock) -> bool:
+        del stream_holder, lock
+        for samples, _sr in chunks:
+            if is_cancelled():
+                return False
+            chunk_lens.append(len(samples))
+        return not is_cancelled()
 
-    monkeypatch.setattr(tts_mod, "play_audio", _fake_play)
+    monkeypatch.setattr(tts_mod, "play_audio_chunks", _fake_play_chunks)
 
     cfg = _make_cfg(tmp_path, tts_backend="kokoro")
-    assert cfg.tts_voice == "am_michael"
+    assert cfg.tts_voice == "am_santa"
+    assert cfg.tts_zh_voice == "zf_001"
     tts = WindowsTTS(config=cfg, on_speech_end=lambda _rid, _c: done.set())
-    assert tts.status()["voice"] == "am_michael"
+    assert tts.status()["voice"] == "am_santa"
+    assert tts.status()["zh_voice"] == "zf_001"
     monkeypatch.setattr(tts._kokoro, "is_available", lambda: True)
+    monkeypatch.setattr(tts._kokoro_zh, "is_available", lambda: False)
 
     def _fake_synth(text, **kw):
         synth_calls.append(text)
@@ -269,8 +325,189 @@ def test_windows_tts_synthesizes_full_utterance_and_defaults_to_am_michael(
         full_text = "First sentence. Second sentence. Third sentence."
         assert tts.speak(full_text) is True
         assert done.wait(timeout=2.0)
-        assert synth_calls == [full_text]
-        assert play_calls == [480]
+        assert synth_calls == ["First sentence.", "Second sentence.", "Third sentence."]
+        assert chunk_lens == [480, 480, 480]
+    finally:
+        tts.close()
+
+
+def test_windows_tts_pipeline_stop_cancels_mid_utterance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_playing = threading.Event()
+    ended: list[tuple[int, bool]] = []
+    end_ev = threading.Event()
+
+    def _fake_play_chunks(chunks, is_cancelled, stream_holder, lock) -> bool:
+        del stream_holder, lock
+        for idx, (_samples, _sr) in enumerate(chunks):
+            if idx == 0:
+                first_playing.set()
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    if is_cancelled():
+                        return False
+                    time.sleep(0.01)
+            if is_cancelled():
+                return False
+        return not is_cancelled()
+
+    monkeypatch.setattr(tts_mod, "play_audio_chunks", _fake_play_chunks)
+
+    cfg = _make_cfg(tmp_path, tts_backend="kokoro")
+    tts = WindowsTTS(
+        config=cfg,
+        on_speech_end=lambda rid, cancelled: (ended.append((rid, cancelled)), end_ev.set()),
+    )
+    monkeypatch.setattr(tts._kokoro, "is_available", lambda: True)
+    monkeypatch.setattr(
+        tts._kokoro,
+        "synthesize",
+        lambda text, **kw: (np.zeros(240, dtype=np.float32), 24000),
+    )
+    try:
+        assert tts.speak("One. Two. Three.") is True
+        assert first_playing.wait(timeout=2.0)
+        tts.stop()
+        assert end_ev.wait(timeout=1.0)
+        assert ended == [(1, True)]
+    finally:
+        tts.close()
+
+
+def test_windows_tts_dual_onnx_routing_and_fallbacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tts_mod, "play_audio", lambda *_a, **_kw: True)
+    cfg = _make_cfg(tmp_path, tts_backend="auto")
+    tts = WindowsTTS(config=cfg)
+    calls: list[tuple[str, str, bool | None]] = []
+
+    def _fake_v1(text, *, voice=None, speed=1.0, lang=None):
+        del voice, speed, lang
+        calls.append(("v1", text, None))
+        return np.zeros(120, dtype=np.float32), 24000
+
+    def _fake_v11(text, *, voice=None, speed=1.0, is_zh=True):
+        del voice, speed
+        calls.append(("v11", text, is_zh))
+        return np.zeros(120, dtype=np.float32), 24000
+
+    monkeypatch.setattr(tts._kokoro, "synthesize", _fake_v1)
+    monkeypatch.setattr(tts._kokoro_zh, "synthesize", _fake_v11)
+
+    try:
+        # Both available: EN -> v1, ZH -> v1.1-zh
+        monkeypatch.setattr(tts._kokoro, "is_available", lambda: True)
+        monkeypatch.setattr(tts._kokoro_zh, "is_available", lambda: True)
+        st = tts.status()
+        assert st["en_backend"] == "kokoro_v1"
+        assert st["zh_backend"] == "kokoro_v1_1_zh"
+        tts._synthesize_segment("Hello.", voice=None, speed=1.0, lang="en-us", is_zh=False)
+        tts._synthesize_segment("你好。", voice=None, speed=1.0, lang="zh", is_zh=True)
+        assert calls[-2:] == [("v1", "Hello.", None), ("v11", "你好。", True)]
+
+        # v1.1-zh fails on Mandarin -> falls back to v1
+        def _boom_v11(*_a, **_kw):
+            raise RuntimeError("v11 boom")
+
+        monkeypatch.setattr(tts._kokoro_zh, "synthesize", _boom_v11)
+        tts._synthesize_segment("測試。", voice=None, speed=1.0, lang="zh", is_zh=True)
+        assert calls[-1] == ("v1", "測試。", None)
+        assert "v11 boom" in (tts.status()["last_error"] or "")
+
+        # v1 missing, v1.1-zh available: EN falls back to v1.1-zh (is_zh=False)
+        monkeypatch.setattr(tts._kokoro_zh, "synthesize", _fake_v11)
+        monkeypatch.setattr(tts._kokoro, "is_available", lambda: False)
+        assert tts.status()["en_backend"] == "kokoro_v1_1_zh"
+        tts._synthesize_segment("Fallback EN.", voice=None, speed=1.0, lang="en-us", is_zh=False)
+        assert calls[-1] == ("v11", "Fallback EN.", False)
+    finally:
+        tts.close()
+
+
+def test_resolve_kokoro_v11_dir_and_speakers(tmp_path: Path) -> None:
+    assert resolve_kokoro_v11_dir(None) is None
+    assert resolve_kokoro_v11_dir(tmp_path / "missing") is None
+
+    nested = tmp_path / "models" / "kokoro-int8-multi-lang-v1_1"
+    nested.mkdir(parents=True)
+    assert resolve_kokoro_v11_dir(tmp_path / "models") is None
+
+    for fn in ("model.int8.onnx", "voices.bin", "tokens.txt", "lexicon-zh.txt"):
+        (nested / fn).write_bytes(b"ok")
+    assert resolve_kokoro_v11_dir(nested) == nested
+    assert resolve_kokoro_v11_dir(tmp_path / "models") == nested
+
+    voices = ("af_maple", "af_sol", "bf_vale", "zf_001", "zf_002", "zm_009", "zm_010")
+    assert resolve_v11_speaker_id("zf_002", is_zh=True, voices=voices) == (4, "zf_002")
+    assert resolve_v11_speaker_id("5", is_zh=True, voices=voices) == (5, "zm_009")
+    assert resolve_v11_speaker_id("zf_xiaobei", is_zh=True, voices=voices) == (3, "zf_001")
+    assert resolve_v11_speaker_id("zm_yunxi", is_zh=True, voices=voices) == (6, "zm_010")
+    assert resolve_v11_speaker_id("unknown_voice", is_zh=True, voices=voices) == (3, "zf_001")
+    assert resolve_v11_speaker_id(None, is_zh=False, voices=voices) == (0, "af_maple")
+
+
+def test_prepare_zh_text_tone_sandhi_and_taiwan_overrides() -> None:
+    prepared = prepare_zh_text_for_v11("我用鼠标点击了软件，2026年12月27日。")
+    assert "滑鼠" in prepared
+    assert "点选" in prepared
+    assert "软体" in prepared
+    assert "二零二六年十二月二十七日" in prepared
+
+    # 3rd-tone sandhi: 3 + 3 -> 2 + 3
+    assert apply_mandarin_tone_sandhi([("很", ["ㄏ", "ㄣ", "3"]), ("好", ["ㄏ", "ㄠ", "3"])]) == [
+        "ㄏ", "ㄣ", "2", "ㄏ", "ㄠ", "3"
+    ]
+    # 不 + 4th tone -> 2nd tone
+    assert apply_mandarin_tone_sandhi([("不", ["ㄅ", "ㄨ", "4"]), ("对", ["ㄉ", "ㄨ", "4"])]) == [
+        "ㄅ", "ㄨ", "2", "ㄉ", "ㄨ", "4"
+    ]
+    # 一 + 4th tone -> 2nd tone; 一 + 1st/2nd/3rd -> 4th tone; 第一 stays 1st
+    assert apply_mandarin_tone_sandhi([("一", ["ㄧ", "1"]), ("个", ["ㄍ", "ㄜ", "4"])]) == [
+        "ㄧ", "2", "ㄍ", "ㄜ", "4"
+    ]
+    assert apply_mandarin_tone_sandhi([("一", ["ㄧ", "1"]), ("起", ["ㄑ", "ㄧ", "3"])]) == [
+        "ㄧ", "4", "ㄑ", "ㄧ", "3"
+    ]
+    assert apply_mandarin_tone_sandhi([
+        ("第", ["ㄉ", "ㄧ", "4"]),
+        ("一", ["ㄧ", "1"]),
+        ("个", ["ㄍ", "ㄜ", "4"]),
+    ]) == ["ㄉ", "ㄧ", "4", "ㄧ", "1", "ㄍ", "ㄜ", "4"]
+
+    for key in ("垃圾", "星期", "研究", "企业", "法国", "危险", "品质"):
+        assert key in TAIWAN_ZH_LEXICON_OVERRIDES
+
+
+def test_windows_tts_chinese_subtitles_converted_to_traditional_tw_and_lang_forwarded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[tuple[int, str]] = []
+    synth_calls: list[tuple[str, str | None, str | None]] = []
+    done = threading.Event()
+
+    monkeypatch.setattr(tts_mod, "play_audio", lambda *_a, **_kw: True)
+    cfg = _make_cfg(tmp_path, tts_backend="kokoro")
+    tts = WindowsTTS(
+        config=cfg,
+        on_speech_start=lambda rid, text: started.append((rid, text)),
+        on_speech_end=lambda _rid, _c: done.set(),
+    )
+    monkeypatch.setattr(tts._kokoro, "is_available", lambda: True)
+
+    def _fake_synth(text, *, voice=None, speed=1.0, lang=None):
+        del speed
+        synth_calls.append((text, voice, lang))
+        return np.zeros(240, dtype=np.float32), 24000
+
+    monkeypatch.setattr(tts._kokoro, "synthesize", _fake_synth)
+    try:
+        assert tts.prepare_display_text("我用鼠标点击了软件") == "我用滑鼠點選了軟體"
+        assert tts.speak("我用鼠标点击了软件", lang="zh") is True
+        assert done.wait(timeout=2.0)
+        assert started == [(1, "我用滑鼠點選了軟體")]
+        assert synth_calls == [("我用滑鼠點選了軟體", None, "zh")]
     finally:
         tts.close()
 
@@ -283,7 +520,7 @@ def test_real_kokoro_synthesis_if_model_installed() -> None:
 
     from win_computer_use_mcp.media.tts_kokoro import KokoroSynthesizer
 
-    synth = KokoroSynthesizer(model_dir=model_dir, default_voice="am_michael", default_lang="en-us")
+    synth = KokoroSynthesizer(model_dir=model_dir, default_voice="am_santa", default_lang="en-us")
     try:
         assert synth.is_available() is True
         samples, sample_rate = synth.synthesize(
@@ -294,5 +531,80 @@ def test_real_kokoro_synthesis_if_model_installed() -> None:
         assert samples.dtype == np.float32
         assert samples.ndim == 1
         assert samples.size > sample_rate // 2
+    finally:
+        synth.close()
+
+
+def test_real_kokoro_mandarin_synthesis_if_model_installed() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    model_dir = repo_root / "models" / "kokoro"
+    if resolve_kokoro_model_files(model_dir) is None:
+        pytest.skip("Kokoro model files not installed locally")
+
+    from win_computer_use_mcp.media.tts_kokoro import KokoroSynthesizer
+
+    synth = KokoroSynthesizer(
+        model_dir=model_dir,
+        default_voice="am_santa",
+        default_zh_voice="zf_xiaobei",
+        default_lang="en-us",
+    )
+    try:
+        with synth._lock:
+            engine = synth._ensure_loaded_locked()
+        phonemes = synth._phonemize_zh(engine, "我用鼠标点击了软件，打开 Chrome 设置。")
+        assert any(arrow in phonemes for arrow in ("→", "↗", "↓", "↘"))
+        assert "C" not in phonemes
+        assert "，" not in phonemes
+        assert "。" not in phonemes
+
+        samples, sample_rate = synth.synthesize(
+            "我用鼠标点击了软件，打开 Chrome 设置。",
+            voice="zf_xiaobei",
+            speed=1.0,
+        )
+        assert sample_rate == 24000
+        assert samples.dtype == np.float32
+        assert samples.ndim == 1
+        assert samples.size > sample_rate // 2
+    finally:
+        synth.close()
+
+
+def test_real_kokoro_v11_zh_mandarin_synthesis_if_model_installed() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    model_dir = repo_root / "models" / "kokoro-int8-multi-lang-v1_1"
+    if resolve_kokoro_v11_dir(model_dir) is None:
+        pytest.skip("Kokoro v1.1-zh model files not installed locally")
+
+    from win_computer_use_mcp.media.tts_kokoro_zh import KokoroV11ZhSynthesizer
+
+    synth = KokoroV11ZhSynthesizer(model_dir=model_dir, default_zh_voice="zf_001")
+    try:
+        assert synth.is_available() is True
+        voices = synth.list_voices()
+        assert len(voices) == 103
+        assert "zf_001" in voices
+
+        # Warm up session + jieba before timing warm CPU RTF.
+        _ = synth.synthesize("你好。", is_zh=True)
+
+        t0 = time.perf_counter()
+        samples, sample_rate = synth.synthesize(
+            "我用滑鼠點選了軟體，正在開啟 Chrome 設定視窗。",
+            voice="zf_001",
+            speed=1.0,
+            is_zh=True,
+        )
+        gen_sec = time.perf_counter() - t0
+        assert sample_rate == 24000
+        assert samples.dtype == np.float32
+        assert samples.ndim == 1
+        dur_sec = samples.size / sample_rate
+        assert dur_sec > 1.0
+        rms = float(np.sqrt(np.mean(samples**2)))
+        assert rms > 0.01
+        rtf = gen_sec / dur_sec
+        assert rtf < 1.0, f"Expected CPU RTF < 1.0, got {rtf:.3f} ({gen_sec:.3f}s / {dur_sec:.3f}s)"
     finally:
         synth.close()

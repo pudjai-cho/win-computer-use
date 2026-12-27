@@ -14,11 +14,17 @@ from ..config import ComputerUseConfig
 from ..win32._ps_worker import PersistentPowerShellWorker
 from .tts_kokoro import (
     DEFAULT_KOKORO_VOICE,
+    DEFAULT_KOKORO_ZH_VOICE,
     KokoroSynthesizer,
     abort_stream,
     play_audio,
+    play_audio_chunks,
     rate_to_speed,
+    resolve_tts_routing,
+    split_sentences,
+    to_traditional_tw,
 )
+from .tts_kokoro_zh import DEFAULT_KOKORO_V11_ZH_VOICE, KokoroV11ZhSynthesizer
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +62,7 @@ class _SpeechJob:
     rate: int
     interrupt: bool
     voice: str | None
+    lang: str | None
     started_notified: bool
 
 
@@ -75,12 +82,21 @@ class WindowsTTS:
         self._voice = (
             config.tts_voice if config is not None else DEFAULT_KOKORO_VOICE
         )
+        self._zh_voice = (
+            config.tts_zh_voice if config is not None else DEFAULT_KOKORO_V11_ZH_VOICE
+        )
         self._lang = config.tts_lang if config is not None else "en-us"
         model_dir = config.tts_model_dir if config is not None else None
+        zh_model_dir = config.tts_zh_model_dir if config is not None else None
         self._kokoro = KokoroSynthesizer(
             model_dir=model_dir,
             default_voice=self._voice,
+            default_zh_voice=DEFAULT_KOKORO_ZH_VOICE,
             default_lang=self._lang,
+        )
+        self._kokoro_zh = KokoroV11ZhSynthesizer(
+            model_dir=zh_model_dir,
+            default_zh_voice=self._zh_voice,
         )
         self._sapi = PersistentPowerShellWorker(
             _PS_TTS_LOOP, "Windows TTS", capture_stdout=False
@@ -101,10 +117,31 @@ class WindowsTTS:
         self._active_backend = self._initial_backend()
         self._last_error: str | None = None
 
+    def _has_kokoro(self) -> bool:
+        return self._kokoro.is_available() or self._kokoro_zh.is_available()
+
     def _initial_backend(self) -> str:
         if self._configured_backend == "sapi":
             return "sapi"
-        return "kokoro" if self._kokoro.is_available() else "sapi"
+        return "kokoro" if self._has_kokoro() else "sapi"
+
+    def _resolved_en_backend(self) -> str:
+        if self._configured_backend == "sapi":
+            return "sapi"
+        if self._kokoro.is_available():
+            return "kokoro_v1"
+        if self._kokoro_zh.is_available():
+            return "kokoro_v1_1_zh"
+        return "sapi"
+
+    def _resolved_zh_backend(self) -> str:
+        if self._configured_backend == "sapi":
+            return "sapi"
+        if self._kokoro_zh.is_available():
+            return "kokoro_v1_1_zh"
+        if self._kokoro.is_available():
+            return "kokoro_v1"
+        return "sapi"
 
     @property
     def active_backend(self) -> str:
@@ -114,13 +151,20 @@ class WindowsTTS:
         """Return diagnostic information about the TTS backend and model availability."""
         model_ready = self._kokoro.is_available()
         model_path = self._kokoro.model_path
+        zh_model_ready = self._kokoro_zh.is_available()
+        zh_model_path = self._kokoro_zh.model_path
         return {
             "configured_backend": self._configured_backend,
             "active_backend": self._active_backend,
+            "en_backend": self._resolved_en_backend(),
+            "zh_backend": self._resolved_zh_backend(),
             "voice": self._voice,
+            "zh_voice": self._zh_voice,
             "lang": self._lang,
             "model_ready": model_ready,
             "model_path": model_path.name if model_path is not None else None,
+            "zh_model_ready": zh_model_ready,
+            "zh_model_path": zh_model_path.name if zh_model_path is not None else None,
             "last_error": self._last_error,
         }
 
@@ -181,19 +225,42 @@ class WindowsTTS:
             except Exception:
                 pass
 
+    def prepare_display_text(
+        self,
+        text: str,
+        *,
+        voice: str | None = None,
+        lang: str | None = None,
+    ) -> str:
+        """Normalize text for subtitles/speech (converts Chinese to Taiwan Traditional `s2twp`)."""
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return ""
+        _voice, _lang, is_zh = resolve_tts_routing(
+            cleaned,
+            voice=voice,
+            lang=lang,
+            default_voice=self._voice,
+            default_zh_voice=self._zh_voice,
+            default_lang=self._lang,
+        )
+        return to_traditional_tw(cleaned) if is_zh else cleaned
+
     def speak(
         self,
         text: str,
         rate: int = 1,
         interrupt: bool = True,
         voice: str | None = None,
+        lang: str | None = None,
     ) -> bool:
         """Queue text to be spoken aloud (non-blocking)."""
-        cleaned = (text or "").strip()
+        cleaned_voice = (voice or "").strip() or None
+        cleaned_lang = (lang or "").strip().lower() or None
+        cleaned = self.prepare_display_text(text, voice=cleaned_voice, lang=cleaned_lang)
         if not cleaned:
             return False
         clamped_rate = max(-10, min(10, int(rate)))
-        cleaned_voice = (voice or "").strip() or None
         cancel_sapi = False
         notify_immediately = False
 
@@ -217,6 +284,7 @@ class WindowsTTS:
                 rate=clamped_rate,
                 interrupt=bool(interrupt),
                 voice=cleaned_voice,
+                lang=cleaned_lang,
                 started_notified=notify_immediately,
             )
             self._ensure_worker_locked()
@@ -246,27 +314,163 @@ class WindowsTTS:
         if active_id is not None:
             self._notify_end(active_id, True)
 
+    def _synthesize_segment(
+        self,
+        text: str,
+        *,
+        voice: str | None,
+        speed: float,
+        lang: str | None,
+        is_zh: bool,
+    ) -> tuple[Any, int]:
+        if is_zh:
+            if self._kokoro_zh.is_available():
+                try:
+                    return self._kokoro_zh.synthesize(
+                        text,
+                        voice=voice,
+                        speed=speed,
+                        is_zh=True,
+                    )
+                except Exception as exc:
+                    if self._kokoro.is_available():
+                        self._last_error = f"{type(exc).__name__}: {exc}"
+                        logger.warning(
+                            "Kokoro v1.1-zh synthesis failed (%s); falling back to Kokoro v1.0",
+                            self._last_error,
+                        )
+                        return self._kokoro.synthesize(
+                            text,
+                            voice=voice,
+                            speed=speed,
+                            lang=lang,
+                        )
+                    raise
+            if self._kokoro.is_available():
+                return self._kokoro.synthesize(
+                    text,
+                    voice=voice,
+                    speed=speed,
+                    lang=lang,
+                )
+            raise FileNotFoundError("No Mandarin Kokoro ONNX model available")
+
+        if self._kokoro.is_available():
+            return self._kokoro.synthesize(
+                text,
+                voice=voice,
+                speed=speed,
+                lang=lang,
+            )
+        if self._kokoro_zh.is_available():
+            return self._kokoro_zh.synthesize(
+                text,
+                voice=voice,
+                speed=speed,
+                is_zh=False,
+            )
+        raise FileNotFoundError("No English Kokoro ONNX model available")
+
     def _run_kokoro_job(self, job: _SpeechJob) -> bool:
-        """Synthesize full utterance via Kokoro ONNX, then play continuously. Returns True if completed."""
+        """Synthesize and play via Kokoro ONNX, pipelining multi-sentence utterances continuously."""
         speed = rate_to_speed(job.rate)
         is_cancelled = lambda: self._is_stale(job.gen)  # noqa: E731
         if is_cancelled():
             return False
-        samples, sample_rate = self._kokoro.synthesize(
+        _target_voice, target_lang, is_zh = resolve_tts_routing(
             job.text,
             voice=job.voice,
-            speed=speed,
-            lang=self._lang,
+            lang=job.lang,
+            default_voice=self._voice,
+            default_zh_voice=self._zh_voice,
+            default_lang=self._lang,
         )
-        if is_cancelled():
+        sentences = split_sentences(job.text)
+        if len(sentences) <= 1:
+            samples, sample_rate = self._synthesize_segment(
+                job.text,
+                voice=job.voice,
+                speed=speed,
+                lang=target_lang,
+                is_zh=is_zh,
+            )
+            if is_cancelled():
+                return False
+            return play_audio(
+                samples,
+                sample_rate,
+                is_cancelled,
+                self._stream_holder,
+                self._stream_lock,
+            )
+
+        # Sentence-pipelined playback: synthesize sentence N+1 while sentence N plays.
+        chunk_q: queue.Queue[tuple[Any, int] | None] = queue.Queue(maxsize=2)
+        producer_error: list[BaseException] = []
+        sentinel = None
+
+        def _put_if_alive(item: tuple[Any, int] | None) -> bool:
+            while not is_cancelled():
+                try:
+                    chunk_q.put(item, timeout=0.05)
+                    return True
+                except queue.Full:
+                    continue
             return False
-        return play_audio(
-            samples,
-            sample_rate,
-            is_cancelled,
-            self._stream_holder,
-            self._stream_lock,
+
+        def _producer() -> None:
+            try:
+                for sent in sentences:
+                    if is_cancelled():
+                        return
+                    wav, sr = self._synthesize_segment(
+                        sent,
+                        voice=job.voice,
+                        speed=speed,
+                        lang=target_lang,
+                        is_zh=is_zh,
+                    )
+                    if is_cancelled():
+                        return
+                    if not _put_if_alive((wav, sr)):
+                        return
+            except BaseException as exc:
+                producer_error.append(exc)
+            finally:
+                _put_if_alive(sentinel)
+
+        producer = threading.Thread(
+            target=_producer,
+            daemon=True,
+            name="wcu-tts-prefetch",
         )
+        producer.start()
+
+        def _iter_chunks():
+            while not is_cancelled():
+                try:
+                    item = chunk_q.get(timeout=0.05)
+                except queue.Empty:
+                    if not producer.is_alive() and chunk_q.empty():
+                        break
+                    continue
+                if item is sentinel:
+                    break
+                yield item
+
+        try:
+            completed = play_audio_chunks(
+                _iter_chunks(),
+                is_cancelled,
+                self._stream_holder,
+                self._stream_lock,
+            )
+        finally:
+            producer.join(timeout=0.5)
+
+        if producer_error and not is_cancelled():
+            raise producer_error[0]
+        return completed
 
     def _run_sapi_job(self, job: _SpeechJob) -> bool:
         """Speak `job` via Windows SAPI fallback and wait interruptibly for estimated playback."""
@@ -309,7 +513,7 @@ class WindowsTTS:
             cancelled = False
             use_kokoro = (
                 self._configured_backend in ("auto", "kokoro")
-                and self._kokoro.is_available()
+                and self._has_kokoro()
             )
             if use_kokoro:
                 try:
@@ -346,3 +550,4 @@ class WindowsTTS:
         self._sapi.close()
         self._sapi_started = False
         self._kokoro.close()
+        self._kokoro_zh.close()

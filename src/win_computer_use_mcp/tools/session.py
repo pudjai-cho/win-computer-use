@@ -266,22 +266,32 @@ def register_session_tools(mcp: MCPServer) -> None:
         rate: int = 1,
         interrupt: bool = True,
         voice: str = "",
+        lang: str = "",
     ) -> str:
-        """Speak a brief status update or question aloud using offline Kokoro ONNX neural TTS (with SAPI fallback) and display a bottom-center subtitle overlay (non-blocking)."""
+        """Speak a brief status update or question aloud using offline CPU-only dual Kokoro ONNX neural TTS (v1.0 for English, v1.1-zh with Mandarin tone sandhi and Taiwan pronunciation overrides for Chinese, with automatic SAPI fallback) and display a bottom-center subtitle overlay (non-blocking). Optional `voice` and `lang` override defaults; Mandarin Chinese is auto-detected with Taiwan Traditional Chinese (`s2twp`) subtitles and vocabulary."""
         app = get_app(ctx)
         blocked = guard_tool_call(app)
         if blocked is not None:
             return json_response(blocked)
+        req_voice = voice.strip() or None
+        req_lang = lang.strip() or None
+        prepare_fn = getattr(app.tts, "prepare_display_text", None)
+        display_text = (
+            prepare_fn(text, voice=req_voice, lang=req_lang)
+            if callable(prepare_fn)
+            else text
+        )
         with app.state.track_working("Speaking", hold_sec=app.config.working_hold_sec):
             ok = app.tts.speak(
                 text=text,
                 rate=rate,
                 interrupt=interrupt,
-                voice=voice.strip() or None,
+                voice=req_voice,
+                lang=req_lang,
             )
         payload: dict[str, Any] = {
             "ok": ok,
-            "spoken": text,
+            "spoken": display_text,
             "backend": getattr(app.tts, "active_backend", "sapi"),
             "subtitles_enabled": app.config.subtitles_enabled,
         }

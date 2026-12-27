@@ -123,7 +123,8 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"[OK] TTS backend: {tts_info['active_backend']} "
                 f"(configured={tts_info['configured_backend']}, "
-                f"voice={tts_info['voice']}, model_ready={tts_info['model_ready']}, "
+                f"en={tts_info['en_backend']}:{tts_info['voice']} ready={tts_info['model_ready']}, "
+                f"zh={tts_info['zh_backend']}:{tts_info['zh_voice']} ready={tts_info['zh_model_ready']}, "
                 f"subtitles={cfg.subtitles_enabled})"
             )
         finally:

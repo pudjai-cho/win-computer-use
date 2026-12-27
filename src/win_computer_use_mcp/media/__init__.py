@@ -27,14 +27,20 @@ from .screenshot import (
 from .tts import WindowsTTS
 from .tts_kokoro import (
     KokoroSynthesizer,
+    play_audio_chunks,
     rate_to_speed,
     resolve_kokoro_model_files,
     split_sentences,
+)
+from .tts_kokoro_zh import (
+    KokoroV11ZhSynthesizer,
+    resolve_kokoro_v11_dir,
 )
 
 __all__ = [
     "HotkeyManager",
     "KokoroSynthesizer",
+    "KokoroV11ZhSynthesizer",
     "MediaRecorder",
     "WindowsTTS",
     "capture_screenshot",
@@ -47,11 +53,13 @@ __all__ = [
     "get_default_input_device_info",
     "grab_thumbnail",
     "mux_video_and_audio",
+    "play_audio_chunks",
     "play_beep",
     "prune_recordings",
     "rate_to_speed",
     "resolve_capture_rect",
     "resolve_kokoro_model_files",
+    "resolve_kokoro_v11_dir",
     "rms_to_meter_level",
     "split_sentences",
     "sweep_recordings_dir",

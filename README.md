@@ -63,7 +63,7 @@ While active, the click-through screen border + two-part top-center pill (**bold
 src/win_computer_use_mcp/
 ├── config.py, state.py, _state_payloads.py, guidance_queue.py, task_list.py, app.py, server.py, selftest.py
 ├── win32/     # dpi, geometry, send_input, keyboard, mouse, curves, windows, clipboard, launcher, uia, ocr, overlay, border_appearance, status_border, meter_bar, task_card, subtitle_bar
-├── media/     # beeps, ffmpeg, screenshot, audio, video_capture, recorder, hotkeys, tts, tts_kokoro
+├── media/     # beeps, ffmpeg, screenshot, audio, video_capture, recorder, hotkeys, tts, tts_kokoro, tts_kokoro_zh
 └── tools/     # _common, _mouse_exec, _labels, _sequence_schema, _sequence_targets, capture, input, desktop, sequence, session
 ```
 
@@ -72,8 +72,11 @@ src/win_computer_use_mcp/
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe scripts\download_models.py --with-en-v1
 .\.venv\Scripts\win-computer-use-test.exe
 ```
+
+`scripts/download_models.py` downloads the lightweight CPU-only `kokoro-int8-multi-lang-v1_1` Mandarin+English ONNX bundle (~140 MiB archive; pass `--with-en-v1` to also download `kokoro-v1.0.int8.onnx` for the full English voice pool). No GPU or PyTorch required.
 
 Manage or toggle the Antigravity plugin anytime at [Win Computer Use](customization://win-computer-use).
 
@@ -101,9 +104,11 @@ Manage or toggle the Antigravity plugin anytime at [Win Computer Use](customizat
 | `WIN_COMPUTER_USE_SUBTITLES` | `1` | Show bottom-center click-through TTS subtitle overlay above the taskbar |
 | `WIN_COMPUTER_USE_SUBTITLE_LINGER_SEC` | `2.0` | Seconds the subtitle stays visible after TTS playback finishes |
 | `WIN_COMPUTER_USE_TTS_BACKEND` | `auto` | `auto` (Kokoro ONNX if available, else SAPI), `kokoro`, or `sapi` |
-| `WIN_COMPUTER_USE_TTS_VOICE` | `am_michael` | Default Kokoro ONNX voice name (e.g. `am_michael`, `am_fenrir`, `bm_george`, `af_heart`) |
+| `WIN_COMPUTER_USE_TTS_VOICE` | `am_santa` | Default Kokoro ONNX English voice name (e.g. `am_santa`, `am_michael`, `am_fenrir`, `bm_george`, `af_heart`) |
+| `WIN_COMPUTER_USE_TTS_ZH_VOICE` | `zf_001` | Default Kokoro v1.1-zh Mandarin voice name (`zf_001`..`zf_099`, `zm_009`..`zm_100`, numeric `sid`, or legacy v1.0 alias like `zf_xiaobei`) |
 | `WIN_COMPUTER_USE_TTS_LANG` | `en-us` | Default Kokoro phonemizer language (`en-us`, `en-gb`, etc.) |
 | `WIN_COMPUTER_USE_TTS_MODEL_DIR` | `<repo>/models/kokoro` | Directory containing `kokoro-v1.0.int8.onnx` (or fp16/fp32) and `voices-v1.0.bin` |
+| `WIN_COMPUTER_USE_TTS_ZH_MODEL_DIR` | `<repo>/models/kokoro-int8-multi-lang-v1_1` | Directory containing `kokoro-int8-multi-lang-v1_1` (`model.int8.onnx`, `voices.bin`, `tokens.txt`, `lexicon-zh.txt`, optional `lexicon-us-en.txt`) |
 | `WIN_COMPUTER_USE_CLICK_FEEDBACK` | `1` | Show brief click-through pulse ring on mouse clicks |
 | `WIN_COMPUTER_USE_SILENCE_THRESHOLD_DB` | `-50.0` | Peak dBFS threshold below which recordings are flagged `audio_silent` |
 | `WIN_COMPUTER_USE_WORKING_HOLD_SEC` | `1.5` | Seconds the automatic action label lingers on the Orange badge before switching to `THINKING` (or back to the pinned task label) |
