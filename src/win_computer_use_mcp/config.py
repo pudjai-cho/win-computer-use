@@ -85,7 +85,7 @@ class ComputerUseConfig:
     subtitle_linger_sec: float = 2.0
     click_feedback: bool = True
     tts_backend: str = "auto"
-    tts_voice: str = "af_heart"
+    tts_voice: str = "am_michael"
     tts_lang: str = "en-us"
     tts_model_dir: Path | None = None
     silence_threshold_db: float = -50.0
@@ -173,7 +173,7 @@ class ComputerUseConfig:
                 os.environ.get("WIN_COMPUTER_USE_CLICK_FEEDBACK"), True
             ),
             tts_backend=tts_backend,
-            tts_voice=(os.environ.get("WIN_COMPUTER_USE_TTS_VOICE") or "af_heart").strip() or "af_heart",
+            tts_voice=(os.environ.get("WIN_COMPUTER_USE_TTS_VOICE") or "am_michael").strip() or "am_michael",
             tts_lang=(os.environ.get("WIN_COMPUTER_USE_TTS_LANG") or "en-us").strip().lower() or "en-us",
             tts_model_dir=tts_model_dir,
             silence_threshold_db=_parse_signed_float(

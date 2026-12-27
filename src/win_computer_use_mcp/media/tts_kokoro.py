@@ -14,7 +14,7 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_KOKORO_VOICE = "af_heart"
+DEFAULT_KOKORO_VOICE = "am_michael"
 MODEL_CANDIDATES: tuple[str, ...] = (
     "kokoro-v1.0.int8.onnx",
     "kokoro-v1.0.fp16.onnx",

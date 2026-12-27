@@ -18,7 +18,6 @@ from .tts_kokoro import (
     abort_stream,
     play_audio,
     rate_to_speed,
-    split_sentences,
 )
 
 logger = logging.getLogger(__name__)
@@ -248,31 +247,26 @@ class WindowsTTS:
             self._notify_end(active_id, True)
 
     def _run_kokoro_job(self, job: _SpeechJob) -> bool:
-        """Speak `job` via Kokoro ONNX. Returns True if completed, False if cancelled."""
-        chunks = split_sentences(job.text)
+        """Synthesize full utterance via Kokoro ONNX, then play continuously. Returns True if completed."""
         speed = rate_to_speed(job.rate)
         is_cancelled = lambda: self._is_stale(job.gen)  # noqa: E731
-        for chunk in chunks:
-            if is_cancelled():
-                return False
-            samples, sample_rate = self._kokoro.synthesize(
-                chunk,
-                voice=job.voice,
-                speed=speed,
-                lang=self._lang,
-            )
-            if is_cancelled():
-                return False
-            completed = play_audio(
-                samples,
-                sample_rate,
-                is_cancelled,
-                self._stream_holder,
-                self._stream_lock,
-            )
-            if not completed:
-                return False
-        return True
+        if is_cancelled():
+            return False
+        samples, sample_rate = self._kokoro.synthesize(
+            job.text,
+            voice=job.voice,
+            speed=speed,
+            lang=self._lang,
+        )
+        if is_cancelled():
+            return False
+        return play_audio(
+            samples,
+            sample_rate,
+            is_cancelled,
+            self._stream_holder,
+            self._stream_lock,
+        )
 
     def _run_sapi_job(self, job: _SpeechJob) -> bool:
         """Speak `job` via Windows SAPI fallback and wait interruptibly for estimated playback."""

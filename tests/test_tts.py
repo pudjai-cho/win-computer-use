@@ -240,6 +240,41 @@ def test_windows_tts_sapi_fallback_when_configured_or_missing_models(
         tts2.close()
 
 
+def test_windows_tts_synthesizes_full_utterance_and_defaults_to_am_michael(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    synth_calls: list[str] = []
+    play_calls: list[int] = []
+    done = threading.Event()
+
+    def _fake_play(samples, sample_rate, is_cancelled, stream_holder, lock) -> bool:
+        del sample_rate, is_cancelled, stream_holder, lock
+        play_calls.append(len(samples))
+        return True
+
+    monkeypatch.setattr(tts_mod, "play_audio", _fake_play)
+
+    cfg = _make_cfg(tmp_path, tts_backend="kokoro")
+    assert cfg.tts_voice == "am_michael"
+    tts = WindowsTTS(config=cfg, on_speech_end=lambda _rid, _c: done.set())
+    assert tts.status()["voice"] == "am_michael"
+    monkeypatch.setattr(tts._kokoro, "is_available", lambda: True)
+
+    def _fake_synth(text, **kw):
+        synth_calls.append(text)
+        return np.zeros(480, dtype=np.float32), 24000
+
+    monkeypatch.setattr(tts._kokoro, "synthesize", _fake_synth)
+    try:
+        full_text = "First sentence. Second sentence. Third sentence."
+        assert tts.speak(full_text) is True
+        assert done.wait(timeout=2.0)
+        assert synth_calls == [full_text]
+        assert play_calls == [480]
+    finally:
+        tts.close()
+
+
 def test_real_kokoro_synthesis_if_model_installed() -> None:
     repo_root = Path(__file__).resolve().parents[1]
     model_dir = repo_root / "models" / "kokoro"
@@ -248,13 +283,16 @@ def test_real_kokoro_synthesis_if_model_installed() -> None:
 
     from win_computer_use_mcp.media.tts_kokoro import KokoroSynthesizer
 
-    synth = KokoroSynthesizer(model_dir=model_dir, default_voice="af_heart", default_lang="en-us")
+    synth = KokoroSynthesizer(model_dir=model_dir, default_voice="am_michael", default_lang="en-us")
     try:
         assert synth.is_available() is True
-        samples, sample_rate = synth.synthesize("Subtitle test ready.", speed=1.05)
+        samples, sample_rate = synth.synthesize(
+            "Subtitle test ready. Full utterance synthesized together.",
+            speed=1.05,
+        )
         assert sample_rate == 24000
         assert samples.dtype == np.float32
         assert samples.ndim == 1
-        assert samples.size > sample_rate // 4
+        assert samples.size > sample_rate // 2
     finally:
         synth.close()
