@@ -27,7 +27,7 @@ While active, the click-through screen border + two-part top-center pill (**bold
 
 ## Tools (22 total)
 
-### Desktop Control (`tools/desktop.py`, `tools/sequence.py`, 10 tools)
+### Desktop Control (`tools/capture.py`, `tools/input.py`, `tools/sequence.py`, 10 tools)
 | Tool | Purpose |
 | :--- | :--- |
 | `screenshot` | Capture monitor, window (`window_only=True` or `hwnd`), or zoomed `region=[x, y, w, h]` JPEG; optional `0..1000` `grid` overlay |
@@ -64,7 +64,7 @@ src/win_computer_use_mcp/
 ├── config.py, state.py, _state_payloads.py, guidance_queue.py, task_list.py, app.py, server.py, selftest.py
 ├── win32/     # dpi, geometry, send_input, keyboard, mouse, curves, windows, clipboard, launcher, uia, ocr, overlay, border_appearance, status_border, meter_bar, task_card, subtitle_bar
 ├── media/     # beeps, ffmpeg, screenshot, audio, video_capture, recorder, hotkeys, tts, tts_kokoro, tts_kokoro_zh
-└── tools/     # _common, _mouse_exec, _labels, _sequence_schema, _sequence_targets, capture, input, desktop, sequence, session
+└── tools/     # _common, _mouse_exec, _labels, _sequence_schema, _sequence_targets, capture, input, sequence, session
 ```
 
 ## Setup & Self-Test
@@ -78,7 +78,11 @@ python -m venv .venv
 
 `scripts/download_models.py` downloads the lightweight CPU-only `kokoro-int8-multi-lang-v1_1` Mandarin+English ONNX bundle (~140 MiB archive; pass `--with-en-v1` to also download `kokoro-v1.0.int8.onnx` for the full English voice pool). No GPU or PyTorch required.
 
-Manage or toggle the Antigravity plugin anytime at [Win Computer Use](customization://win-computer-use).
+### Antigravity Plugin Setup
+
+1. Copy `plugin/win-computer-use/` to `%USERPROFILE%\.gemini\config\plugins\win-computer-use\`.
+2. If using the virtual environment above, set `"command"` in the installed `mcp_config.json` to `<repo>\.venv\Scripts\python.exe` (the repo template defaults to `"python"`).
+3. Enable or toggle **Win Computer Use** in Antigravity's Plugins / Customizations panel.
 
 ## Environment Variables
 

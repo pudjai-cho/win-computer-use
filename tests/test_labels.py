@@ -21,7 +21,7 @@ def test_label_open_target_formats_apps_urls_settings_and_paths() -> None:
     assert label_open_target("https://www.github.com/org/repo") == "Opening github.com"
     assert label_open_target("ms-settings:display") == "Opening Settings (display)"
     assert label_open_target("ms-settings:") == "Opening Windows Settings"
-    assert label_open_target(r"C:\Users\Kong\Documents\Notes") == "Opening Notes"
+    assert label_open_target(r"C:\Users\Alice\Documents\Notes") == "Opening Notes"
     assert label_open_target("") == "Opening app"
 
 
