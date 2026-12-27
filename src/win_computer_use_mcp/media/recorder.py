@@ -79,6 +79,8 @@ class _ActiveSession:
         self.stderr_thread: threading.Thread | None = None
         self.video_stderr: list[bytes] = []
         self.video_error: str | None = None
+        self.max_timer: threading.Timer | None = None
+        self.auto_stopped_reason: str | None = None
 
 
 class MediaRecorder:
@@ -102,6 +104,32 @@ class MediaRecorder:
                     if p is not None:
                         paths.append(str(p))
         return paths
+
+    def _max_duration_for(self, mode: Literal["audio", "video"]) -> float:
+        return float(self.config.max_audio_sec if mode == "audio" else self.config.max_video_sec)
+
+    @staticmethod
+    def _cancel_session_timer(session: _ActiveSession) -> None:
+        timer = session.max_timer
+        session.max_timer = None
+        if timer is not None:
+            timer.cancel()
+
+    def _on_max_duration(self, session: _ActiveSession, max_sec: float) -> None:
+        with self._lock:
+            if self._active is not session:
+                return
+            session.auto_stopped_reason = (
+                f"Reached max {session.mode} recording duration "
+                f"({int(round(max_sec))}s); saved automatically"
+            )
+        logger.info(
+            "Auto-stopping %s recording %s at %.1fs cap",
+            session.mode,
+            session.clip_id,
+            max_sec,
+        )
+        self.stop(expected_session=session)
 
     def _safe_unlink(self, path: Path | None) -> None:
         if path is not None:
@@ -159,6 +187,12 @@ class MediaRecorder:
                     return False
 
             self._active = session
+            max_sec = self._max_duration_for(mode)
+            if max_sec > 0.0:
+                timer = threading.Timer(max_sec, self._on_max_duration, args=(session, max_sec))
+                timer.daemon = True
+                session.max_timer = timer
+                timer.start()
             play_beep("start_audio" if mode == "audio" else "start_video", self.config.beeps_enabled)
             logger.info("Started %s recording (%s)", mode, clip_id)
             return True
@@ -187,6 +221,8 @@ class MediaRecorder:
                 notes.append(session.audio_error or "Recorded without audio")
             mux_video_and_audio(self.config.ffmpeg_path, session.temp_video, wav_for_mux, session.final_path)
 
+        if session.auto_stopped_reason:
+            notes.append(session.auto_stopped_reason)
         if audio_silent:
             notes.append("Silent or very quiet microphone audio detected")
 
@@ -221,11 +257,14 @@ class MediaRecorder:
         )
         return clip
 
-    def stop(self) -> GuidanceClip | None:
+    def stop(self, *, expected_session: _ActiveSession | None = None) -> GuidanceClip | None:
         with self._lock:
+            if expected_session is not None and self._active is not expected_session:
+                return None
             session = self._active
             self._active = None
             if session is not None:
+                self._cancel_session_timer(session)
                 self._encoding = session
         if session is None:
             return None
@@ -262,6 +301,8 @@ class MediaRecorder:
             self._cancel_gen += 1
             session = self._active
             self._active = None
+            if session is not None:
+                self._cancel_session_timer(session)
         if session is None:
             return
         session.stop_event.set()

@@ -19,11 +19,13 @@ from ._state_payloads import (
     interrupted_recording_blocker_payload,
     paused_blocker_payload,
     pending_guidance_blocker_payload,
+    recording_in_progress_blocker_payload,
     wait_cancelled_payload,
     wait_completed_payload,
     wait_ended_payload,
     wait_guidance_payload,
     wait_paused_payload,
+    wait_recording_in_progress_payload,
 )
 from .guidance_queue import GuidanceClip, GuidanceQueue
 from .task_list import TaskItem, all_tasks_finished, normalize_task_items
@@ -610,12 +612,14 @@ class SessionState:
         self,
         targets: Sequence[str] | None = None,
         min_age_sec: float = 0.0,
+        scale_by_duration: bool = False,
     ) -> list[GuidanceClip]:
         """Remove delivered clips eligible for deletion (by target id/path or grace age)."""
         with self._cond:
             return self._clips.pop_delivered_for_cleanup(
                 targets=targets,
                 min_age_sec=min_age_sec,
+                scale_by_duration=scale_by_duration,
                 now=time.monotonic(),
             )
 
@@ -666,6 +670,11 @@ class SessionState:
         listeners = self._mark_guidance_picked_up_locked() if pending else []
         return pending, listeners
 
+    def _recording_elapsed_locked(self) -> float | None:
+        if self.recording_mode is not None and self._recording_started_at > 0.0:
+            return max(0.0, time.monotonic() - self._recording_started_at)
+        return None
+
     def _run_guard(
         self,
         *,
@@ -690,6 +699,11 @@ class SessionState:
                     result = ended_blocker_payload()
                 elif self.cancelled_by_user:
                     result = cancelled_blocker_payload()
+                elif self.recording_mode is not None or self.encoding_in_progress:
+                    result = recording_in_progress_blocker_payload(
+                        mode=self.recording_mode,
+                        elapsed_sec=self._recording_elapsed_locked(),
+                    )
                 else:
                     pending, listeners = self._drain_pending_with_listeners_locked()
                     result = interrupted_recording_blocker_payload(pending)
@@ -729,7 +743,12 @@ class SessionState:
             wait_recording_timeout=wait_recording_timeout,
         )
 
-    def wait_for_guidance(self, timeout_sec: float = 120.0) -> dict[str, Any]:
+    def wait_for_guidance(
+        self,
+        timeout_sec: float = 120.0,
+        *,
+        recording_grace_sec: float = 60.0,
+    ) -> dict[str, Any]:
         """Block until a guidance clip arrives or timeout expires (never cuts off mid-sentence)."""
         with self._cond:
             my_epoch, listeners = self._enter_listening_locked()
@@ -739,6 +758,9 @@ class SessionState:
         superseded = False
         ended = False
         paused = False
+        recording_in_progress = False
+        rec_mode: str | None = None
+        rec_elapsed: float | None = None
         clips: list[dict[str, Any]] = []
         try:
             with self._cond:
@@ -755,6 +777,7 @@ class SessionState:
                         now=time.monotonic(),
                         deadline=deadline,
                         ext_deadline=ext_deadline,
+                        grace_sec=recording_grace_sec,
                     )
                     if outcome == "ended":
                         ended = True
@@ -762,11 +785,16 @@ class SessionState:
                     if outcome == "superseded":
                         superseded = True
                         break
+                    if outcome == "recording_in_progress":
+                        recording_in_progress = True
+                        rec_mode = self.recording_mode
+                        rec_elapsed = self._recording_elapsed_locked()
+                        break
                     if outcome in ("received", "timeout"):
                         break
                     self._cond.wait(timeout=remaining)
                 ended = ended or self.ended_by_user
-                if not superseded and not ended:
+                if not superseded and not ended and not recording_in_progress:
                     clips = self._drain_and_mark_delivered_locked()
                     received = bool(clips)
                 paused = self.paused
@@ -782,9 +810,17 @@ class SessionState:
             paused=paused,
             clips=clips,
             ended_by_user=ended,
+            recording_in_progress=recording_in_progress,
+            recording_mode=rec_mode,
+            recording_elapsed_sec=rec_elapsed,
         )
 
-    async def wait_for_guidance_async(self, timeout_sec: float = 120.0) -> dict[str, Any]:
+    async def wait_for_guidance_async(
+        self,
+        timeout_sec: float = 120.0,
+        *,
+        recording_grace_sec: float = 60.0,
+    ) -> dict[str, Any]:
         """Async, cancellable wait for a guidance clip; clears listening state immediately on cancel."""
         loop = asyncio.get_running_loop()
         wake = asyncio.Event()
@@ -804,6 +840,9 @@ class SessionState:
         superseded = False
         ended = False
         paused = False
+        recording_in_progress = False
+        rec_mode: str | None = None
+        rec_elapsed: float | None = None
         clips: list[dict[str, Any]] = []
         try:
             deadline = time.monotonic() + max(0.0, timeout_sec)
@@ -820,6 +859,7 @@ class SessionState:
                         now=time.monotonic(),
                         deadline=deadline,
                         ext_deadline=ext_deadline,
+                        grace_sec=recording_grace_sec,
                     )
                     if outcome == "ended":
                         ended = True
@@ -832,6 +872,12 @@ class SessionState:
                         break
                     if outcome == "superseded":
                         superseded = True
+                        paused = self.paused
+                        break
+                    if outcome == "recording_in_progress":
+                        recording_in_progress = True
+                        rec_mode = self.recording_mode
+                        rec_elapsed = self._recording_elapsed_locked()
                         paused = self.paused
                         break
                     if outcome == "timeout":
@@ -854,6 +900,9 @@ class SessionState:
             paused=paused,
             clips=clips,
             ended_by_user=ended,
+            recording_in_progress=recording_in_progress,
+            recording_mode=rec_mode,
+            recording_elapsed_sec=rec_elapsed,
         )
 
     def _wait_guidance_payload_locked(
@@ -862,7 +911,12 @@ class SessionState:
         pending, listeners = self._drain_pending_with_listeners_locked()
         return wait_guidance_payload(start, self.paused, pending), listeners
 
-    def interruptible_wait(self, seconds: float = 1.5) -> dict[str, Any]:
+    def interruptible_wait(
+        self,
+        seconds: float = 1.5,
+        *,
+        wait_recording_timeout: float = 60.0,
+    ) -> dict[str, Any]:
         """Sleep up to `seconds`, waking immediately on pause, cancel, exit, or F8/F9 guidance."""
         target_sec = max(0.05, min(30.0, float(seconds)))
         start = time.monotonic()
@@ -878,12 +932,20 @@ class SessionState:
                     result = wait_cancelled_payload(start)
                     break
                 if self.recording_mode is not None or self.encoding_in_progress:
-                    self._wait_recording_idle_locked(60.0)
+                    self._wait_recording_idle_locked(wait_recording_timeout)
                     if self.ended_by_user:
                         result = wait_ended_payload(start)
                         break
                     if self.cancelled_by_user:
                         result = wait_cancelled_payload(start)
+                        break
+                    if self.recording_mode is not None or self.encoding_in_progress:
+                        result = wait_recording_in_progress_payload(
+                            start,
+                            self.paused,
+                            mode=self.recording_mode,
+                            elapsed_sec=self._recording_elapsed_locked(),
+                        )
                         break
                     result, listeners = self._wait_guidance_payload_locked(start)
                     break

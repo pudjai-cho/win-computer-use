@@ -78,6 +78,7 @@ class GuidanceQueue:
         *,
         targets: Sequence[str] | None = None,
         min_age_sec: float = 0.0,
+        scale_by_duration: bool = False,
         now: float,
     ) -> list[GuidanceClip]:
         if not self._delivered:
@@ -100,7 +101,10 @@ class GuidanceQueue:
         else:
             threshold = max(0.0, float(min_age_sec))
             for cid, (clip, delivered_at) in list(self._delivered.items()):
-                if (now - delivered_at) >= threshold:
+                effective_threshold = threshold
+                if scale_by_duration and threshold > 0.0 and clip.duration_sec > 30.0:
+                    effective_threshold = max(threshold, min(600.0, clip.duration_sec + 60.0))
+                if (now - delivered_at) >= effective_threshold:
                     popped.append(clip)
                     del self._delivered[cid]
 

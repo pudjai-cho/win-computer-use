@@ -74,6 +74,8 @@ class ComputerUseConfig:
     screenshot_max_width: int = 1280
     max_clips: int = 30
     min_hold_sec: float = 0.25
+    max_audio_sec: float = 1800.0
+    max_video_sec: float = 600.0
     swallow_hotkeys: bool = True
     disable_hotkeys: bool = False
     audio_device: str | int | None = None
@@ -154,6 +156,8 @@ class ComputerUseConfig:
             screenshot_max_width=_parse_int(os.environ.get("WIN_COMPUTER_USE_SCREENSHOT_MAX_WIDTH"), 1280, minimum=320),
             max_clips=_parse_int(os.environ.get("WIN_COMPUTER_USE_MAX_CLIPS"), 30, minimum=1),
             min_hold_sec=_parse_float(os.environ.get("WIN_COMPUTER_USE_MIN_HOLD_SEC"), 0.25, minimum=0.0),
+            max_audio_sec=_parse_float(os.environ.get("WIN_COMPUTER_USE_MAX_AUDIO_SEC"), 1800.0, minimum=0.0),
+            max_video_sec=_parse_float(os.environ.get("WIN_COMPUTER_USE_MAX_VIDEO_SEC"), 600.0, minimum=0.0),
             swallow_hotkeys=_parse_bool(os.environ.get("WIN_COMPUTER_USE_SWALLOW_HOTKEYS"), True),
             disable_hotkeys=_parse_bool(os.environ.get("WIN_COMPUTER_USE_DISABLE_HOTKEYS"), False),
             audio_device=audio_device,

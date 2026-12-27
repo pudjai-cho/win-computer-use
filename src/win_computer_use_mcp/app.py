@@ -64,7 +64,11 @@ def cleanup_read_clips(
         if targets
         else (app.config.auto_delete_grace_sec if min_age_sec is None else min_age_sec)
     )
-    popped = app.state.pop_delivered_for_cleanup(targets=targets, min_age_sec=age)
+    popped = app.state.pop_delivered_for_cleanup(
+        targets=targets,
+        min_age_sec=age,
+        scale_by_duration=(not force and not targets),
+    )
     if not popped:
         return []
     return delete_recording_files([c.path for c in popped], app.config.recordings_dir)

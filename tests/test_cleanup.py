@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 from win_computer_use_mcp.app import (
     AppContext,
+    cleanup_read_clips,
     ensure_session_active,
     stop_session,
     sweep_orphaned_recordings,
@@ -194,6 +195,50 @@ def test_stop_session_isolates_component_failures(tmp_path: Path) -> None:
         app.hotkeys.stop.assert_called_once_with()
         app.highlights.clear.assert_called_once_with()
         mock_border.stop.assert_called_once_with()
+    finally:
+        app.ocr.close()
+        app.tts.close()
+        app.uia.close()
+
+
+def test_cleanup_read_clips_scales_ttl_by_duration(tmp_path: Path) -> None:
+    rec_dir = tmp_path / "recordings"
+    app = _make_app(rec_dir, auto_delete_delivered_ttl_sec=0.05)
+    short_file = rec_dir / "short.mp3"
+    long_file = rec_dir / "long.mp4"
+    short_file.write_bytes(b"short")
+    long_file.write_bytes(b"long")
+
+    try:
+        app.state.finish_recording(
+            GuidanceClip(
+                id="short1",
+                kind="audio",
+                path=str(short_file.resolve()),
+                duration_sec=5.0,
+                created_at="2026-12-25T12:00:00+00:00",
+            )
+        )
+        app.state.finish_recording(
+            GuidanceClip(
+                id="long1",
+                kind="video",
+                path=str(long_file.resolve()),
+                duration_sec=120.0,
+                created_at="2026-12-25T12:00:00+00:00",
+            )
+        )
+        app.state.drain_pending()
+        time.sleep(0.08)
+
+        deleted = cleanup_read_clips(app, min_age_sec=0.05)
+        assert [Path(p).name for p in deleted] == ["short.mp3"]
+        assert not short_file.exists()
+        assert long_file.exists()
+
+        forced = cleanup_read_clips(app, min_age_sec=0.0, force=True)
+        assert [Path(p).name for p in forced] == ["long.mp4"]
+        assert not long_file.exists()
     finally:
         app.ocr.close()
         app.tts.close()

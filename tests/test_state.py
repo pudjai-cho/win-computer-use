@@ -639,3 +639,83 @@ def test_task_checklist_lifecycle_and_listening_persistence() -> None:
     state.deactivate_session()
     assert state.tasks() == []
     assert state.visual_status()["tasks"] == []
+
+
+def test_wait_for_guidance_returns_recording_in_progress_then_receives_clip() -> None:
+    state = SessionState()
+    state.activate_session()
+    assert state.begin_recording("audio") is True
+
+    in_prog = state.wait_for_guidance(timeout_sec=0.05, recording_grace_sec=0.05)
+    assert in_prog["status"] == "recording_in_progress"
+    assert in_prog["auto_stopped"] is False
+    assert in_prog["session_active"] is True
+    assert in_prog["recording_in_progress"] is True
+    assert in_prog["recording_mode"] == "audio"
+    assert in_prog["recording_elapsed_sec"] >= 0.0
+    assert in_prog["pending_guidance"] == []
+    assert state.session_active is True
+    assert state.recording_mode == "audio"
+
+    def _finish() -> None:
+        time.sleep(0.05)
+        state.finish_recording(_clip("long1", "audio"))
+
+    t = threading.Thread(target=_finish)
+    t.start()
+    res = state.wait_for_guidance(timeout_sec=2.0, recording_grace_sec=0.05)
+    t.join(timeout=1.0)
+    assert res["status"] == "guidance_received"
+    assert [c["id"] for c in res["pending_guidance"]] == ["long1"]
+
+
+@pytest.mark.asyncio
+async def test_wait_for_guidance_async_returns_recording_in_progress() -> None:
+    state = SessionState()
+    state.activate_session()
+    assert state.begin_recording("audio") is True
+
+    in_prog = await state.wait_for_guidance_async(timeout_sec=0.05, recording_grace_sec=0.05)
+    assert in_prog["status"] == "recording_in_progress"
+    assert in_prog["auto_stopped"] is False
+    assert in_prog["session_active"] is True
+    assert in_prog["recording_in_progress"] is True
+    assert in_prog["recording_mode"] == "audio"
+    assert in_prog["pending_guidance"] == []
+    assert state.session_active is True
+    assert state.recording_mode == "audio"
+
+    def _finish() -> None:
+        time.sleep(0.05)
+        state.finish_recording(_clip("along1", "audio"))
+
+    t = threading.Thread(target=_finish)
+    t.start()
+    res = await state.wait_for_guidance_async(timeout_sec=2.0, recording_grace_sec=0.05)
+    t.join(timeout=1.0)
+    assert res["status"] == "guidance_received"
+    assert [c["id"] for c in res["pending_guidance"]] == ["along1"]
+
+
+def test_guard_action_and_interruptible_wait_return_recording_in_progress() -> None:
+    state = SessionState()
+    state.activate_session()
+    assert state.begin_recording("audio") is True
+
+    blocker = state.guard_action(wait_recording_timeout=0.05)
+    assert blocker is not None
+    assert blocker["blocked"] is True
+    assert blocker["reason"] == "recording_in_progress"
+    assert blocker["session_active"] is True
+    assert blocker["recording_in_progress"] is True
+    assert blocker["recording_mode"] == "audio"
+    assert blocker["recording_elapsed_sec"] >= 0.0
+    assert blocker["pending_guidance"] == []
+
+    wait_res = state.interruptible_wait(seconds=0.5, wait_recording_timeout=0.05)
+    assert wait_res["ok"] is True
+    assert wait_res["status"] == "recording_in_progress"
+    assert wait_res["recording_in_progress"] is True
+    assert wait_res["recording_mode"] == "audio"
+    assert wait_res["recording_elapsed_sec"] >= 0.0
+    assert wait_res["pending_guidance"] == []

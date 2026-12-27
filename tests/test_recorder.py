@@ -196,3 +196,66 @@ def test_sweep_recordings_dir_respects_keep_paths_and_temp_flag(tmp_path: Path) 
     assert len(swept_temp) == 2
     assert not tmp_wav.exists() and not tmp_mp4.exists()
     assert keep_mp3.exists() and note_txt.exists() and subdir.exists()
+
+
+def test_recorder_auto_saves_at_max_duration_cap_and_cancels_stale_timers(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from win_computer_use_mcp.config import ComputerUseConfig
+    from win_computer_use_mcp.media import recorder as rec_mod
+    from win_computer_use_mcp.state import SessionState
+
+    def _fake_start_audio(session, _config, _state) -> None:
+        session.audio_stream = object()
+        session.audio_frames = 1600
+        session.peak_abs = 5000
+        session.sum_sq = float(5000 * 5000 * 1600)
+        session.temp_wav.write_bytes(b"RIFFfake")
+
+    def _fake_cleanup_audio(session) -> None:
+        session.audio_stream = None
+
+    def _fake_encode(_ffmpeg: str, _wav: Path, mp3: Path) -> None:
+        mp3.write_bytes(b"ID3fake")
+
+    monkeypatch.setattr(rec_mod, "start_audio_capture", _fake_start_audio)
+    monkeypatch.setattr(rec_mod, "cleanup_audio_capture", _fake_cleanup_audio)
+    monkeypatch.setattr(rec_mod, "encode_wav_to_mp3", _fake_encode)
+
+    cfg = ComputerUseConfig(
+        recordings_dir=tmp_path / "recordings",
+        ffmpeg_path="ffmpeg",
+        beeps_enabled=False,
+        min_hold_sec=0.0,
+        max_audio_sec=0.15,
+        max_video_sec=0.15,
+    )
+    state = SessionState()
+    state.activate_session()
+    recorder = rec_mod.MediaRecorder(config=cfg, state=state)
+
+    # 1. Manual stop cancels the timer and doesn't affect a later recording.
+    assert recorder.start("audio") is True
+    manual_clip = recorder.stop()
+    assert manual_clip is not None
+    assert "Reached max audio recording duration" not in manual_clip.note
+    state.drain_pending()
+
+    # 2. Abort cancels the timer and doesn't affect a later recording.
+    assert recorder.start("audio") is True
+    recorder.abort()
+    time.sleep(0.22)
+    assert state.pending_count() == 0
+
+    # 3. Letting a recording hit max_audio_sec auto-stops and saves cleanly.
+    assert recorder.start("audio") is True
+    deadline = time.monotonic() + 2.0
+    while state.pending_count() == 0 and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    assert state.recording_mode is None
+    assert state.encoding_in_progress is False
+    clips = state.drain_pending()
+    assert len(clips) == 1
+    assert "Reached max audio recording duration" in clips[0]["note"]
+    assert Path(clips[0]["path"]).exists()

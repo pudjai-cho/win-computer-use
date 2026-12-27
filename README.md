@@ -102,7 +102,7 @@ python -m venv .venv
 | `WIN_COMPUTER_USE_MAX_CLIPS` | `30` | Keep latest N clips (older clips auto-pruned) |
 | `WIN_COMPUTER_USE_AUTO_DELETE_AFTER_READ` | `1` | Auto-delete delivered clips after read, sweep orphaned clips, and run TTL cleanup |
 | `WIN_COMPUTER_USE_AUTO_DELETE_GRACE_SEC` | `10.0` | Grace period before fallback auto-cleanup on later tool calls |
-| `WIN_COMPUTER_USE_AUTO_DELETE_DELIVERED_TTL_SEC` | `45.0` | Seconds before background watchdog deletes delivered clips (`0` disables) |
+| `WIN_COMPUTER_USE_AUTO_DELETE_DELIVERED_TTL_SEC` | `45.0` | Seconds before background watchdog deletes delivered clips (`0` disables); clips longer than 30s auto-extend TTL up to `min(600s, duration + 60s)` |
 | `WIN_COMPUTER_USE_BORDER_OVERLAY` | `1` | Enable click-through screen border status overlay during sessions |
 | `WIN_COMPUTER_USE_BORDER_EXCLUDE_CAPTURE` | `1` | Hide status border from screenshots/recordings (`WDA_EXCLUDEFROMCAPTURE`) |
 | `WIN_COMPUTER_USE_SUBTITLES` | `1` | Show bottom-center click-through TTS subtitle overlay above the taskbar |
@@ -119,6 +119,8 @@ python -m venv .venv
 | `WIN_COMPUTER_USE_AUTO_START_ON_BOOT` | `0` | Set `1` to show border & hook hotkeys immediately on Antigravity launch |
 | `WIN_COMPUTER_USE_SESSION_IDLE_TIMEOUT_SEC` | `90` | Auto-stop inactive session after N seconds (`0` disables auto-stop) |
 | `WIN_COMPUTER_USE_MIN_HOLD_SEC` | `0.25` | Minimum key hold duration before saving |
+| `WIN_COMPUTER_USE_MAX_AUDIO_SEC` | `1800` | Max `F8` audio recording duration in seconds before cleanly auto-saving (`0` disables) |
+| `WIN_COMPUTER_USE_MAX_VIDEO_SEC` | `600` | Max `F9` screen+audio recording duration in seconds before cleanly auto-saving (`0` disables) |
 | `WIN_COMPUTER_USE_SWALLOW_HOTKEYS` | `1` | Intercept hotkeys so focused apps don't receive them |
 | `WIN_COMPUTER_USE_DISABLE_HOTKEYS` | `0` | Set `1` to disable global keyboard hook (used in tests) |
 | `WIN_COMPUTER_USE_AUDIO_DEVICE` | *(default mic)* | Optional `sounddevice` input device index or name |

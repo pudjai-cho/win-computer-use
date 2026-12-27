@@ -115,7 +115,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         timeout_sec: float = 120.0,
         auto_stop_on_timeout: bool = True,
     ) -> str:
-        """Block until the user finishes a toggle/push-to-talk audio (.mp3) or video+audio (.mp4) clip."""
+        """Block until the user finishes a toggle/push-to-talk audio (.mp3) or video+audio (.mp4) clip. Returns `status: 'recording_in_progress'` instead of timing out if the user is still recording past the grace window."""
         app = get_app(ctx)
         ended = app.state.ended_blocker()
         if ended is not None:

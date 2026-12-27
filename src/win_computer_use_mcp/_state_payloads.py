@@ -61,6 +61,40 @@ def paused_blocker_payload(pending: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _attach_recording_fields(
+    payload: dict[str, Any],
+    mode: str | None = None,
+    elapsed_sec: float | None = None,
+) -> dict[str, Any]:
+    if mode is not None:
+        payload["recording_mode"] = mode
+    if elapsed_sec is not None:
+        payload["recording_elapsed_sec"] = round(max(0.0, float(elapsed_sec)), 1)
+    return payload
+
+
+def recording_in_progress_blocker_payload(
+    mode: str | None = None,
+    elapsed_sec: float | None = None,
+) -> dict[str, Any]:
+    return _attach_recording_fields(
+        {
+            "blocked": True,
+            "reason": "recording_in_progress",
+            "session_active": True,
+            "recording_in_progress": True,
+            "message": (
+                "User is still recording or saving a guidance clip (F8/F9). "
+                "Action was skipped; call wait_for_guidance() to keep waiting "
+                "until the clip finishes."
+            ),
+            "pending_guidance": [],
+        },
+        mode=mode,
+        elapsed_sec=elapsed_sec,
+    )
+
+
 def interrupted_recording_blocker_payload(pending: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "blocked": True,
@@ -106,6 +140,9 @@ def format_guidance_result(
     paused: bool,
     clips: list[dict[str, Any]],
     ended_by_user: bool = False,
+    recording_in_progress: bool = False,
+    recording_mode: str | None = None,
+    recording_elapsed_sec: float | None = None,
 ) -> dict[str, Any]:
     if ended_by_user:
         return {
@@ -135,6 +172,24 @@ def format_guidance_result(
                 "Listening was interrupted because the session became active or stopped."
             ),
         }
+    if recording_in_progress:
+        return _attach_recording_fields(
+            {
+                "status": "recording_in_progress",
+                "session_active": True,
+                "auto_stopped": False,
+                "paused": paused,
+                "recording_in_progress": True,
+                "pending_guidance": [],
+                "instruction": (
+                    "User is still recording or saving a guidance clip (F8/F9). "
+                    "Do NOT stop the session — call wait_for_guidance() immediately "
+                    "to keep waiting until the clip finishes."
+                ),
+            },
+            mode=recording_mode,
+            elapsed_sec=recording_elapsed_sec,
+        )
     return {
         "status": "timeout",
         "paused": paused,
@@ -187,6 +242,31 @@ def wait_guidance_payload(
     }
 
 
+def wait_recording_in_progress_payload(
+    start: float,
+    paused: bool,
+    mode: str | None = None,
+    elapsed_sec: float | None = None,
+) -> dict[str, Any]:
+    return _attach_recording_fields(
+        {
+            "ok": True,
+            "status": "recording_in_progress",
+            "elapsed_sec": round(time.monotonic() - start, 3),
+            "paused": paused,
+            "recording_in_progress": True,
+            "pending_guidance": [],
+            "instruction": (
+                "User is still recording or saving a guidance clip (F8/F9). "
+                "Do NOT stop the session — call wait_for_guidance() immediately "
+                "to keep waiting until the clip finishes."
+            ),
+        },
+        mode=mode,
+        elapsed_sec=elapsed_sec,
+    )
+
+
 def wait_paused_payload(start: float) -> dict[str, Any]:
     return {
         "ok": True,
@@ -232,7 +312,7 @@ def evaluate_guidance_wait_step(
                 ext_deadline = now + grace_sec
             ext_remaining = ext_deadline - now
             if ext_remaining <= 0:
-                return "timeout", 0.0, ext_deadline
+                return "recording_in_progress", 0.0, ext_deadline
             return "wait", ext_remaining, ext_deadline
         return "timeout", 0.0, ext_deadline
     return "wait", remaining, ext_deadline
