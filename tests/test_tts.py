@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
+import types
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -14,7 +16,9 @@ from win_computer_use_mcp.config import ComputerUseConfig
 from win_computer_use_mcp.media import tts as tts_mod
 from win_computer_use_mcp.media.tts import WindowsTTS
 from win_computer_use_mcp.media.tts_kokoro import (
+    _TAIL_SILENCE_SEC,
     contains_cjk,
+    play_audio_chunks,
     rate_to_speed,
     resolve_kokoro_model_files,
     resolve_tts_routing,
@@ -569,3 +573,120 @@ def test_real_kokoro_v11_zh_mandarin_synthesis_if_model_installed() -> None:
         assert rtf < 1.0, f"Expected CPU RTF < 1.0, got {rtf:.3f} ({gen_sec:.3f}s / {dur_sec:.3f}s)"
     finally:
         synth.close()
+
+
+def _make_fake_sounddevice(
+    events: list[tuple[str, object]],
+    stream_holder: list[object],
+    *,
+    on_write=None,
+    on_stop=None,
+):
+    class _FakeOutputStream:
+        def __init__(self, samplerate: int, channels: int, dtype: str) -> None:
+            self.samplerate = samplerate
+            self.channels = channels
+            self.dtype = dtype
+
+        def start(self) -> None:
+            events.append(("start", self.samplerate))
+
+        def write(self, block: np.ndarray) -> None:
+            arr = np.asarray(block, dtype=np.float32).copy()
+            events.append(("write", arr))
+            if on_write is not None:
+                on_write(arr)
+
+        def stop(self) -> None:
+            events.append(("stop", stream_holder[0] is self))
+            if on_stop is not None:
+                on_stop()
+
+        def abort(self) -> None:
+            events.append(("abort", stream_holder[0] is self))
+
+        def close(self) -> None:
+            events.append(("close", stream_holder[0] is None))
+
+    mod = types.ModuleType("sounddevice")
+    mod.OutputStream = _FakeOutputStream  # type: ignore[attr-defined]
+    return mod
+
+
+def test_play_audio_chunks_pads_tail_and_drains_with_stop_before_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, object]] = []
+    stream_holder: list[object] = [None]
+    lock = threading.Lock()
+    monkeypatch.setitem(sys.modules, "sounddevice", _make_fake_sounddevice(events, stream_holder))
+
+    samples = np.linspace(-0.5, 0.5, 512, dtype=np.float32)
+    completed = play_audio_chunks(((samples, 24000),), lambda: False, stream_holder, lock)
+
+    assert completed is True
+    assert stream_holder[0] is None
+    assert [name for name, _ in events] == ["start", "write", "write", "write", "stop", "close"]
+    np.testing.assert_allclose(events[1][1].reshape(-1), samples)  # type: ignore[union-attr]
+    expected_tail = int(round(24000 * _TAIL_SILENCE_SEC))
+    tail_chunks = [np.asarray(data).reshape(-1) for name, data in events[2:-2] if name == "write"]
+    tail = np.concatenate(tail_chunks)
+    assert tail.size == expected_tail
+    assert np.all(tail == 0.0)
+    assert events[-2] == ("stop", True)
+    assert events[-1] == ("close", True)
+
+
+def test_play_audio_chunks_cancel_aborts_without_draining_or_tail_silence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, object]] = []
+    stream_holder: list[object] = [None]
+    lock = threading.Lock()
+    cancelled = False
+
+    def _on_write(_arr: np.ndarray) -> None:
+        nonlocal cancelled
+        cancelled = True
+
+    monkeypatch.setitem(
+        sys.modules,
+        "sounddevice",
+        _make_fake_sounddevice(events, stream_holder, on_write=_on_write),
+    )
+
+    samples = np.ones(4096, dtype=np.float32)
+    completed = play_audio_chunks(((samples, 24000),), lambda: cancelled, stream_holder, lock)
+
+    assert completed is False
+    assert stream_holder[0] is None
+    assert [name for name, _ in events] == ["start", "write", "abort", "close"]
+    assert events[-1] == ("close", True)
+
+
+def test_play_audio_chunks_cancel_during_stop_returns_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, object]] = []
+    stream_holder: list[object] = [None]
+    lock = threading.Lock()
+    cancelled = False
+
+    def _on_stop() -> None:
+        nonlocal cancelled
+        cancelled = True
+
+    monkeypatch.setitem(
+        sys.modules,
+        "sounddevice",
+        _make_fake_sounddevice(events, stream_holder, on_stop=_on_stop),
+    )
+
+    samples = np.full(256, 0.25, dtype=np.float32)
+    completed = play_audio_chunks(((samples, 24000),), lambda: cancelled, stream_holder, lock)
+
+    assert completed is False
+    assert stream_holder[0] is None
+    assert [name for name, _ in events] == ["start", "write", "write", "write", "stop", "close"]
+    assert events[-2] == ("stop", True)
+    assert events[-1] == ("close", True)

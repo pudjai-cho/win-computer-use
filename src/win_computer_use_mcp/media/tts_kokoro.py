@@ -30,6 +30,7 @@ _ZH_VOICE_PREFIXES = ("zf_", "zm_")
 _EN_GB_VOICE_PREFIXES = ("bf_", "bm_")
 _EN_US_VOICE_PREFIXES = ("af_", "am_")
 _CHUNK_FRAMES = 2048
+_TAIL_SILENCE_SEC = 0.12
 
 _OPENCC_LOCK = threading.Lock()
 _OPENCC_S2TWP: Any = None
@@ -198,18 +199,31 @@ def play_audio_chunks(
     stream: Any = None
     active_sr: int | None = None
 
-    def _close_stream() -> None:
+    def _close_stream(*, drain: bool = False) -> None:
         nonlocal stream, active_sr
         if stream is None:
             return
         cur = stream
         stream = None
         active_sr = None
+        if drain and not is_cancelled():
+            with contextlib.suppress(Exception):
+                cur.stop()
         with lock:
             if stream_holder[0] is cur:
                 stream_holder[0] = None
         with contextlib.suppress(Exception):
             cur.close()
+
+    def _write_array(cur_stream: Any, arr: np.ndarray) -> bool:
+        for start in range(0, arr.size, _CHUNK_FRAMES):
+            if is_cancelled():
+                with contextlib.suppress(Exception):
+                    cur_stream.abort()
+                return False
+            block = arr[start : start + _CHUNK_FRAMES].reshape(-1, 1)
+            cur_stream.write(block)
+        return True
 
     def _open_stream(sr: int) -> bool:
         nonlocal stream, active_sr
@@ -237,23 +251,27 @@ def play_audio_chunks(
                 continue
             sr = int(sample_rate)
             if stream is None or active_sr != sr:
-                _close_stream()
+                _close_stream(drain=True)
+                if is_cancelled():
+                    return False
                 if not _open_stream(sr):
                     return False
-            for start in range(0, arr.size, _CHUNK_FRAMES):
-                if is_cancelled():
-                    with contextlib.suppress(Exception):
-                        stream.abort()
-                    return False
-                block = arr[start : start + _CHUNK_FRAMES].reshape(-1, 1)
-                stream.write(block)
+            if not _write_array(stream, arr):
+                return False
+        if stream is not None and not is_cancelled():
+            tail_frames = int(round((active_sr or 24000) * _TAIL_SILENCE_SEC))
+            if tail_frames > 0 and not _write_array(
+                stream, np.zeros(tail_frames, dtype=np.float32)
+            ):
+                return False
+            _close_stream(drain=True)
         return not is_cancelled()
     except Exception:
         if is_cancelled():
             return False
         raise
     finally:
-        _close_stream()
+        _close_stream(drain=False)
 
 
 def play_audio(
