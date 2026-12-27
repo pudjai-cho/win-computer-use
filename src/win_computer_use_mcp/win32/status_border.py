@@ -44,8 +44,14 @@ from .border_appearance import (
     _format_mmss,
     resolve_border_appearance,
 )
-from .dpi import get_virtual_desktop_bounds, list_monitors
+from .dpi import get_monitor_work_area, get_virtual_desktop_bounds, list_monitors
 from .meter_bar import draw_obs_meter_bar
+from .subtitle_bar import (
+    compute_subtitle_bar_layout,
+    draw_subtitle_bar,
+    max_subtitle_text_width,
+    measure_subtitle_text,
+)
 from .task_card import compute_task_card_layout, draw_task_card
 
 logger = logging.getLogger(__name__)
@@ -238,6 +244,7 @@ def _paint_border_and_pill(
     badge_font: int,
     hint_font: int,
     card_fonts: tuple[int, int, int, int],
+    subtitle_font: int,
     app: BorderAppearance,
     phys: list[dict[str, Any]],
     bounds: tuple[int, int, int, int],
@@ -355,6 +362,73 @@ def _paint_border_and_pill(
                             normal_font=card_normal_font,
                             done_font=card_done_font,
                         )
+
+            if app.subtitle and not pill_only_paint:
+                work_area = get_monitor_work_area(phys[0])
+                wrap_w = max_subtitle_text_width(int(work_area["width"]))
+                text_w, text_h = measure_subtitle_text(
+                    user32, gdi32, hdc, subtitle_font, app.subtitle, wrap_w
+                )
+                sub_layout = compute_subtitle_bar_layout(
+                    app.subtitle,
+                    speaking=app.subtitle_speaking,
+                    primary_mon=phys[0],
+                    work_area=work_area,
+                    vx=vx,
+                    vy=vy,
+                    border_px=max(2, app.border_px),
+                    measured_text_w=text_w,
+                    measured_text_h=text_h,
+                )
+                if sub_layout is not None:
+                    sub_dc = gdi32.CreateCompatibleDC(hdc)
+                    sub_bmp = (
+                        gdi32.CreateCompatibleBitmap(hdc, sub_layout.width, sub_layout.height)
+                        if sub_dc
+                        else 0
+                    )
+                    if sub_dc and sub_bmp:
+                        old_sub_bmp = gdi32.SelectObject(sub_dc, sub_bmp)
+                        try:
+                            draw_subtitle_bar(
+                                user32,
+                                gdi32,
+                                sub_dc,
+                                0,
+                                0,
+                                sub_layout,
+                                text_font=subtitle_font,
+                            )
+                            gdi32.BitBlt(
+                                hdc,
+                                sub_layout.x,
+                                sub_layout.y,
+                                sub_layout.width,
+                                sub_layout.height,
+                                sub_dc,
+                                0,
+                                0,
+                                SRCCOPY,
+                            )
+                        finally:
+                            if old_sub_bmp:
+                                gdi32.SelectObject(sub_dc, old_sub_bmp)
+                            gdi32.DeleteObject(sub_bmp)
+                            gdi32.DeleteDC(sub_dc)
+                    else:
+                        if sub_dc:
+                            gdi32.DeleteDC(sub_dc)
+                        if sub_bmp:
+                            gdi32.DeleteObject(sub_bmp)
+                        draw_subtitle_bar(
+                            user32,
+                            gdi32,
+                            hdc,
+                            sub_layout.x,
+                            sub_layout.y,
+                            sub_layout,
+                            text_font=subtitle_font,
+                        )
         finally:
             gdi32.DeleteObject(edge)
         return pill_rc
@@ -393,6 +467,7 @@ class StatusBorderOverlay:
             key_pause=self.config.key_pause,
             key_stop=self.config.key_stop,
             key_exit=self.config.key_exit,
+            subtitles_enabled=self.config.subtitles_enabled,
         )
 
     def start(self) -> bool:
@@ -458,6 +533,7 @@ class StatusBorderOverlay:
         card_normal_font = create_segoe_ui_font(gdi32, height=-12, weight=FW_NORMAL)
         card_done_font = create_segoe_ui_font(gdi32, height=-12, weight=FW_NORMAL, strikeout=True)
         card_fonts = (card_header_font, card_active_font, card_normal_font, card_done_font)
+        subtitle_font = create_segoe_ui_font(gdi32, height=-16, weight=FW_SEMIBOLD)
         last_pill_rect: wintypes.RECT | None = None
         current_timer_ms = 250
 
@@ -467,7 +543,17 @@ class StatusBorderOverlay:
                 app = self.current_appearance()
                 self._last_appearance = app
                 last_pill_rect = _paint_border_and_pill(
-                    user32, gdi32, hwnd, badge_font, hint_font, card_fonts, app, phys, bounds, last_pill_rect
+                    user32,
+                    gdi32,
+                    hwnd,
+                    badge_font,
+                    hint_font,
+                    card_fonts,
+                    subtitle_font,
+                    app,
+                    phys,
+                    bounds,
+                    last_pill_rect,
                 )
                 return 0
             if msg == WM_APP_UPDATE or msg == WM_TIMER:
@@ -490,6 +576,8 @@ class StatusBorderOverlay:
                         and prev.label == nxt.label
                         and prev.mic_no_signal == nxt.mic_no_signal
                         and prev.tasks == nxt.tasks
+                        and prev.subtitle == nxt.subtitle
+                        and prev.subtitle_speaking == nxt.subtitle_speaking
                     )
                     if meter_only and last_pill_rect is not None:
                         user32.InvalidateRect(hwnd, ctypes.byref(last_pill_rect), False)
@@ -521,6 +609,8 @@ class StatusBorderOverlay:
             for fnt in card_fonts:
                 if fnt:
                     gdi32.DeleteObject(fnt)
+            if subtitle_font:
+                gdi32.DeleteObject(subtitle_font)
 
         created = run_layered_overlay_window(
             user32,

@@ -231,6 +231,8 @@ def register_session_tools(mcp: MCPServer) -> None:
                 "running": bool(app.border and app.border.is_running),
                 "exclude_from_capture": app.config.border_exclude_capture,
             },
+            "subtitles_enabled": app.config.subtitles_enabled,
+            "tts": app.tts.status() if hasattr(app.tts, "status") else {},
             "click_feedback": app.config.click_feedback,
             "hotkeys": {
                 "enabled": not app.config.disable_hotkeys,
@@ -258,15 +260,31 @@ def register_session_tools(mcp: MCPServer) -> None:
         return json_response(payload)
 
     @mcp.tool(annotations=NON_DESTRUCTIVE_EFFECT_ANNOTATIONS)
-    def speak(ctx: Context, text: str, rate: int = 1, interrupt: bool = True) -> str:
-        """Speak a brief status update or question aloud using offline Windows SAPI TTS (non-blocking)."""
+    def speak(
+        ctx: Context,
+        text: str,
+        rate: int = 1,
+        interrupt: bool = True,
+        voice: str = "",
+    ) -> str:
+        """Speak a brief status update or question aloud using offline Kokoro ONNX neural TTS (with SAPI fallback) and display a bottom-center subtitle overlay (non-blocking)."""
         app = get_app(ctx)
         blocked = guard_tool_call(app)
         if blocked is not None:
             return json_response(blocked)
         with app.state.track_working("Speaking", hold_sec=app.config.working_hold_sec):
-            ok = app.tts.speak(text=text, rate=rate, interrupt=interrupt)
-        payload: dict[str, Any] = {"ok": ok, "spoken": text}
+            ok = app.tts.speak(
+                text=text,
+                rate=rate,
+                interrupt=interrupt,
+                voice=voice.strip() or None,
+            )
+        payload: dict[str, Any] = {
+            "ok": ok,
+            "spoken": text,
+            "backend": getattr(app.tts, "active_backend", "sapi"),
+            "subtitles_enabled": app.config.subtitles_enabled,
+        }
         cleanup_and_attach_pending(payload, app)
         return json_response(payload)
 

@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .config import ComputerUseConfig
 from .media import (
+    WindowsTTS,
     capture_screenshot,
     compute_even_dimensions,
     encode_wav_to_mp3,
@@ -115,6 +116,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[OK] Audio input: {mic['name']} ({mic['default_samplerate']} Hz)")
         else:
             print(f"[WARN] Audio input unavailable: {mic.get('error')}")
+
+        tts = WindowsTTS(config=cfg)
+        try:
+            tts_info = tts.status()
+            print(
+                f"[OK] TTS backend: {tts_info['active_backend']} "
+                f"(configured={tts_info['configured_backend']}, "
+                f"voice={tts_info['voice']}, model_ready={tts_info['model_ready']}, "
+                f"subtitles={cfg.subtitles_enabled})"
+            )
+        finally:
+            tts.close()
 
         ver = subprocess.run([cfg.ffmpeg_path, "-version"], capture_output=True, text=True, check=False)
         if ver.returncode != 0:

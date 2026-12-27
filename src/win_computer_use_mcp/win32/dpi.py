@@ -131,6 +131,55 @@ def get_virtual_desktop_bounds() -> tuple[int, int, int, int]:
     )
 
 
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def get_monitor_work_area(mon: dict[str, Any]) -> dict[str, int]:
+    """Return the usable work area rect (excluding taskbar) for `mon`."""
+    fallback = {
+        "left": int(mon["left"]),
+        "top": int(mon["top"]),
+        "width": int(mon["width"]),
+        "height": int(mon["height"]),
+    }
+    if sys.platform != "win32":
+        return fallback
+    try:
+        user32 = ctypes.windll.user32
+        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        user32.MonitorFromPoint.restype = wintypes.HMONITOR
+        user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        cx = int(mon["left"]) + int(mon["width"]) // 2
+        cy = int(mon["top"]) + int(mon["height"]) // 2
+        hmon = user32.MonitorFromPoint(wintypes.POINT(cx, cy), 2)  # MONITOR_DEFAULTTONEAREST
+        if not hmon:
+            return fallback
+        mi = _MONITORINFO()
+        mi.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            return fallback
+        rc = mi.rcWork
+        w = int(rc.right - rc.left)
+        h = int(rc.bottom - rc.top)
+        if w <= 0 or h <= 0:
+            return fallback
+        return {
+            "left": int(rc.left),
+            "top": int(rc.top),
+            "width": w,
+            "height": h,
+        }
+    except Exception:
+        return fallback
+
+
 def get_display_topology_key() -> tuple[int, int, int, int, int]:
     """Return a lightweight `(vx, vy, vw, vh, count)` key that changes on display hot-plug/resize."""
     if sys.platform != "win32":

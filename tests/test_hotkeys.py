@@ -21,6 +21,7 @@ def _make_manager(
     key_exit: str = "ctrl+shift+f10",
     on_stop=None,
     on_exit=None,
+    on_record_start=None,
 ) -> tuple[HotkeyManager, MagicMock, SessionState]:
     rec_dir = tmp_path / "recordings"
     rec_dir.mkdir(parents=True, exist_ok=True)
@@ -41,7 +42,12 @@ def _make_manager(
     state.activate_session()
     recorder = MagicMock()
     mgr = HotkeyManager(
-        recorder=recorder, state=state, config=cfg, on_stop=on_stop, on_exit=on_exit
+        recorder=recorder,
+        state=state,
+        config=cfg,
+        on_stop=on_stop,
+        on_exit=on_exit,
+        on_record_start=on_record_start,
     )
     return mgr, recorder, state
 
@@ -291,3 +297,43 @@ def test_hotkey_manager_start_and_stop_cleans_up_threads_and_hook(tmp_path: Path
         assert mgr._hook_handle == 0
         assert mgr._hook_thread is None
         assert mgr._worker_thread is None
+
+
+def test_record_start_callback_fires_before_recorder_start_and_not_on_stop(
+    tmp_path: Path,
+) -> None:
+    order: list[str] = []
+
+    def _on_rec_start() -> None:
+        order.append("cancel_speech")
+
+    mgr, recorder, state = _make_manager(
+        tmp_path, recording_mode="toggle", on_record_start=_on_rec_start
+    )
+    recorder.start.side_effect = lambda mode: order.append(f"rec_start:{mode}")
+
+    # Toggle F8 start -> cancels speech BEFORE recorder.start
+    mgr._handle_command("toggle", "audio")
+    assert order == ["cancel_speech", "rec_start:audio"]
+    assert state.begin_recording("audio") is True
+
+    # Toggle F8 stop -> must NOT fire on_record_start again
+    mgr._handle_command("toggle", "audio")
+    assert order == ["cancel_speech", "rec_start:audio"]
+    state.finish_recording(None)
+
+    # Toggle F9 start -> cancels speech BEFORE recorder.start
+    order.clear()
+    mgr._handle_command("toggle", "video")
+    assert order == ["cancel_speech", "rec_start:video"]
+
+    # Hold mode down -> cancels speech BEFORE recorder.start
+    order.clear()
+    mgr_hold, rec_hold, _st_hold = _make_manager(
+        tmp_path, recording_mode="hold", on_record_start=_on_rec_start
+    )
+    rec_hold.start.side_effect = lambda mode: order.append(f"rec_start:{mode}")
+    mgr_hold._handle_command("down", "audio")
+    assert order == ["cancel_speech", "rec_start:audio"]
+    mgr_hold._handle_command("up", "audio")
+    assert order == ["cancel_speech", "rec_start:audio"]

@@ -25,9 +25,16 @@ from .screenshot import (
     thumbnail_diff,
 )
 from .tts import WindowsTTS
+from .tts_kokoro import (
+    KokoroSynthesizer,
+    rate_to_speed,
+    resolve_kokoro_model_files,
+    split_sentences,
+)
 
 __all__ = [
     "HotkeyManager",
+    "KokoroSynthesizer",
     "MediaRecorder",
     "WindowsTTS",
     "capture_screenshot",
@@ -42,8 +49,11 @@ __all__ = [
     "mux_video_and_audio",
     "play_beep",
     "prune_recordings",
+    "rate_to_speed",
     "resolve_capture_rect",
+    "resolve_kokoro_model_files",
     "rms_to_meter_level",
+    "split_sentences",
     "sweep_recordings_dir",
     "thumbnail_diff",
 ]

@@ -1,12 +1,12 @@
 # Win Computer Use (`win-computer-use`)
 
-A modular, Windows 11-native computer-use MCP server for Antigravity with offline WinRT OCR, deep wrapper-aware UI Automation, real-time voice/video steering, live mic meter border, guide-only mode, TTS, and managed highlight overlays:
+A modular, Windows 11-native computer-use MCP server for Antigravity with offline WinRT OCR, deep wrapper-aware UI Automation, real-time voice/video steering, live mic meter border, guide-only mode, offline Kokoro ONNX neural TTS (with SAPI fallback), bottom-center subtitle overlay, and managed highlight overlays:
 
-- **Tap `F8`** *(configurable, toggle by default)*: Tap once to start recording voice → `.mp3` (16 kHz mono, 64 kbps), tap again to stop & save *(active anytime during a session, including while `WORKING` and `PAUSED`; recording while `PAUSED` stays paused until you press `F10` to resume)*
-- **Tap `F9`** *(configurable, toggle by default)*: Tap once to start recording screen (monitor under cursor, live cursor + click rings) + mic → `.mp4` (H.264 + 44.1 kHz AAC, 5 FPS, max 1280px wide, wall-clock paced with no `-shortest` audio truncation), tap again to stop & save *(active anytime during a session, including while `WORKING` and `PAUSED`; recording while `PAUSED` stays paused until you press `F10` to resume)*
+- **Tap `F8`** *(configurable, toggle by default)*: Tap once to start recording voice → `.mp3` (16 kHz mono, 64 kbps), tap again to stop & save *(immediately stops any in-flight TTS speech & clears subtitles; active anytime during a session, including while `WORKING` and `PAUSED`; recording while `PAUSED` stays paused until you press `F10` to resume)*
+- **Tap `F9`** *(configurable, toggle by default)*: Tap once to start recording screen (monitor under cursor, live cursor + click rings) + mic → `.mp4` (H.264 + 44.1 kHz AAC, 5 FPS, max 1280px wide, wall-clock paced with no `-shortest` audio truncation), tap again to stop & save *(immediately stops any in-flight TTS speech & clears subtitles; active anytime during a session, including while `WORKING` and `PAUSED`; recording while `PAUSED` stays paused until you press `F10` to resume)*
 - **Tap `F10`** *(configurable)*: Emergency **Pause / Resume** all agent input *(always active during a session)*
-- **Tap `Shift+F10`** *(configurable)*: **Stop / Cancel** all current tasks & in-flight recordings, switching to Green `STOPPED` so you can record a new `F8`/`F9` clip mid-task *(always active during a session)*
-- **Tap `Ctrl+Shift+F10`** *(configurable)*: **Exit** — ends the session completely (hides the border, clears highlights, releases all hotkeys, aborts recordings, cleans up clips, and stops the agent until a new session is started) *(always active during a session)*
+- **Tap `Shift+F10`** *(configurable)*: **Stop / Cancel** all current tasks, in-flight speech/subtitles & recordings, switching to Green `STOPPED` so you can record a new `F8`/`F9` clip mid-task *(always active during a session)*
+- **Tap `Ctrl+Shift+F10`** *(configurable)*: **Exit** — ends the session completely (hides the border & subtitles, cancels speech, clears highlights, releases all hotkeys, aborts recordings, cleans up clips, and stops the agent until a new session is started) *(always active during a session)*
 
 Every recording tracks peak/RMS dBFS levels, shows a live elapsed timer + OBS-style green/yellow/red dB meter bar with peak hold (or `NO MIC`) on the recording border pill, plays a `silent_warning` cue if silent, and attaches `audio_peak_db`, `audio_rms_db`, and `audio_silent` metadata to the clip.
 
@@ -14,7 +14,7 @@ Every recording tracks peak/RMS dBFS levels, shows a live elapsed timer + OBS-st
 
 On Antigravity boot, `win-computer-use` stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` are **not** hooked until a session starts (`start_session` or any active desktop/steering tool). After finishing a live desktop task, the agent stays in green `LISTENING` mode (`wait_for_guidance`, keeping the crossed-off top-right task checklist visible) so you can give follow-up instructions without restarting. Calling `stop_session()` / `set_status("off")`, pressing `Ctrl+Shift+F10`, timing out in `wait_for_guidance` (2 minutes by default), or staying idle for 90 seconds hides the border, clears highlights and checklist, and releases the hotkeys.
 
-While active, the click-through screen border + two-part top-center pill (**bold state badge** on the left + dark-slate **active hotkey hints tray** on the right) + optional **top-right task checklist card** (showing each step with `▸` active highlight and dimmed strikethrough for finished steps) displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
+While active, the click-through screen border + two-part top-center pill (**bold state badge** on the left + dark-slate **active hotkey hints tray** on the right) + optional **top-right task checklist card** (showing each step with `▸` active highlight and dimmed strikethrough for finished steps) + **bottom-center TTS subtitle bar** (anchored above the taskbar, shown immediately on `speak()` and lingering briefly after playback finishes) displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
 
 | Color | State | Meaning |
 | :--- | :--- | :--- |
@@ -53,7 +53,7 @@ While active, the click-through screen border + two-part top-center pill (**bold
 | `get_status` | Strictly read-only status (never drains or deletes clips): session state, `guide_only`, border, hotkeys, monitors, active mic, recent/pending clips |
 | `set_status` | Set screen border to Green (`ready`), Orange (`working`, where `detail` pins a persistent high-level task label like `"Opening Firefox"`), or hide & deactivate (`off`) |
 | `set_tasks` | Show/update the top-right click-through task checklist card (finished steps crossed out with dimmed strikethrough, active step reflected as `i/n Title` on the orange pill), or `clear=True` to hide it |
-| `speak` | Non-blocking offline Windows SAPI text-to-speech |
+| `speak` | Non-blocking offline Kokoro ONNX neural TTS (with automatic Windows SAPI fallback) and bottom-center subtitle overlay; optional `voice` override |
 | `highlight` | Managed click-through highlight box (`x,y,width,height` or `box=[x,y,w,h]`, `centered`, `replace`, `exclude_from_capture`, `clear=True`) with Segoe UI label |
 | `set_paused` | Explicitly set pause state (same state toggled by pause hotkey) |
 
@@ -62,8 +62,8 @@ While active, the click-through screen border + two-part top-center pill (**bold
 ```text
 src/win_computer_use_mcp/
 ├── config.py, state.py, _state_payloads.py, guidance_queue.py, task_list.py, app.py, server.py, selftest.py
-├── win32/     # dpi, geometry, send_input, keyboard, mouse, curves, windows, clipboard, launcher, uia, ocr, overlay, border_appearance, status_border, meter_bar, task_card
-├── media/     # beeps, ffmpeg, screenshot, audio, video_capture, recorder, hotkeys, tts
+├── win32/     # dpi, geometry, send_input, keyboard, mouse, curves, windows, clipboard, launcher, uia, ocr, overlay, border_appearance, status_border, meter_bar, task_card, subtitle_bar
+├── media/     # beeps, ffmpeg, screenshot, audio, video_capture, recorder, hotkeys, tts, tts_kokoro
 └── tools/     # _common, _mouse_exec, _labels, _sequence_schema, _sequence_targets, capture, input, desktop, sequence, session
 ```
 
@@ -98,6 +98,12 @@ Manage or toggle the Antigravity plugin anytime at [Win Computer Use](customizat
 | `WIN_COMPUTER_USE_AUTO_DELETE_DELIVERED_TTL_SEC` | `45.0` | Seconds before background watchdog deletes delivered clips (`0` disables) |
 | `WIN_COMPUTER_USE_BORDER_OVERLAY` | `1` | Enable click-through screen border status overlay during sessions |
 | `WIN_COMPUTER_USE_BORDER_EXCLUDE_CAPTURE` | `1` | Hide status border from screenshots/recordings (`WDA_EXCLUDEFROMCAPTURE`) |
+| `WIN_COMPUTER_USE_SUBTITLES` | `1` | Show bottom-center click-through TTS subtitle overlay above the taskbar |
+| `WIN_COMPUTER_USE_SUBTITLE_LINGER_SEC` | `2.0` | Seconds the subtitle stays visible after TTS playback finishes |
+| `WIN_COMPUTER_USE_TTS_BACKEND` | `auto` | `auto` (Kokoro ONNX if available, else SAPI), `kokoro`, or `sapi` |
+| `WIN_COMPUTER_USE_TTS_VOICE` | `af_heart` | Default Kokoro ONNX voice name (e.g. `af_heart`, `af_bella`, `am_michael`, `bf_emma`) |
+| `WIN_COMPUTER_USE_TTS_LANG` | `en-us` | Default Kokoro phonemizer language (`en-us`, `en-gb`, etc.) |
+| `WIN_COMPUTER_USE_TTS_MODEL_DIR` | `<repo>/models/kokoro` | Directory containing `kokoro-v1.0.int8.onnx` (or fp16/fp32) and `voices-v1.0.bin` |
 | `WIN_COMPUTER_USE_CLICK_FEEDBACK` | `1` | Show brief click-through pulse ring on mouse clicks |
 | `WIN_COMPUTER_USE_SILENCE_THRESHOLD_DB` | `-50.0` | Peak dBFS threshold below which recordings are flagged `audio_silent` |
 | `WIN_COMPUTER_USE_WORKING_HOLD_SEC` | `1.5` | Seconds the automatic action label lingers on the Orange badge before switching to `THINKING` (or back to the pinned task label) |

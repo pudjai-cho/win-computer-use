@@ -57,6 +57,10 @@ class SessionState:
         self._working_detail: str = ""
         self._task_label: str = ""
         self._tasks: tuple[TaskItem, ...] = ()
+        self._subtitle_text: str = ""
+        self._subtitle_token: int = 0
+        self._subtitle_speaking: bool = False
+        self._subtitle_expires_at: float = 0.0
         self._listening: bool = False
         self._explicit_ready: bool = False
         self._listen_epoch: int = 0
@@ -76,6 +80,13 @@ class SessionState:
         self._working_detail = ""
         self._task_label = ""
         self._tasks = ()
+
+    def _clear_subtitle_locked(self) -> bool:
+        had = bool(self._subtitle_text)
+        self._subtitle_text = ""
+        self._subtitle_speaking = False
+        self._subtitle_expires_at = 0.0
+        return had
 
     def _snapshot_listeners_locked(self) -> list[Callable[[], None]]:
         return list(self._listeners)
@@ -193,6 +204,7 @@ class SessionState:
             self._listen_epoch += 1
             self._reset_recording_metrics_locked()
             self._reset_working_locked()
+            self._clear_subtitle_locked()
             if ended_by_user:
                 self._clips.drop_pending()
             self._cond.notify_all()
@@ -209,6 +221,7 @@ class SessionState:
             self._explicit_ready = False
             self._reset_recording_metrics_locked()
             self._reset_working_locked()
+            self._clear_subtitle_locked()
             self.last_activity_at = time.monotonic()
             dropped = self._clips.drop_pending()
             self._cond.notify_all()
@@ -273,6 +286,7 @@ class SessionState:
             now = time.monotonic()
             self.recording_mode = mode
             self._reset_recording_metrics_locked()
+            self._clear_subtitle_locked()
             self._recording_started_at = now
             self.last_activity_at = now
             self._cond.notify_all()
@@ -416,6 +430,52 @@ class SessionState:
         with self._cond:
             return [t.to_dict() for t in self._tasks]
 
+    def set_subtitle(
+        self,
+        text: str,
+        *,
+        token: int = 0,
+        speaking: bool = True,
+        max_sec: float = 45.0,
+    ) -> None:
+        """Display or update the bottom-center TTS subtitle overlay."""
+        cleaned = " ".join((text or "").split())
+        if not cleaned:
+            self.clear_subtitle(token=None)
+            return
+        now = time.monotonic()
+        with self._cond:
+            self._subtitle_text = cleaned
+            self._subtitle_token = int(token)
+            self._subtitle_speaking = bool(speaking)
+            self._subtitle_expires_at = now + max(1.0, float(max_sec))
+            listeners = self._snapshot_listeners_locked()
+        self._notify_listeners(listeners)
+
+    def finish_subtitle(self, *, token: int, linger_sec: float = 2.0) -> None:
+        """Mark the active subtitle as finished speaking and start its linger timer."""
+        with self._cond:
+            if int(token) != self._subtitle_token or not self._subtitle_text:
+                return
+            self._subtitle_speaking = False
+            if linger_sec <= 0.0:
+                self._clear_subtitle_locked()
+            else:
+                self._subtitle_expires_at = time.monotonic() + float(linger_sec)
+            listeners = self._snapshot_listeners_locked()
+        self._notify_listeners(listeners)
+
+    def clear_subtitle(self, *, token: int | None = None) -> bool:
+        """Clear the subtitle immediately (if token matches, or unconditionally when None)."""
+        with self._cond:
+            if token is not None and int(token) != self._subtitle_token:
+                return False
+            changed = self._clear_subtitle_locked()
+            listeners = self._snapshot_listeners_locked() if changed else []
+        if changed:
+            self._notify_listeners(listeners)
+        return changed
+
     def set_visual_activity(
         self,
         status: Literal["ready", "working"],
@@ -457,8 +517,16 @@ class SessionState:
                 "guide_only": False,
                 "pending_count": 0,
                 "paused": False,
+                "subtitle": "",
+                "subtitle_speaking": False,
             }
         now = time.monotonic()
+        if (
+            self._subtitle_text
+            and self._subtitle_expires_at > 0.0
+            and now >= self._subtitle_expires_at
+        ):
+            self._clear_subtitle_locked()
         rem = max(0.0, self._working_until - now)
         pending_count = self._clips.pending_count
         if self.recording_mode == "audio":
@@ -497,6 +565,8 @@ class SessionState:
             "guide_only": self.guide_only,
             "pending_count": pending_count,
             "paused": self.paused,
+            "subtitle": self._subtitle_text,
+            "subtitle_speaking": bool(self._subtitle_text and self._subtitle_speaking),
         }
         if mode in ("recording_audio", "recording_video"):
             info["recording_elapsed_sec"] = round(max(0.0, now - self._recording_started_at), 1)

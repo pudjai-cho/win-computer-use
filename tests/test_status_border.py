@@ -18,6 +18,7 @@ from win_computer_use_mcp.win32.meter_bar import (
     compute_meter_bar_layout,
 )
 from win_computer_use_mcp.win32.status_border import StatusBorderOverlay, resolve_border_appearance
+from win_computer_use_mcp.win32.subtitle_bar import compute_subtitle_bar_layout
 from win_computer_use_mcp.win32.task_card import compute_task_card_layout
 
 
@@ -412,9 +413,13 @@ def test_status_border_overlay_restart_cycle_smoke() -> None:
                 {"title": "Open YouTube tab", "status": "in_progress"},
                 {"title": "Play Star Wars theme", "status": "pending"},
             ])
+            state.set_subtitle("Opening YouTube and preparing your playlist.", token=1, speaking=True)
             state.set_visual_activity("working", "smoke", hold_sec=1.0)
             time.sleep(0.06)
+            state.finish_subtitle(token=1, linger_sec=0.2)
+            time.sleep(0.04)
             assert state.begin_recording("audio") is True
+            assert state.visual_status()["subtitle"] == ""
             state.update_recording_metrics(0.55, True, peak=0.82)
             time.sleep(0.07)
             state.update_recording_metrics(0.92, True, peak=0.96)
@@ -450,3 +455,101 @@ def test_status_border_overlay_restart_cycle_smoke() -> None:
             border.stop()
             state.deactivate_session()
         assert border.is_running is False
+
+
+def test_subtitle_bar_layout_and_appearance() -> None:
+    primary = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+    work_area = {"left": 0, "top": 0, "width": 1920, "height": 1032}  # 48px taskbar
+    assert (
+        compute_subtitle_bar_layout(
+            "   ", speaking=True, primary_mon=primary, work_area=work_area
+        )
+        is None
+    )
+
+    active = compute_subtitle_bar_layout(
+        "Ready for your instructions.",
+        speaking=True,
+        primary_mon=primary,
+        work_area=work_area,
+        vx=-1920,
+        vy=0,
+        border_px=6,
+        measured_text_w=260,
+        measured_text_h=24,
+    )
+    assert active is not None
+    # Horizontally centered on primary monitor in virtual-desktop window coords
+    expected_center = 1920 + 960
+    assert abs((active.x + active.width / 2) - expected_center) <= 1
+    # Bottom edge clears the 48px taskbar
+    assert active.y + active.height == 1032 - 16
+    assert active.border_hex == "#38BDF8" and active.stripe_hex == "#38BDF8"
+
+    lingering = compute_subtitle_bar_layout(
+        "Done.",
+        speaking=False,
+        primary_mon=primary,
+        work_area=work_area,
+        measured_text_w=100,
+        measured_text_h=200,  # clamped to max text height
+    )
+    assert lingering is not None
+    assert lingering.width == 240
+    assert lingering.height <= 2 + 2 + 10 + 10 + 104
+    assert lingering.border_hex == "#334155" and lingering.stripe_hex == "#64748B"
+
+    # Appearance honors subtitles_enabled and inactive mode
+    vs = {"mode": "listening", "subtitle": "Hello there.", "subtitle_speaking": True}
+    app_on = resolve_border_appearance(vs, subtitles_enabled=True)
+    assert app_on.subtitle == "Hello there." and app_on.subtitle_speaking is True
+    app_off = resolve_border_appearance(vs, subtitles_enabled=False)
+    assert app_off.subtitle == "" and app_off.subtitle_speaking is False
+    app_inactive = resolve_border_appearance(
+        {"mode": "inactive", "subtitle": "Hidden.", "subtitle_speaking": True},
+        subtitles_enabled=True,
+    )
+    assert app_inactive.subtitle == "" and app_inactive.subtitle_speaking is False
+
+
+def test_session_state_subtitle_lifecycle() -> None:
+    state = SessionState()
+    state.activate_session()
+
+    state.set_subtitle("First line.", token=1, speaking=True, max_sec=10.0)
+    vs = state.visual_status()
+    assert vs["subtitle"] == "First line." and vs["subtitle_speaking"] is True
+
+    # Stale token cannot finish or clear newer subtitle
+    state.set_subtitle("Second line.", token=2, speaking=True, max_sec=10.0)
+    state.finish_subtitle(token=1, linger_sec=0.05)
+    assert state.clear_subtitle(token=1) is False
+    vs = state.visual_status()
+    assert vs["subtitle"] == "Second line." and vs["subtitle_speaking"] is True
+
+    # Entering listening mode keeps active subtitle visible
+    wait_res = state.wait_for_guidance(timeout_sec=0.05)
+    assert wait_res["status"] == "timeout"
+    assert state.visual_status()["subtitle"] == "Second line."
+
+    # Finishing starts linger timer and expires cleanly
+    state.finish_subtitle(token=2, linger_sec=0.06)
+    vs = state.visual_status()
+    assert vs["subtitle"] == "Second line." and vs["subtitle_speaking"] is False
+    time.sleep(0.08)
+    vs = state.visual_status()
+    assert vs["subtitle"] == "" and vs["subtitle_speaking"] is False
+
+    # Clears immediately on begin_recording, cancel_current_task, and deactivate_session
+    state.set_subtitle("Before record.", token=3, speaking=True)
+    assert state.begin_recording("audio") is True
+    assert state.visual_status()["subtitle"] == ""
+    state.finish_recording(None)
+
+    state.set_subtitle("Before cancel.", token=4, speaking=True)
+    state.cancel_current_task()
+    assert state.visual_status()["subtitle"] == ""
+
+    state.set_subtitle("Before exit.", token=5, speaking=True)
+    state.deactivate_session()
+    assert state.visual_status()["subtitle"] == ""

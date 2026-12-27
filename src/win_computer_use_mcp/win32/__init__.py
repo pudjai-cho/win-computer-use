@@ -14,6 +14,7 @@ from .dpi import (
     ensure_dpi_awareness,
     get_display_topology_key,
     get_dpi_awareness_mode,
+    get_monitor_work_area,
     get_virtual_desktop_bounds,
     list_monitors,
     normalized_to_screen,
@@ -41,6 +42,7 @@ from .ocr import WindowsOCR
 from .overlay import HighlightManager, show_click_pulse, show_highlight
 from .send_input import INPUT
 from .status_border import BorderAppearance, StatusBorderOverlay, resolve_border_appearance
+from .subtitle_bar import SubtitleBarLayout, compute_subtitle_bar_layout
 from .task_card import TaskCardLayout, TaskCardRowLayout, compute_task_card_layout
 from .uia import WindowsUIA
 from .windows import (
@@ -61,6 +63,7 @@ __all__ = [
     "MeterBarLayout",
     "MeterSegment",
     "StatusBorderOverlay",
+    "SubtitleBarLayout",
     "TaskCardLayout",
     "TaskCardRowLayout",
     "VK_LBUTTON",
@@ -68,6 +71,7 @@ __all__ = [
     "WindowsOCR",
     "WindowsUIA",
     "compute_meter_bar_layout",
+    "compute_subtitle_bar_layout",
     "compute_task_card_layout",
     "ensure_dpi_awareness",
     "finalize_pixel_path",
@@ -77,6 +81,7 @@ __all__ = [
     "get_dpi_awareness_mode",
     "get_foreground_hwnd",
     "get_foreground_window_info",
+    "get_monitor_work_area",
     "get_root_window_at_point",
     "get_virtual_desktop_bounds",
     "get_window_rect",

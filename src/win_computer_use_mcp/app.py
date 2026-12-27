@@ -192,8 +192,14 @@ def stop_session(
                     lambda: app.state.deactivate_session(ended_by_user=True),
                 )
             )
+        def _stop_tts() -> None:
+            stop_fn = getattr(app.tts, "stop", None)
+            if callable(stop_fn):
+                stop_fn()
+
         steps.extend(
             [
+                ("tts.stop", _stop_tts),
                 ("recorder.abort", app.recorder.abort),
                 ("hotkeys.stop", app.hotkeys.stop),
                 ("highlights.clear", app.highlights.clear),

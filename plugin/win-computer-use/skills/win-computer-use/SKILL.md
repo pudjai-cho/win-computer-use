@@ -1,6 +1,6 @@
 ---
 name: win-computer-use
-description: Live Windows 11 computer-use loop with toggle F8 (audio .mp3) and F9 (screen+audio .mp4) steering, F10 pause, Shift+F10 stop/cancel, Ctrl+Shift+F10 exit, offline WinRT OCR, deep UIA, guide-only mode, live mic meter border, TTS, and managed click-through highlights. Activate when the user wants desktop control, real-time guided computer use, or finding/pointing at Windows UI elements.
+description: Live Windows 11 computer-use loop with toggle F8 (audio .mp3) and F9 (screen+audio .mp4) steering, F10 pause, Shift+F10 stop/cancel, Ctrl+Shift+F10 exit, offline WinRT OCR, deep UIA, guide-only mode, live mic meter border, offline Kokoro ONNX neural TTS with bottom-center subtitles, and managed click-through highlights. Activate when the user wants desktop control, real-time guided computer use, or finding/pointing at Windows UI elements.
 ---
 
 # Win Computer Use — Live Desktop Control Loop
@@ -47,7 +47,7 @@ Whenever `pending_guidance` is non-empty:
    - Prefer `wait_for_change(timeout_sec=3.0, window_only=True, screenshot_after=True)` over fixed sleeps when clicking navigation/tabs/settings — it settles after animations and wakes immediately on pause, stop, or guidance.
    - Use `wait(seconds)` when waiting for a known delay.
 6. Communicate and point clearly:
-   - Use `speak("...")` for brief 1-sentence spoken updates.
+   - Use `speak("...")` for brief 1-sentence spoken updates (uses offline Kokoro ONNX neural TTS with automatic SAPI fallback, shows a bottom-center subtitle overlay above the taskbar, and cancels immediately when the user presses `F8`, `F9`, `Shift+F10`, or `Ctrl+Shift+F10`).
    - Use `highlight(x, y, width, height, centered=True, label="...")` or `highlight(box=[x, y, w, h], label="...")` to point without clicking; call `highlight(clear=True)` to dismiss early.
    - When the user only wants you to find and point at UI (no accidental clicks near sensitive controls like billing or remote access), use `start_session(guide_only=True)` or `set_guide_only(True)` — observation, OCR, UIA, highlight, speak, and `window_action("focus")` still work while mutating actions are blocked.
 7. When finishing a live desktop task, mark all steps `"done"` via `set_tasks(...)`, speak a concise update via `speak(...)`, and call `wait_for_guidance(timeout_sec=120)` to transition to green `LISTENING` mode (keeping the crossed-off checklist visible for the next instruction; auto-stops after 2 minutes of silence).
@@ -70,10 +70,10 @@ While active, the click-through border + two-part top-center pill (**bold state 
 - **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`): Recording (`REC AUDIO <timer>` / `REC SCREEN <timer>`, with optional `· PAUSED` and/or `· NO MIC` · `F8/F9 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit`) with live timer & OBS-style green/yellow/red dB meter bar (peak hold), or `SAVING CLIP... · Shift+F10 Cancel · Ctrl+Shift+F10 Exit`
 - **Red** (`#EF4444`): Paused (`PAUSED`, `PAUSED · STEERING QUEUED`, `PAUSED · N CLIPS QUEUED`, or `PAUSED · GUIDE ONLY` · `F10 Resume · F8 Audio · F9 Screen · Shift+F10 Stop · Ctrl+Shift+F10 Exit`)
 
-- **Tap `F8`** (`WIN_COMPUTER_USE_KEY_AUDIO`): Toggle audio recording → `.mp3` *(active anytime during a session, including while `WORKING` and `PAUSED`; recording while `PAUSED` stays paused until you press `F10` to resume)*
-- **Tap `F9`** (`WIN_COMPUTER_USE_KEY_VIDEO`): Toggle screen + cursor + audio recording → `.mp4` *(active anytime during a session, including while `WORKING` and `PAUSED`; recording while `PAUSED` stays paused until you press `F10` to resume)*
+- **Tap `F8`** (`WIN_COMPUTER_USE_KEY_AUDIO`): Toggle audio recording → `.mp3` *(immediately stops in-flight TTS/subtitles; active anytime during a session, including while `WORKING` and `PAUSED`; recording while `PAUSED` stays paused until you press `F10` to resume)*
+- **Tap `F9`** (`WIN_COMPUTER_USE_KEY_VIDEO`): Toggle screen + cursor + audio recording → `.mp4` *(immediately stops in-flight TTS/subtitles; active anytime during a session, including while `WORKING` and `PAUSED`; recording while `PAUSED` stays paused until you press `F10` to resume)*
 - **Tap `F10`** (`WIN_COMPUTER_USE_KEY_PAUSE`): Pause / resume agent input *(always active during a session, including while Orange `WORKING`)*
-- **Tap `Shift+F10`** (`WIN_COMPUTER_USE_KEY_STOP`): Stop / cancel current task and in-flight recordings, switching to Green `STOPPED` *(always active during a session)*
-- **Tap `Ctrl+Shift+F10`** (`WIN_COMPUTER_USE_KEY_EXIT`): Exit — ends the session completely (hides border, clears highlights, releases all hotkeys, aborts recordings, cleans up clips, and stops the agent) *(always active during a session)*
+- **Tap `Shift+F10`** (`WIN_COMPUTER_USE_KEY_STOP`): Stop / cancel current task, in-flight TTS/subtitles, and recordings, switching to Green `STOPPED` *(always active during a session)*
+- **Tap `Ctrl+Shift+F10`** (`WIN_COMPUTER_USE_KEY_EXIT`): Exit — ends the session completely (hides border/subtitles, cancels speech, clears highlights, releases all hotkeys, aborts recordings, cleans up clips, and stops the agent) *(always active during a session)*
 
 If any tool returns `reason: "session_ended_by_user"` or `status: "session_ended_by_user"`, stop completely and do **NOT** call `wait_for_guidance()` or any desktop tool again until the user asks to start a new session in chat. If any tool returns `reason: "cancelled_by_user"`, abandon the previous task immediately and call `wait_for_guidance()`. If any tool returns `reason: "paused_by_user_f10"`, stop acting immediately and wait for the user to resume (never call `set_paused(false)` unless explicitly asked).

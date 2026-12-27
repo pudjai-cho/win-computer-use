@@ -50,6 +50,8 @@ class BorderAppearance:
     hints: str = ""
     badge_bg_hex: str = ""
     tasks: tuple[TaskItem, ...] = ()
+    subtitle: str = ""
+    subtitle_speaking: bool = False
 
 
 def resolve_border_appearance(
@@ -59,6 +61,7 @@ def resolve_border_appearance(
     key_pause: str = "F10",
     key_stop: str = "Shift+F10",
     key_exit: str = "Ctrl+Shift+F10",
+    subtitles_enabled: bool = True,
 ) -> BorderAppearance:
     """Map current visual status to screen border color, thickness, two-part pill, and mic meter."""
     mode = str(visual_status.get("mode") or "ready")
@@ -67,6 +70,12 @@ def resolve_border_appearance(
     pending_count = max(0, int(visual_status.get("pending_count") or 0))
     paused = bool(visual_status.get("paused", False))
     tasks = normalize_task_items(visual_status.get("tasks"))
+    subtitle = (
+        str(visual_status.get("subtitle") or "").strip()
+        if (subtitles_enabled and mode != "inactive")
+        else ""
+    )
+    subtitle_speaking = bool(subtitle and visual_status.get("subtitle_speaking", False))
     ka = _format_hotkey_label(key_audio)
     kv = _format_hotkey_label(key_video)
     kp = _format_hotkey_label(key_pause)
@@ -101,6 +110,8 @@ def resolve_border_appearance(
             hints=hints,
             badge_bg_hex=badge_bg_hex,
             tasks=tasks,
+            subtitle=subtitle,
+            subtitle_speaking=subtitle_speaking,
         )
 
     if mode == "inactive":

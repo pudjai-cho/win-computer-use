@@ -48,6 +48,14 @@ def _default_recordings_dir() -> Path:
     return (Path.cwd() / "recordings").resolve()
 
 
+def _default_tts_model_dir() -> Path:
+    repo_root = Path(__file__).resolve().parents[2]
+    if (repo_root / "pyproject.toml").exists():
+        return (repo_root / "models" / "kokoro").resolve()
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+    return (base / "win-computer-use" / "models" / "kokoro").resolve()
+
+
 @dataclass(frozen=True)
 class ComputerUseConfig:
     recordings_dir: Path
@@ -73,7 +81,13 @@ class ComputerUseConfig:
     auto_delete_delivered_ttl_sec: float = 45.0
     border_enabled: bool = True
     border_exclude_capture: bool = True
+    subtitles_enabled: bool = True
+    subtitle_linger_sec: float = 2.0
     click_feedback: bool = True
+    tts_backend: str = "auto"
+    tts_voice: str = "af_heart"
+    tts_lang: str = "en-us"
+    tts_model_dir: Path | None = None
     silence_threshold_db: float = -50.0
     working_hold_sec: float = 1.5
     auto_start_on_boot: bool = False
@@ -103,6 +117,16 @@ class ComputerUseConfig:
 
         raw_rec_mode = (os.environ.get("WIN_COMPUTER_USE_RECORDING_MODE") or "toggle").strip().lower()
         recording_mode = raw_rec_mode if raw_rec_mode in {"toggle", "hold"} else "toggle"
+
+        raw_tts_backend = (os.environ.get("WIN_COMPUTER_USE_TTS_BACKEND") or "auto").strip().lower()
+        tts_backend = raw_tts_backend if raw_tts_backend in {"auto", "kokoro", "sapi"} else "auto"
+
+        raw_tts_model_dir = os.environ.get("WIN_COMPUTER_USE_TTS_MODEL_DIR")
+        tts_model_dir = (
+            Path(raw_tts_model_dir).expanduser().resolve()
+            if raw_tts_model_dir and raw_tts_model_dir.strip()
+            else _default_tts_model_dir()
+        )
 
         return cls(
             recordings_dir=recordings_dir,
@@ -139,9 +163,19 @@ class ComputerUseConfig:
             border_exclude_capture=_parse_bool(
                 os.environ.get("WIN_COMPUTER_USE_BORDER_EXCLUDE_CAPTURE"), True
             ),
+            subtitles_enabled=_parse_bool(
+                os.environ.get("WIN_COMPUTER_USE_SUBTITLES"), True
+            ),
+            subtitle_linger_sec=_parse_float(
+                os.environ.get("WIN_COMPUTER_USE_SUBTITLE_LINGER_SEC"), 2.0, minimum=0.0
+            ),
             click_feedback=_parse_bool(
                 os.environ.get("WIN_COMPUTER_USE_CLICK_FEEDBACK"), True
             ),
+            tts_backend=tts_backend,
+            tts_voice=(os.environ.get("WIN_COMPUTER_USE_TTS_VOICE") or "af_heart").strip() or "af_heart",
+            tts_lang=(os.environ.get("WIN_COMPUTER_USE_TTS_LANG") or "en-us").strip().lower() or "en-us",
+            tts_model_dir=tts_model_dir,
             silence_threshold_db=_parse_signed_float(
                 os.environ.get("WIN_COMPUTER_USE_SILENCE_THRESHOLD_DB"), -50.0
             ),

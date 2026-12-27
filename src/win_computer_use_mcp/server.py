@@ -37,10 +37,34 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
         if app_ref:
             stop_session(app_ref[0], cleanup_clips=True, ended_by_user=True)
 
-    hotkeys = HotkeyManager(
-        recorder=recorder, state=state, config=config, on_exit=_on_exit_hotkey
+    def _on_speech_start(req_id: int, text: str) -> None:
+        if config.subtitles_enabled:
+            state.set_subtitle(text, token=req_id, speaking=True)
+
+    def _on_speech_end(req_id: int, cancelled: bool) -> None:
+        if cancelled:
+            state.clear_subtitle(token=req_id)
+        else:
+            state.finish_subtitle(token=req_id, linger_sec=config.subtitle_linger_sec)
+
+    tts = WindowsTTS(
+        config=config,
+        on_speech_start=_on_speech_start,
+        on_speech_end=_on_speech_end,
     )
-    tts = WindowsTTS()
+
+    def _cancel_speech() -> None:
+        tts.stop()
+        state.clear_subtitle()
+
+    hotkeys = HotkeyManager(
+        recorder=recorder,
+        state=state,
+        config=config,
+        on_stop=_cancel_speech,
+        on_exit=_on_exit_hotkey,
+        on_record_start=_cancel_speech,
+    )
     uia = WindowsUIA()
     ocr = WindowsOCR()
     highlights = HighlightManager()

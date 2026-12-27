@@ -122,12 +122,14 @@ class HotkeyManager:
         config: ComputerUseConfig,
         on_stop: Callable[[], None] | None = None,
         on_exit: Callable[[], None] | None = None,
+        on_record_start: Callable[[], None] | None = None,
     ) -> None:
         self.recorder = recorder
         self.state = state
         self.config = config
         self._on_stop = on_stop
         self._on_exit = on_exit
+        self._on_record_start = on_record_start
 
         self.spec_audio = parse_hotkey_spec(config.key_audio, 0x77)  # F8
         self.spec_video = parse_hotkey_spec(config.key_video, 0x78)  # F9
@@ -227,6 +229,11 @@ class HotkeyManager:
             if current is None:
                 if not self.state.can_record_guidance():
                     return
+                if self._on_record_start is not None:
+                    try:
+                        self._on_record_start()
+                    except Exception:
+                        logger.debug("on_record_start callback failed", exc_info=True)
                 self.recorder.start(action)  # type: ignore[arg-type]
             elif current == action:
                 self.recorder.stop()
@@ -238,6 +245,11 @@ class HotkeyManager:
             if event == "down":
                 if not self.state.can_record_guidance():
                     return
+                if self._on_record_start is not None:
+                    try:
+                        self._on_record_start()
+                    except Exception:
+                        logger.debug("on_record_start callback failed", exc_info=True)
                 self.recorder.start(action)  # type: ignore[arg-type]
             else:
                 self.recorder.stop()

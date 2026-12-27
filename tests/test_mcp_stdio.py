@@ -86,6 +86,9 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             assert status_data["guide_only"] is False
             assert status_data["auto_delete_grace_sec"] == 10.0
             assert status_data["visual_status"]["mode"] == "inactive"
+            assert status_data["subtitles_enabled"] is True
+            assert "active_backend" in status_data["tts"]
+            assert "model_ready" in status_data["tts"]
             assert status_data["auto_delete_after_read"] is True
             assert "F8" in status_data["hotkeys"]["bindings"]
             assert "SHIFT+F10" in status_data["hotkeys"]["bindings"]
