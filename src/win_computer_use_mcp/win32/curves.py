@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 import math
+from collections.abc import Sequence
 
 CURVE_TYPES = frozenset({"spline", "polyline", "bezier", "arc"})
 MAX_CONTROL_POINTS = 500
@@ -221,7 +221,7 @@ def sample_spline(
 
     out: list[tuple[float, float]] = [dense_segs[0][0]]
     remaining_intervals = max(len(dense_segs), total_steps - 1)
-    for idx, (seg, seg_len) in enumerate(zip(dense_segs, seg_lens)):
+    for idx, (seg, seg_len) in enumerate(zip(dense_segs, seg_lens, strict=True)):
         if idx == len(dense_segs) - 1:
             intervals = max(1, remaining_intervals)
         else:

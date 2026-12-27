@@ -13,8 +13,8 @@ from ..app import (
     ensure_session_active,
     get_app,
     json_response,
-    stop_session as stop_session_ctrl,
 )
+from ..app import stop_session as stop_session_ctrl
 from ..media import get_default_input_device_info
 from ..task_list import TaskStatus
 from ..win32 import (

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import logging
 import sys
 import threading
+from ctypes import wintypes
 
 from ._gdi_window import (
     COLOR_KEY_MAGENTA,
@@ -141,7 +141,7 @@ class HighlightManager:
                     finally:
                         user32.EndPaint(hwnd, ctypes.byref(ps))
                     return 0
-                if msg == WM_TIMER or msg == WM_CLOSE:
+                if msg in (WM_TIMER, WM_CLOSE):
                     user32.KillTimer(hwnd, 1)
                     user32.DestroyWindow(hwnd)
                     return 0
@@ -227,7 +227,7 @@ def show_click_pulse(
                 finally:
                     user32.EndPaint(hwnd, ctypes.byref(ps))
                 return 0
-            if msg == WM_TIMER or msg == WM_CLOSE:
+            if msg in (WM_TIMER, WM_CLOSE):
                 user32.KillTimer(hwnd, 1)
                 user32.DestroyWindow(hwnd)
                 return 0

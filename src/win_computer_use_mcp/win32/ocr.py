@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from pathlib import Path
+import contextlib
 import string
 import tempfile
 import threading
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import mss
@@ -25,10 +26,8 @@ def _grab_rgb(capture_rect: dict[str, int]) -> Image.Image:
     topo = get_display_topology_key()
     sct = getattr(_MSS_LOCAL, "sct", None)
     if sct is not None and getattr(_MSS_LOCAL, "topo", None) != topo:
-        try:
+        with contextlib.suppress(Exception):
             sct.close()
-        except Exception:
-            pass
         sct = None
         _MSS_LOCAL.sct = None
     if sct is None:
@@ -39,10 +38,8 @@ def _grab_rgb(capture_rect: dict[str, int]) -> Image.Image:
     try:
         shot = sct.grab(capture_rect)
     except Exception:
-        try:
+        with contextlib.suppress(Exception):
             sct.close()
-        except Exception:
-            pass
         _MSS_LOCAL.sct = None
         mss_cls = getattr(mss, "MSS", mss.mss)
         sct = mss_cls()
@@ -174,7 +171,10 @@ def _find_matching_spans(
         span_len = len(tokens)
         for start in range(0, len(lower_words) - span_len + 1):
             window = lower_words[start : start + span_len]
-            if all(_token_matches(tok, word, exact=exact) for tok, word in zip(tokens, window)):
+            if all(
+                _token_matches(tok, word, exact=exact)
+                for tok, word in zip(tokens, window, strict=True)
+            ):
                 slice_words = words[start : start + span_len]
                 rx, ry, rw, rh = _union_rect(slice_words)
                 matches.append(

@@ -156,7 +156,6 @@ def validate_steps(steps: list[ActionStep]) -> str | None:
         elif step.op in ("type", "paste"):
             if not step.text:
                 return f"step {idx} ({step.op}): text is required"
-        elif step.op == "focus":
-            if not step.title and not step.process and step.hwnd is None:
-                return f"step {idx} (focus): one of title, process, or hwnd is required"
+        elif step.op == "focus" and not step.title and not step.process and step.hwnd is None:
+            return f"step {idx} (focus): one of title, process, or hwnd is required"
     return None

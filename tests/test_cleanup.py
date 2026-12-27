@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import time
+from pathlib import Path
 from unittest.mock import MagicMock
 
 from win_computer_use_mcp.app import (

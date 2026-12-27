@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import logging
 import sys
+from ctypes import wintypes
 
 logger = logging.getLogger(__name__)
 

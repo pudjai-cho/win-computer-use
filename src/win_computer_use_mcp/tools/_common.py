@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
 import time
 from typing import Any
 
@@ -35,28 +34,28 @@ __all__ = [
 ]
 
 READ_ONLY_ANNOTATIONS = ToolAnnotations(
-    readOnlyHint=True,
-    destructiveHint=False,
-    idempotentHint=True,
-    openWorldHint=False,
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=False,
 )
 SESSION_CONTROL_ANNOTATIONS = ToolAnnotations(
-    readOnlyHint=False,
-    destructiveHint=False,
-    idempotentHint=True,
-    openWorldHint=False,
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=False,
 )
 NON_DESTRUCTIVE_EFFECT_ANNOTATIONS = ToolAnnotations(
-    readOnlyHint=False,
-    destructiveHint=False,
-    idempotentHint=False,
-    openWorldHint=False,
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=False,
 )
 DESKTOP_MUTATING_ANNOTATIONS = ToolAnnotations(
-    readOnlyHint=False,
-    destructiveHint=True,
-    idempotentHint=False,
-    openWorldHint=True,
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=False,
+    open_world_hint=True,
 )
 
 
@@ -182,14 +181,13 @@ def poll_for_change(
 
     while True:
         now = time.monotonic()
-        if now >= deadline:
-            if not (
-                changed
-                and last_change_at > 0.0
-                and (now - last_change_at) < settle_sec
-                and now < (deadline + max_settle_ext)
-            ):
-                break
+        if now >= deadline and not (
+            changed
+            and last_change_at > 0.0
+            and (now - last_change_at) < settle_sec
+            and now < (deadline + max_settle_ext)
+        ):
+            break
         wait_res = app.state.interruptible_wait(poll_interval_sec)
         if wait_res.get("status") != "completed":
             wait_res["changed"] = changed

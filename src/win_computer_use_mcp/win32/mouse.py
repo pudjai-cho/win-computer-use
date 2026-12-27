@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
 import ctypes
-from ctypes import wintypes
 import time
+from collections.abc import Callable, Sequence
+from ctypes import wintypes
 from typing import Any
 
 from .dpi import screen_to_virtual_absolute

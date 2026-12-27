@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-import math
 from typing import Any
 
 from ..win32 import (
@@ -114,7 +114,7 @@ def validate_path_params(
     if curve_norm == "arc":
         if not (_is_finite_num(x) and _is_finite_num(y)):
             return "x and y center coordinates are required for arc"
-        if not (_is_finite_num(spec.radius) and float(spec.radius) > 0):
+        if spec.radius is None or not _is_finite_num(spec.radius) or float(spec.radius) <= 0:
             return "radius must be a positive number for arc"
         if spec.radius_y is not None and (
             not _is_finite_num(spec.radius_y) or float(spec.radius_y) <= 0

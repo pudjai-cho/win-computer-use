@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import subprocess
@@ -98,10 +99,8 @@ class PersistentPowerShellWorker:
         try:
             proc.wait(timeout=1.5)
         except Exception:
-            try:
+            with contextlib.suppress(Exception):
                 proc.kill()
-            except Exception:
-                pass
 
     def close(self) -> None:
         with self._lock:

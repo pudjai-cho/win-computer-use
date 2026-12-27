@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 import ctypes
+from collections.abc import Sequence
 from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Any

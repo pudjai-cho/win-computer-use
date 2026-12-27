@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -86,10 +87,8 @@ class GuidanceQueue:
             target_ids = {t.strip() for t in targets if t and t.strip()}
             target_paths: set[str] = set()
             for t in target_ids:
-                try:
+                with contextlib.suppress(OSError):
                     target_paths.add(str(Path(t).resolve()).lower())
-                except OSError:
-                    pass
             for cid, (clip, _ts) in list(self._delivered.items()):
                 try:
                     clip_path_norm = str(Path(clip.path).resolve()).lower()

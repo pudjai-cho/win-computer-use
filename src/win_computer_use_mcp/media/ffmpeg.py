@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from pathlib import Path
 import subprocess
 import sys
+from collections.abc import Sequence
+from pathlib import Path
 
 _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 

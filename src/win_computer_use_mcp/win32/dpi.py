@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 import ctypes
-from ctypes import wintypes
 import sys
+from collections.abc import Sequence
+from ctypes import wintypes
 from typing import Any
 
 import mss

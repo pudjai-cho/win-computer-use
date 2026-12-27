@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import os
 import sys
+from ctypes import wintypes
 from typing import Any
 
 SW_MINIMIZE = 6
@@ -253,14 +253,12 @@ def _find_window(
         needle = process.strip().lower().removesuffix(".exe")
         for w in wins:
             pname = str(w.get("process_name") or "").lower().removesuffix(".exe")
-            if pname == needle:
-                if not title or title.lower() in w["title"].lower():
-                    return w
+            if pname == needle and (not title or title.lower() in w["title"].lower()):
+                return w
         for w in wins:
             pname = str(w.get("process_name") or "").lower().removesuffix(".exe")
-            if needle in pname:
-                if not title or title.lower() in w["title"].lower():
-                    return w
+            if needle in pname and (not title or title.lower() in w["title"].lower()):
+                return w
     if not title:
         return None
     needle = title.lower()

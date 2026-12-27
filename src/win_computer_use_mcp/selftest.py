@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import wave
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -59,6 +59,7 @@ def _write_test_raw_video(ffmpeg_path: str, out_mp4: Path, width: int = 320, hei
 def _write_test_ocr_png(path: Path) -> None:
     img = Image.new("RGB", (480, 120), "white")
     draw = ImageDraw.Draw(img)
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont
     try:
         font = ImageFont.truetype("segoeui.ttf", 32)
     except Exception:

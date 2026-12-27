@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import PureWindowsPath
 import re
+from pathlib import PureWindowsPath
 from typing import Any
 from urllib.parse import urlparse
 
@@ -172,9 +172,7 @@ def _format_keys(keys: str) -> str:
         mapped = _KEY_DISPLAY_NAMES.get(t_low)
         if mapped is not None:
             parts.append(mapped)
-        elif _FKEY_RE.match(t):
-            parts.append(t.upper())
-        elif len(t) == 1 and t.isalpha():
+        elif _FKEY_RE.match(t) or len(t) == 1 and t.isalpha():
             parts.append(t.upper())
         else:
             parts.append(t)

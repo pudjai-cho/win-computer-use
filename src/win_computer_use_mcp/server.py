@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import atexit
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 import logging
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 
 from mcp.server.mcpserver import MCPServer
 
@@ -95,10 +95,8 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
         logger.info("win-computer-use MCP ready (dormant until start_session or active tool call)")
 
     def _atexit_cleanup() -> None:
-        try:
+        with suppress(Exception):
             stop_session(app, cleanup_clips=False)
-        except Exception:
-            pass
 
     atexit.register(_atexit_cleanup)
     try:

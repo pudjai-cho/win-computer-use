@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+import contextlib
 import logging
-from pathlib import Path
 import subprocess
 import threading
 import time
-from typing import Any, Literal
 import uuid
 import wave
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Literal
 
 import sounddevice as sd
 
@@ -104,10 +105,8 @@ class MediaRecorder:
 
     def _safe_unlink(self, path: Path | None) -> None:
         if path is not None:
-            try:
+            with contextlib.suppress(OSError):
                 path.unlink(missing_ok=True)
-            except OSError:
-                pass
 
     def start(self, mode: Literal["audio", "video"]) -> bool:
         with self._lock:

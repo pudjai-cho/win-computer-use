@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import threading
 import time
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -282,10 +282,10 @@ def test_opencc_taiwan_traditional_and_g2p_simplified() -> None:
 
 def test_resolve_tts_routing() -> None:
     assert resolve_tts_routing("Hello world.") == ("am_santa", "en-us", False)
-    assert resolve_tts_routing("打開設定。") == ("zf_xiaobei", "zh", True)
-    assert resolve_tts_routing("Hello", lang="zh-tw") == ("zf_xiaobei", "zh", True)
+    assert resolve_tts_routing("打開設定。") == ("zf_001", "zh", True)
+    assert resolve_tts_routing("Hello", lang="zh-tw") == ("zf_001", "zh", True)
     assert resolve_tts_routing("你好", lang="en-us") == ("am_santa", "en-us", False)
-    assert resolve_tts_routing("Hello", voice="zm_yunxi") == ("zm_yunxi", "zh", True)
+    assert resolve_tts_routing("Hello", voice="zm_010") == ("zm_010", "zh", True)
     assert resolve_tts_routing("你好", voice="bm_george") == ("bm_george", "en-gb", False)
     assert resolve_tts_routing("Hello", voice="am_fenrir") == ("am_fenrir", "en-us", False)
 
@@ -407,17 +407,14 @@ def test_windows_tts_dual_onnx_routing_and_fallbacks(
         tts._synthesize_segment("你好。", voice=None, speed=1.0, lang="zh", is_zh=True)
         assert calls[-2:] == [("v1", "Hello.", None), ("v11", "你好。", True)]
 
-        # v1.1-zh fails on Mandarin -> falls back to v1
-        def _boom_v11(*_a, **_kw):
-            raise RuntimeError("v11 boom")
-
-        monkeypatch.setattr(tts._kokoro_zh, "synthesize", _boom_v11)
-        tts._synthesize_segment("測試。", voice=None, speed=1.0, lang="zh", is_zh=True)
-        assert calls[-1] == ("v1", "測試。", None)
-        assert "v11 boom" in (tts.status()["last_error"] or "")
+        # v1.1-zh unavailable for Mandarin -> zh_backend reports sapi (no v1.0 Mandarin fallback)
+        monkeypatch.setattr(tts._kokoro_zh, "is_available", lambda: False)
+        assert tts.status()["zh_backend"] == "sapi"
+        with pytest.raises(FileNotFoundError):
+            tts._synthesize_segment("測試。", voice=None, speed=1.0, lang="zh", is_zh=True)
 
         # v1 missing, v1.1-zh available: EN falls back to v1.1-zh (is_zh=False)
-        monkeypatch.setattr(tts._kokoro_zh, "synthesize", _fake_v11)
+        monkeypatch.setattr(tts._kokoro_zh, "is_available", lambda: True)
         monkeypatch.setattr(tts._kokoro, "is_available", lambda: False)
         assert tts.status()["en_backend"] == "kokoro_v1_1_zh"
         tts._synthesize_segment("Fallback EN.", voice=None, speed=1.0, lang="en-us", is_zh=False)
@@ -443,7 +440,6 @@ def test_resolve_kokoro_v11_dir_and_speakers(tmp_path: Path) -> None:
     assert resolve_v11_speaker_id("zf_002", is_zh=True, voices=voices) == (4, "zf_002")
     assert resolve_v11_speaker_id("5", is_zh=True, voices=voices) == (5, "zm_009")
     assert resolve_v11_speaker_id("zf_xiaobei", is_zh=True, voices=voices) == (3, "zf_001")
-    assert resolve_v11_speaker_id("zm_yunxi", is_zh=True, voices=voices) == (6, "zm_010")
     assert resolve_v11_speaker_id("unknown_voice", is_zh=True, voices=voices) == (3, "zf_001")
     assert resolve_v11_speaker_id(None, is_zh=False, voices=voices) == (0, "af_maple")
 
@@ -480,11 +476,11 @@ def test_prepare_zh_text_tone_sandhi_and_taiwan_overrides() -> None:
         assert key in TAIWAN_ZH_LEXICON_OVERRIDES
 
 
-def test_windows_tts_chinese_subtitles_converted_to_traditional_tw_and_lang_forwarded(
+def test_windows_tts_chinese_subtitles_converted_to_traditional_tw_and_routed_to_v11(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started: list[tuple[int, str]] = []
-    synth_calls: list[tuple[str, str | None, str | None]] = []
+    synth_calls: list[tuple[str, str | None, bool]] = []
     done = threading.Event()
 
     monkeypatch.setattr(tts_mod, "play_audio", lambda *_a, **_kw: True)
@@ -494,20 +490,21 @@ def test_windows_tts_chinese_subtitles_converted_to_traditional_tw_and_lang_forw
         on_speech_start=lambda rid, text: started.append((rid, text)),
         on_speech_end=lambda _rid, _c: done.set(),
     )
-    monkeypatch.setattr(tts._kokoro, "is_available", lambda: True)
+    monkeypatch.setattr(tts._kokoro, "is_available", lambda: False)
+    monkeypatch.setattr(tts._kokoro_zh, "is_available", lambda: True)
 
-    def _fake_synth(text, *, voice=None, speed=1.0, lang=None):
+    def _fake_synth(text, *, voice=None, speed=1.0, is_zh=True):
         del speed
-        synth_calls.append((text, voice, lang))
+        synth_calls.append((text, voice, is_zh))
         return np.zeros(240, dtype=np.float32), 24000
 
-    monkeypatch.setattr(tts._kokoro, "synthesize", _fake_synth)
+    monkeypatch.setattr(tts._kokoro_zh, "synthesize", _fake_synth)
     try:
         assert tts.prepare_display_text("我用鼠标点击了软件") == "我用滑鼠點選了軟體"
         assert tts.speak("我用鼠标点击了软件", lang="zh") is True
         assert done.wait(timeout=2.0)
         assert started == [(1, "我用滑鼠點選了軟體")]
-        assert synth_calls == [("我用滑鼠點選了軟體", None, "zh")]
+        assert synth_calls == [("我用滑鼠點選了軟體", None, True)]
     finally:
         tts.close()
 
@@ -526,42 +523,6 @@ def test_real_kokoro_synthesis_if_model_installed() -> None:
         samples, sample_rate = synth.synthesize(
             "Subtitle test ready. Full utterance synthesized together.",
             speed=1.05,
-        )
-        assert sample_rate == 24000
-        assert samples.dtype == np.float32
-        assert samples.ndim == 1
-        assert samples.size > sample_rate // 2
-    finally:
-        synth.close()
-
-
-def test_real_kokoro_mandarin_synthesis_if_model_installed() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    model_dir = repo_root / "models" / "kokoro"
-    if resolve_kokoro_model_files(model_dir) is None:
-        pytest.skip("Kokoro model files not installed locally")
-
-    from win_computer_use_mcp.media.tts_kokoro import KokoroSynthesizer
-
-    synth = KokoroSynthesizer(
-        model_dir=model_dir,
-        default_voice="am_santa",
-        default_zh_voice="zf_xiaobei",
-        default_lang="en-us",
-    )
-    try:
-        with synth._lock:
-            engine = synth._ensure_loaded_locked()
-        phonemes = synth._phonemize_zh(engine, "我用鼠标点击了软件，打开 Chrome 设置。")
-        assert any(arrow in phonemes for arrow in ("→", "↗", "↓", "↘"))
-        assert "C" not in phonemes
-        assert "，" not in phonemes
-        assert "。" not in phonemes
-
-        samples, sample_rate = synth.synthesize(
-            "我用鼠标点击了软件，打开 Chrome 设置。",
-            voice="zf_xiaobei",
-            speed=1.0,
         )
         assert sample_rate == 24000
         assert samples.dtype == np.float32

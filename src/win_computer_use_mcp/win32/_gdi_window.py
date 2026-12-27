@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import contextlib
 import ctypes
-from ctypes import wintypes
 import logging
 import sys
+from collections.abc import Callable
+from ctypes import wintypes
 
 logger = logging.getLogger(__name__)
 
@@ -217,10 +218,8 @@ def _make_msg_user32() -> ctypes.WinDLL:
 
 def post_window_message(hwnd: int, msg: int, wparam: int = 0, lparam: int = 0) -> None:
     if hwnd and sys.platform == "win32":
-        try:
+        with contextlib.suppress(Exception):
             _make_msg_user32().PostMessageW(wintypes.HWND(hwnd), msg, wparam, lparam)
-        except Exception:
-            pass
 
 
 def hide_and_close_window(hwnd: int) -> None:
@@ -287,10 +286,8 @@ def run_layered_overlay_window(
     if not hwnd:
         if on_cleanup is not None:
             on_cleanup()
-        try:
+        with contextlib.suppress(Exception):
             user32.UnregisterClassW(class_name, hinst)
-        except Exception:
-            pass
         return False
 
     hwnd_int = int(hwnd)
@@ -317,7 +314,5 @@ def run_layered_overlay_window(
     finally:
         if on_cleanup is not None:
             on_cleanup()
-        try:
+        with contextlib.suppress(Exception):
             user32.UnregisterClassW(class_name, hinst)
-        except Exception:
-            pass

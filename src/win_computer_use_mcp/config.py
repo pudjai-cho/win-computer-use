@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import os
-from pathlib import Path
 import shutil
+from dataclasses import dataclass
+from pathlib import Path
 
 
 def _parse_bool(value: str | None, default: bool) -> bool:
@@ -173,10 +173,7 @@ class ComputerUseConfig:
             auto_delete_delivered_ttl_sec=_parse_float(
                 os.environ.get("WIN_COMPUTER_USE_AUTO_DELETE_DELIVERED_TTL_SEC"), 45.0, minimum=0.0
             ),
-            border_enabled=(
-                _parse_bool(os.environ.get("WIN_COMPUTER_USE_BORDER_OVERLAY"), True)
-                and not _parse_bool(os.environ.get("WIN_COMPUTER_USE_DISABLE_BORDER"), False)
-            ),
+            border_enabled=_parse_bool(os.environ.get("WIN_COMPUTER_USE_BORDER_OVERLAY"), True),
             border_exclude_capture=_parse_bool(
                 os.environ.get("WIN_COMPUTER_USE_BORDER_EXCLUDE_CAPTURE"), True
             ),

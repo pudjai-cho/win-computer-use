@@ -41,17 +41,6 @@ TAIWAN_ZH_LEXICON_OVERRIDES: dict[str, tuple[str, ...]] = {
     "微软": ("为", "2", "ㄖ", "万", "3"),  # TW wéi ruǎn (CN wēi ruǎn)
 }
 
-LEGACY_V10_VOICE_ALIASES: dict[str, str] = {
-    "zf_xiaobei": "zf_001",
-    "zf_xiaoni": "zf_002",
-    "zf_xiaoxiao": "zf_003",
-    "zf_xiaoyi": "zf_004",
-    "zm_yunjian": "zm_009",
-    "zm_yunxi": "zm_010",
-    "zm_yunxia": "zm_011",
-    "zm_yunyang": "zm_012",
-}
-
 _PUNCT_MAP: dict[str, str] = {
     "，": ",",
     "。": ".",
@@ -223,7 +212,7 @@ def resolve_v11_speaker_id(
     default_zh_voice: str = DEFAULT_KOKORO_V11_ZH_VOICE,
     default_en_voice: str = DEFAULT_KOKORO_V11_EN_VOICE,
 ) -> tuple[int, str]:
-    """Resolve a voice name, legacy v1.0 alias, or numeric sid string to `(sid, voice_name)`."""
+    """Resolve a native v1.1-zh voice name or numeric sid string to `(sid, voice_name)`."""
     count = len(voices)
     if count <= 0:
         return 0, default_zh_voice if is_zh else default_en_voice
@@ -238,10 +227,6 @@ def resolve_v11_speaker_id(
             return sid, voices[sid]
         if token in name_to_sid:
             sid = name_to_sid[token]
-            return sid, voices[sid]
-        aliased = LEGACY_V10_VOICE_ALIASES.get(token)
-        if aliased and aliased.lower() in name_to_sid:
-            sid = name_to_sid[aliased.lower()]
             return sid, voices[sid]
         return None
 

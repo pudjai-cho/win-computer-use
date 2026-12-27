@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
-from pathlib import Path
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import mss
@@ -118,10 +119,8 @@ def start_video_capture(
             logger.error("Video capture error: %s", exc)
         finally:
             if proc.stdin is not None:
-                try:
+                with contextlib.suppress(Exception):
                     proc.stdin.close()
-                except Exception:
-                    pass
 
     session.video_thread = threading.Thread(
         target=_capture, daemon=True, name="wcu-video-capture"
@@ -133,29 +132,21 @@ def stop_video_capture(session: _ActiveSession, *, abort: bool = False) -> None:
     """Stop or kill the FFmpeg video process and join capture/stderr threads."""
     if abort:
         if session.video_proc is not None:
-            try:
+            with contextlib.suppress(Exception):
                 session.video_proc.kill()
-            except Exception:
-                pass
-            try:
+            with contextlib.suppress(Exception):
                 session.video_proc.wait(timeout=2.0)
-            except Exception:
-                pass
         if session.video_thread is not None:
-            try:
+            with contextlib.suppress(Exception):
                 session.video_thread.join(timeout=2.0)
-            except Exception:
-                pass
         return
 
     if session.video_thread is not None:
         session.video_thread.join(timeout=10.0)
     if session.video_proc is not None:
         if session.video_proc.stdin is not None and not session.video_proc.stdin.closed:
-            try:
+            with contextlib.suppress(Exception):
                 session.video_proc.stdin.close()
-            except Exception:
-                pass
         session.video_proc.wait(timeout=15.0)
     if session.stderr_thread is not None:
         session.stderr_thread.join(timeout=2.0)

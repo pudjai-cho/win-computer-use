@@ -9,8 +9,8 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
-SHERPA_ZH_DIR_NAME = "kokoro-int8-multi-lang-v1_1"
-SHERPA_ZH_ARCHIVE_URL = (
+KOKORO_V11_ZH_DIR_NAME = "kokoro-int8-multi-lang-v1_1"
+KOKORO_V11_ZH_ARCHIVE_URL = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/"
     "kokoro-int8-multi-lang-v1_1.tar.bz2"
 )
@@ -76,13 +76,12 @@ def _extract_tar_bz2_safe(archive_path: Path, dest_root: Path) -> None:
         tf.extractall(dest_root, members=members, filter="data")
 
 
-def _verify_sherpa_zh_dir(model_dir: Path) -> None:
+def _verify_kokoro_v11_zh_dir(model_dir: Path) -> None:
     has_model = any(
         (model_dir / name).is_file() and (model_dir / name).stat().st_size > 0
         for name in ("model.int8.onnx", "model.onnx")
     )
     required_files = ("voices.bin", "tokens.txt", "lexicon-zh.txt")
-    required_dirs = ("espeak-ng-data", "dict")
     missing: list[str] = []
     if not has_model:
         missing.append("model.int8.onnx|model.onnx")
@@ -90,13 +89,9 @@ def _verify_sherpa_zh_dir(model_dir: Path) -> None:
         p = model_dir / name
         if not p.is_file() or p.stat().st_size <= 0:
             missing.append(name)
-    for name in required_dirs:
-        p = model_dir / name
-        if not p.is_dir():
-            missing.append(f"{name}/")
     if missing:
         raise RuntimeError(
-            f"Incomplete sherpa-onnx model directory {model_dir}: missing {', '.join(missing)}"
+            f"Incomplete Kokoro v1.1-zh model directory {model_dir}: missing {', '.join(missing)}"
         )
 
 
@@ -113,28 +108,28 @@ def _verify_en_v1_dir(model_dir: Path) -> None:
         )
 
 
-def install_sherpa_zh(dest_root: Path, *, skip_existing: bool) -> Path:
-    target_dir = dest_root / SHERPA_ZH_DIR_NAME
+def install_kokoro_v11_zh(dest_root: Path, *, skip_existing: bool) -> Path:
+    target_dir = dest_root / KOKORO_V11_ZH_DIR_NAME
     if skip_existing and target_dir.is_dir():
         try:
-            _verify_sherpa_zh_dir(target_dir)
+            _verify_kokoro_v11_zh_dir(target_dir)
             print(f"[SKIP] {target_dir} already present and verified.")
             return target_dir
         except RuntimeError:
             print(f"[INFO] {target_dir} is incomplete; re-downloading.")
 
-    archive_path = dest_root / f"{SHERPA_ZH_DIR_NAME}.tar.bz2"
-    staging_dir = dest_root / f".{SHERPA_ZH_DIR_NAME}.staging"
+    archive_path = dest_root / f"{KOKORO_V11_ZH_DIR_NAME}.tar.bz2"
+    staging_dir = dest_root / f".{KOKORO_V11_ZH_DIR_NAME}.staging"
     try:
-        _download_atomic(SHERPA_ZH_ARCHIVE_URL, archive_path)
+        _download_atomic(KOKORO_V11_ZH_ARCHIVE_URL, archive_path)
         if staging_dir.exists():
             shutil.rmtree(staging_dir)
         _extract_tar_bz2_safe(archive_path, staging_dir)
-        extracted_dir = staging_dir / SHERPA_ZH_DIR_NAME
+        extracted_dir = staging_dir / KOKORO_V11_ZH_DIR_NAME
         if not extracted_dir.is_dir():
             subdirs = [p for p in staging_dir.iterdir() if p.is_dir()]
             extracted_dir = subdirs[0] if len(subdirs) == 1 else staging_dir
-        _verify_sherpa_zh_dir(extracted_dir)
+        _verify_kokoro_v11_zh_dir(extracted_dir)
         if target_dir.exists():
             shutil.rmtree(target_dir)
         shutil.move(str(extracted_dir), str(target_dir))
@@ -197,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
     dest_root = args.dest.expanduser().resolve()
     skip_existing = not args.no_skip_existing
 
-    install_sherpa_zh(dest_root, skip_existing=skip_existing)
+    install_kokoro_v11_zh(dest_root, skip_existing=skip_existing)
     if args.with_en_v1:
         install_en_v1(dest_root, skip_existing=skip_existing)
     return 0

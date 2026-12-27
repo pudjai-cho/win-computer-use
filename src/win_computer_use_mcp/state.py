@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
-from datetime import datetime, timezone
 import threading
 import time
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, suppress
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from ._state_payloads import (
@@ -32,7 +32,7 @@ __all__ = ["GuidanceClip", "SessionState", "TaskItem", "utc_now_iso"]
 
 
 def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 class SessionState:
@@ -93,10 +93,8 @@ class SessionState:
 
     def _notify_listeners(self, callbacks: list[Callable[[], None]]) -> None:
         for cb in callbacks:
-            try:
+            with suppress(Exception):
                 cb()
-            except Exception:
-                pass
 
     def _wait_recording_idle_locked(self, timeout_sec: float = 60.0) -> None:
         deadline = time.monotonic() + max(0.1, timeout_sec)
@@ -264,11 +262,8 @@ class SessionState:
                 self._listeners.append(callback)
 
     def remove_listener(self, callback: Callable[[], None]) -> None:
-        with self._cond:
-            try:
-                self._listeners.remove(callback)
-            except ValueError:
-                pass
+        with self._cond, suppress(ValueError):
+            self._listeners.remove(callback)
 
     def can_record_guidance(self) -> bool:
         """Return True when F8/F9 recording hotkeys should be intercepted."""
@@ -795,10 +790,8 @@ class SessionState:
         wake = asyncio.Event()
 
         def _on_change() -> None:
-            try:
+            with suppress(RuntimeError):
                 loop.call_soon_threadsafe(wake.set)
-            except RuntimeError:
-                pass
 
         with self._cond:
             my_epoch, listeners = self._enter_listening_locked()
@@ -845,10 +838,8 @@ class SessionState:
                         paused = self.paused
                         break
                     wake.clear()
-                try:
+                with suppress(TimeoutError):
                     await asyncio.wait_for(wake.wait(), timeout=min(remaining, 0.25))
-                except asyncio.TimeoutError:
-                    pass
         finally:
             self.remove_listener(_on_change)
             with self._cond:

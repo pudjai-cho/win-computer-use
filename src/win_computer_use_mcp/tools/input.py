@@ -16,11 +16,11 @@ from ..win32 import (
     keyboard_hotkey,
     keyboard_press,
     keyboard_type,
-    open_target as win32_open_target,
     paste_text,
     set_clipboard_text,
     window_op,
 )
+from ..win32 import open_target as win32_open_target
 from ._common import (
     DESKTOP_MUTATING_ANNOTATIONS,
     PathSpec,

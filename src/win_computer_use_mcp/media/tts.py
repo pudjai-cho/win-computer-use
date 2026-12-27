@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+import contextlib
 import logging
 import queue
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from ..config import ComputerUseConfig
 from ..win32._ps_worker import PersistentPowerShellWorker
 from .tts_kokoro import (
     DEFAULT_KOKORO_VOICE,
-    DEFAULT_KOKORO_ZH_VOICE,
     KokoroSynthesizer,
     abort_stream,
     play_audio,
@@ -91,7 +91,6 @@ class WindowsTTS:
         self._kokoro = KokoroSynthesizer(
             model_dir=model_dir,
             default_voice=self._voice,
-            default_zh_voice=DEFAULT_KOKORO_ZH_VOICE,
             default_lang=self._lang,
         )
         self._kokoro_zh = KokoroV11ZhSynthesizer(
@@ -139,8 +138,6 @@ class WindowsTTS:
             return "sapi"
         if self._kokoro_zh.is_available():
             return "kokoro_v1_1_zh"
-        if self._kokoro.is_available():
-            return "kokoro_v1"
         return "sapi"
 
     @property
@@ -220,10 +217,8 @@ class WindowsTTS:
 
     def _cancel_sapi_if_running(self) -> None:
         if self._sapi_started:
-            try:
+            with contextlib.suppress(Exception):
                 self._sapi.send({"interrupt": True, "text": ""})
-            except Exception:
-                pass
 
     def prepare_display_text(
         self,
@@ -325,35 +320,13 @@ class WindowsTTS:
     ) -> tuple[Any, int]:
         if is_zh:
             if self._kokoro_zh.is_available():
-                try:
-                    return self._kokoro_zh.synthesize(
-                        text,
-                        voice=voice,
-                        speed=speed,
-                        is_zh=True,
-                    )
-                except Exception as exc:
-                    if self._kokoro.is_available():
-                        self._last_error = f"{type(exc).__name__}: {exc}"
-                        logger.warning(
-                            "Kokoro v1.1-zh synthesis failed (%s); falling back to Kokoro v1.0",
-                            self._last_error,
-                        )
-                        return self._kokoro.synthesize(
-                            text,
-                            voice=voice,
-                            speed=speed,
-                            lang=lang,
-                        )
-                    raise
-            if self._kokoro.is_available():
-                return self._kokoro.synthesize(
+                return self._kokoro_zh.synthesize(
                     text,
                     voice=voice,
                     speed=speed,
-                    lang=lang,
+                    is_zh=True,
                 )
-            raise FileNotFoundError("No Mandarin Kokoro ONNX model available")
+            raise FileNotFoundError("Kokoro v1.1-zh Mandarin model not available")
 
         if self._kokoro.is_available():
             return self._kokoro.synthesize(
@@ -511,11 +484,19 @@ class WindowsTTS:
                 self._notify_start(job.req_id, job.text)
 
             cancelled = False
-            use_kokoro = (
-                self._configured_backend in ("auto", "kokoro")
-                and self._has_kokoro()
+            _target_voice, _target_lang, is_zh = resolve_tts_routing(
+                job.text,
+                voice=job.voice,
+                lang=job.lang,
+                default_voice=self._voice,
+                default_zh_voice=self._zh_voice,
+                default_lang=self._lang,
             )
-            if use_kokoro:
+            can_use_kokoro = (
+                self._configured_backend in ("auto", "kokoro")
+                and (self._kokoro_zh.is_available() if is_zh else self._has_kokoro())
+            )
+            if can_use_kokoro:
                 try:
                     self._active_backend = "kokoro"
                     completed = self._run_kokoro_job(job)

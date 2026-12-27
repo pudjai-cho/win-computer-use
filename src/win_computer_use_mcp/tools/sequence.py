@@ -45,13 +45,13 @@ from ._common import (
 )
 from ._labels import label_sequence_step
 from ._sequence_schema import (
-    ActionStep,
     MAX_SEQUENCE_STEPS,
     MOUSE_OPS,
     NON_MUTATING_OPS,
     REQUIRE_CHANGE_DEFAULT_OPS,
-    StepOp,
     WAIT_OPS,
+    ActionStep,
+    StepOp,
     validate_steps,
 )
 from ._sequence_targets import run_click_ui, run_wait_for_text, run_wait_for_ui

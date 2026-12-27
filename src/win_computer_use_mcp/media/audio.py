@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import time
-from typing import TYPE_CHECKING, Any
 import wave
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import sounddevice as sd
@@ -79,7 +80,7 @@ def start_audio_capture(
     samplerate = int(info["default_samplerate"])
     threshold_db = float(config.silence_threshold_db)
     try:
-        wf = wave.open(str(session.temp_wav), "wb")
+        wf = wave.open(str(session.temp_wav), "wb")  # noqa: SIM115 - closed on recording stop
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(samplerate)
@@ -151,15 +152,11 @@ def cleanup_audio_capture(session: _ActiveSession) -> None:
     """Stop and close the audio input stream and WAV writer safely."""
     if session.audio_stream is not None:
         for fn in (session.audio_stream.stop, session.audio_stream.close):
-            try:
+            with contextlib.suppress(Exception):
                 fn()
-            except Exception:
-                pass
         session.audio_stream = None
     with session.audio_lock:
         if session.wav_writer is not None:
-            try:
+            with contextlib.suppress(Exception):
                 session.wav_writer.close()
-            except Exception:
-                pass
             session.wav_writer = None

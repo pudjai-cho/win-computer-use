@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
-from ctypes import wintypes
-from dataclasses import dataclass
 import logging
 import sys
 import threading
+from ctypes import wintypes
+from dataclasses import dataclass
 from typing import Any
 
 from ..config import ComputerUseConfig
@@ -40,8 +41,6 @@ from ._gdi_window import (
 )
 from .border_appearance import (
     BorderAppearance,
-    _format_hotkey_label,
-    _format_mmss,
     resolve_border_appearance,
 )
 from .dpi import get_monitor_work_area, get_virtual_desktop_bounds, list_monitors
@@ -510,10 +509,8 @@ class StatusBorderOverlay:
         if thread is not None and threading.current_thread() is not thread:
             thread.join(timeout=2.0)
             if thread.is_alive() and tid and sys.platform == "win32":
-                try:
+                with contextlib.suppress(Exception):
                     post_thread_quit(tid)
-                except Exception:
-                    pass
                 thread.join(timeout=1.0)
         self._thread = None
         self._hwnd = 0
@@ -556,7 +553,7 @@ class StatusBorderOverlay:
                     last_pill_rect,
                 )
                 return 0
-            if msg == WM_APP_UPDATE or msg == WM_TIMER:
+            if msg in (WM_APP_UPDATE, WM_TIMER):
                 nxt = self.current_appearance()
                 desired_ms = 50 if nxt.mode in ("recording_audio", "recording_video") else 250
                 if desired_ms != current_timer_ms:
@@ -595,9 +592,7 @@ class StatusBorderOverlay:
 
         def _on_created(hwnd_int: int) -> bool:
             self._hwnd = hwnd_int
-            if self._stop_requested.is_set():
-                return False
-            return True
+            return not self._stop_requested.is_set()
 
         def _on_cleanup() -> None:
             self._hwnd = 0

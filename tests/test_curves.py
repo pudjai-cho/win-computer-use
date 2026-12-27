@@ -7,8 +7,8 @@ import math
 from pathlib import Path
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
 import pytest
+from mcp.server.mcpserver import MCPServer
 
 from win_computer_use_mcp.app import AppContext
 from win_computer_use_mcp.config import ComputerUseConfig

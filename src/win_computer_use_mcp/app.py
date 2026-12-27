@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass, field
 import json
 import logging
 import threading
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 from mcp.server.mcpserver import Context
@@ -145,12 +145,10 @@ def ensure_session_active(
         swept = sweep_orphaned_recordings(app, include_temp=True)
         if swept:
             logger.info("Swept %d orphaned recording(s) on session start", len(swept))
-        if not app.config.disable_hotkeys:
-            if not app.hotkeys.start():
-                logger.warning("Hotkeys did not start: %s", app.hotkeys.startup_error)
-        if app.border is not None and app.config.border_enabled:
-            if not app.border.start():
-                logger.warning("Status border did not start: %s", app.border.startup_error)
+        if not app.config.disable_hotkeys and not app.hotkeys.start():
+            logger.warning("Hotkeys did not start: %s", app.hotkeys.startup_error)
+        if app.border is not None and app.config.border_enabled and not app.border.start():
+            logger.warning("Status border did not start: %s", app.border.startup_error)
         _start_idle_watchdog_locked(app)
         if app.config.prewarm_workers:
             def _prewarm() -> None:

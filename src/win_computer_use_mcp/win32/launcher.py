@@ -23,7 +23,7 @@ def open_target(target: str, args: str = "") -> dict[str, Any]:
             if rc <= 32:
                 return {"ok": False, "error": f"ShellExecuteW failed (code {rc})"}
         else:
-            os.startfile(cleaned)  # type: ignore[attr-defined]
+            os.startfile(cleaned)
         return {"ok": True, "target": cleaned, "args": args.strip()}
     except Exception as exc:
         return {"ok": False, "error": str(exc), "target": cleaned}

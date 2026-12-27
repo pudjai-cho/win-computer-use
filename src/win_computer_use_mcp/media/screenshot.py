@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import contextlib
 import io
 import threading
+from collections.abc import Sequence
 from typing import Any
 
 import mss
@@ -28,10 +29,8 @@ def _get_mss() -> Any:
     topo = get_display_topology_key()
     sct = getattr(_MSS_LOCAL, "sct", None)
     if sct is not None and getattr(_MSS_LOCAL, "topo", None) != topo:
-        try:
+        with contextlib.suppress(Exception):
             sct.close()
-        except Exception:
-            pass
         sct = None
         _MSS_LOCAL.sct = None
     if sct is None:
@@ -47,10 +46,8 @@ def _grab_shot(rect: dict[str, int]) -> Any:
     try:
         return sct.grab(rect)
     except Exception:
-        try:
+        with contextlib.suppress(Exception):
             sct.close()
-        except Exception:
-            pass
         _MSS_LOCAL.sct = None
         return _get_mss().grab(rect)
 

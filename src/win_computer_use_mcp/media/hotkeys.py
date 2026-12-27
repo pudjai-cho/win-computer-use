@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import contextlib
 import ctypes
-from ctypes import wintypes
-from dataclasses import dataclass
 import logging
 import queue
 import sys
 import threading
+from collections.abc import Callable
+from ctypes import wintypes
+from dataclasses import dataclass
+from typing import Any
 
 from ..config import ComputerUseConfig
 from ..state import SessionState
@@ -163,7 +165,7 @@ class HotkeyManager:
         self._worker_thread: threading.Thread | None = None
         self._hook_thread_id = 0
         self._hook_handle = 0
-        self._hook_proc: HOOKPROC | None = None
+        self._hook_proc: Any = None
         self._ready = threading.Event()
         self._stop_requested = threading.Event()
         self._started = False
@@ -413,10 +415,8 @@ class HotkeyManager:
         worker_thread = self._worker_thread
         tid = self._hook_thread_id
         if sys.platform == "win32" and tid:
-            try:
+            with contextlib.suppress(Exception):
                 post_thread_quit(tid)
-            except Exception:
-                pass
         if hook_thread is not None and threading.current_thread() is not hook_thread:
             hook_thread.join(timeout=2.0)
         self._cmd_queue.put(None)
