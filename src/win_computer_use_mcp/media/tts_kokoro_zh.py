@@ -17,7 +17,7 @@ from .tts_kokoro import contains_cjk, to_simplified_for_g2p, to_traditional_tw
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_KOKORO_V11_ZH_VOICE = "zf_001"
+DEFAULT_KOKORO_V11_ZH_VOICE = "zf_072"
 DEFAULT_KOKORO_V11_EN_VOICE = "af_maple"
 V11_SAMPLE_RATE = 24000
 V11_MAX_PHONEME_TOKENS = 500

@@ -105,7 +105,7 @@ Manage or toggle the Antigravity plugin anytime at [Win Computer Use](customizat
 | `WIN_COMPUTER_USE_SUBTITLE_LINGER_SEC` | `2.0` | Seconds the subtitle stays visible after TTS playback finishes |
 | `WIN_COMPUTER_USE_TTS_BACKEND` | `auto` | `auto` (Kokoro ONNX if available, else SAPI), `kokoro`, or `sapi` |
 | `WIN_COMPUTER_USE_TTS_VOICE` | `am_santa` | Default Kokoro ONNX English voice name (e.g. `am_santa`, `am_michael`, `am_fenrir`, `bm_george`, `af_heart`) |
-| `WIN_COMPUTER_USE_TTS_ZH_VOICE` | `zf_001` | Default Kokoro v1.1-zh Mandarin voice name (`zf_001`..`zf_099`, `zm_009`..`zm_100`, or numeric `sid`) |
+| `WIN_COMPUTER_USE_TTS_ZH_VOICE` | `zf_072` | Default Kokoro v1.1-zh Mandarin voice name (`zf_001`..`zf_099`, `zm_009`..`zm_100`, or numeric `sid`) |
 | `WIN_COMPUTER_USE_TTS_LANG` | `en-us` | Default Kokoro phonemizer language (`en-us`, `en-gb`, etc.) |
 | `WIN_COMPUTER_USE_TTS_MODEL_DIR` | `<repo>/models/kokoro` | Directory containing `kokoro-v1.0.int8.onnx` (or fp16/fp32) and `voices-v1.0.bin` |
 | `WIN_COMPUTER_USE_TTS_ZH_MODEL_DIR` | `<repo>/models/kokoro-int8-multi-lang-v1_1` | Directory containing `kokoro-int8-multi-lang-v1_1` (`model.int8.onnx`, `voices.bin`, `tokens.txt`, `lexicon-zh.txt`, optional `lexicon-us-en.txt`) |

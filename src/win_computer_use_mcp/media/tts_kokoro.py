@@ -108,7 +108,7 @@ def resolve_tts_routing(
     voice: str | None = None,
     lang: str | None = None,
     default_voice: str = DEFAULT_KOKORO_VOICE,
-    default_zh_voice: str = "zf_001",
+    default_zh_voice: str = "zf_072",
     default_lang: str = "en-us",
 ) -> tuple[str, str, bool]:
     """Resolve `(voice, lang, is_zh)` from explicit args, voice prefix, or text script."""

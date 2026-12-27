@@ -94,7 +94,7 @@ class ComputerUseConfig:
     click_feedback: bool = True
     tts_backend: str = "auto"
     tts_voice: str = "am_santa"
-    tts_zh_voice: str = "zf_001"
+    tts_zh_voice: str = "zf_072"
     tts_lang: str = "en-us"
     tts_model_dir: Path | None = None
     tts_zh_model_dir: Path | None = None
@@ -188,7 +188,7 @@ class ComputerUseConfig:
             ),
             tts_backend=tts_backend,
             tts_voice=(os.environ.get("WIN_COMPUTER_USE_TTS_VOICE") or "am_santa").strip() or "am_santa",
-            tts_zh_voice=(os.environ.get("WIN_COMPUTER_USE_TTS_ZH_VOICE") or "zf_001").strip() or "zf_001",
+            tts_zh_voice=(os.environ.get("WIN_COMPUTER_USE_TTS_ZH_VOICE") or "zf_072").strip() or "zf_072",
             tts_lang=(os.environ.get("WIN_COMPUTER_USE_TTS_LANG") or "en-us").strip().lower() or "en-us",
             tts_model_dir=tts_model_dir,
             tts_zh_model_dir=tts_zh_model_dir,

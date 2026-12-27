@@ -282,8 +282,8 @@ def test_opencc_taiwan_traditional_and_g2p_simplified() -> None:
 
 def test_resolve_tts_routing() -> None:
     assert resolve_tts_routing("Hello world.") == ("am_santa", "en-us", False)
-    assert resolve_tts_routing("打開設定。") == ("zf_001", "zh", True)
-    assert resolve_tts_routing("Hello", lang="zh-tw") == ("zf_001", "zh", True)
+    assert resolve_tts_routing("打開設定。") == ("zf_072", "zh", True)
+    assert resolve_tts_routing("Hello", lang="zh-tw") == ("zf_072", "zh", True)
     assert resolve_tts_routing("你好", lang="en-us") == ("am_santa", "en-us", False)
     assert resolve_tts_routing("Hello", voice="zm_010") == ("zm_010", "zh", True)
     assert resolve_tts_routing("你好", voice="bm_george") == ("bm_george", "en-gb", False)
@@ -309,10 +309,10 @@ def test_windows_tts_pipelines_sentences_and_defaults(
 
     cfg = _make_cfg(tmp_path, tts_backend="kokoro")
     assert cfg.tts_voice == "am_santa"
-    assert cfg.tts_zh_voice == "zf_001"
+    assert cfg.tts_zh_voice == "zf_072"
     tts = WindowsTTS(config=cfg, on_speech_end=lambda _rid, _c: done.set())
     assert tts.status()["voice"] == "am_santa"
-    assert tts.status()["zh_voice"] == "zf_001"
+    assert tts.status()["zh_voice"] == "zf_072"
     monkeypatch.setattr(tts._kokoro, "is_available", lambda: True)
     monkeypatch.setattr(tts._kokoro_zh, "is_available", lambda: False)
 
@@ -436,11 +436,11 @@ def test_resolve_kokoro_v11_dir_and_speakers(tmp_path: Path) -> None:
     assert resolve_kokoro_v11_dir(nested) == nested
     assert resolve_kokoro_v11_dir(tmp_path / "models") == nested
 
-    voices = ("af_maple", "af_sol", "bf_vale", "zf_001", "zf_002", "zm_009", "zm_010")
+    voices = ("af_maple", "af_sol", "bf_vale", "zf_072", "zf_002", "zm_009", "zm_010")
     assert resolve_v11_speaker_id("zf_002", is_zh=True, voices=voices) == (4, "zf_002")
     assert resolve_v11_speaker_id("5", is_zh=True, voices=voices) == (5, "zm_009")
-    assert resolve_v11_speaker_id("zf_xiaobei", is_zh=True, voices=voices) == (3, "zf_001")
-    assert resolve_v11_speaker_id("unknown_voice", is_zh=True, voices=voices) == (3, "zf_001")
+    assert resolve_v11_speaker_id("zf_xiaobei", is_zh=True, voices=voices) == (3, "zf_072")
+    assert resolve_v11_speaker_id("unknown_voice", is_zh=True, voices=voices) == (3, "zf_072")
     assert resolve_v11_speaker_id(None, is_zh=False, voices=voices) == (0, "af_maple")
 
 
