@@ -56,8 +56,10 @@ class BorderAppearance:
     tts_muted: bool = False
     tts_history_visible: bool = False
     tts_history: tuple[TtsHistoryEntry, ...] = ()
+    overlay_local_only: bool = False
     key_mute_label: str = "Shift+F8"
     key_history_label: str = "Shift+F9"
+    key_share_label: str = "Ctrl+Shift+F9"
 
 
 def resolve_border_appearance(
@@ -70,6 +72,7 @@ def resolve_border_appearance(
     subtitles_enabled: bool = True,
     key_mute: str = "Shift+F8",
     key_history: str = "Shift+F9",
+    key_share: str = "Ctrl+Shift+F9",
 ) -> BorderAppearance:
     """Map current visual status to screen border color, thickness, two-part pill, and mic meter."""
     mode = str(visual_status.get("mode") or "ready")
@@ -85,6 +88,7 @@ def resolve_border_appearance(
     )
     subtitle_speaking = bool(subtitle and visual_status.get("subtitle_speaking", False))
     tts_muted = bool(visual_status.get("tts_muted", False))
+    overlay_local_only = bool(visual_status.get("overlay_exclude_capture", False))
     tts_history_visible = bool(
         mode != "inactive" and visual_status.get("tts_history_visible", False)
     )
@@ -98,13 +102,15 @@ def resolve_border_appearance(
     kp = _format_hotkey_label(key_pause)
     km = _format_hotkey_label(key_mute)
     kh = _format_hotkey_label(key_history)
+    ksh = _format_hotkey_label(key_share)
     ks = _format_hotkey_label(key_stop)
     ke = _format_hotkey_label(key_exit)
     mute_hint = f"{km} Unmute" if tts_muted else f"{km} Mute"
     hist_hint = f"{kh} Hide Log" if tts_history_visible else f"{kh} Log"
-    all_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {mute_hint} · {hist_hint} · {ks} Stop · {ke} Exit"
-    paused_hints = f"{kp} Resume · {ka} Audio · {kv} Screen · {mute_hint} · {hist_hint} · {ks} Stop · {ke} Exit"
-    queued_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {mute_hint} · {hist_hint} · {ks} Cancel · {ke} Exit"
+    share_hint = f"{ksh} Share" if overlay_local_only else f"{ksh} Hide"
+    all_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {mute_hint} · {hist_hint} · {share_hint} · {ks} Stop · {ke} Exit"
+    paused_hints = f"{kp} Resume · {ka} Audio · {kv} Screen · {mute_hint} · {hist_hint} · {share_hint} · {ks} Stop · {ke} Exit"
+    queued_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {mute_hint} · {hist_hint} · {share_hint} · {ks} Cancel · {ke} Exit"
 
     def _build(
         resolved_mode: str,
@@ -136,8 +142,10 @@ def resolve_border_appearance(
             tts_muted=tts_muted,
             tts_history_visible=tts_history_visible,
             tts_history=tts_history,
+            overlay_local_only=overlay_local_only,
             key_mute_label=km,
             key_history_label=kh,
+            key_share_label=ksh,
         )
 
     if mode == "inactive":
@@ -150,8 +158,10 @@ def resolve_border_appearance(
             hints="",
             badge_bg_hex="",
             tts_muted=tts_muted,
+            overlay_local_only=overlay_local_only,
             key_mute_label=km,
             key_history_label=kh,
+            key_share_label=ksh,
         )
     if mode in ("recording_audio", "recording_video"):
         elapsed = float(visual_status.get("recording_elapsed_sec") or 0.0)
@@ -196,17 +206,23 @@ def resolve_border_appearance(
             badge = "PAUSED"
         if tts_muted:
             badge = f"{badge} · MUTED"
+        if overlay_local_only:
+            badge = f"{badge} · LOCAL ONLY"
         return _build(mode, "#EF4444", "#B91C1C", 7, badge, paused_hints)
     if mode == "steering_queued":
         base = "STEERING QUEUED" if pending_count <= 1 else f"STEERING QUEUED ({pending_count})"
         badge = f"{base} · GUIDE ONLY" if guide_only else base
         if tts_muted:
             badge = f"{badge} · MUTED"
+        if overlay_local_only:
+            badge = f"{badge} · LOCAL ONLY"
         return _build(mode, "#8B5CF6", "#6D28D9", 6, badge, queued_hints)
     if mode == "listening":
         badge = "LISTENING · GUIDE ONLY" if guide_only else "LISTENING"
         if tts_muted:
             badge = f"{badge} · MUTED"
+        if overlay_local_only:
+            badge = f"{badge} · LOCAL ONLY"
         return _build(
             mode,
             "#14B8A6" if guide_only else "#10B981",
@@ -219,6 +235,8 @@ def resolve_border_appearance(
         badge = "STOPPED · GUIDE ONLY" if guide_only else "STOPPED"
         if tts_muted:
             badge = f"{badge} · MUTED"
+        if overlay_local_only:
+            badge = f"{badge} · LOCAL ONLY"
         return _build(
             mode,
             "#14B8A6" if guide_only else "#22C55E",
@@ -244,14 +262,22 @@ def resolve_border_appearance(
             parts.append("GUIDE ONLY")
         if tts_muted:
             parts.append("MUTED")
+        if overlay_local_only:
+            parts.append("LOCAL ONLY")
         if activity:
             parts.append(activity)
         badge = " · ".join(parts)
         if len(badge) > 52:
             badge = badge[:49] + "..."
         return _build(mode, "#F97316", "#C2410C", 6, badge, all_hints)
+    ready_parts = ["READY"]
     if guide_only:
-        badge = "READY · GUIDE ONLY · MUTED" if tts_muted else "READY · GUIDE ONLY"
+        ready_parts.append("GUIDE ONLY")
+    if tts_muted:
+        ready_parts.append("MUTED")
+    if overlay_local_only:
+        ready_parts.append("LOCAL ONLY")
+    badge = " · ".join(ready_parts)
+    if guide_only:
         return _build("ready", "#14B8A6", "#0F766E", 4, badge, all_hints)
-    badge = "READY · MUTED" if tts_muted else "READY"
     return _build("ready", "#22C55E", "#15803D", 4, badge, all_hints)

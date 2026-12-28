@@ -18,6 +18,8 @@ _PATTERNS: dict[str, list[tuple[int, int]]] = {
     "exited": [(523, 70), (392, 70), (262, 130)],
     "tts_muted": [(523, 70), (392, 70)],
     "tts_unmuted": [(660, 70), (880, 70)],
+    "overlay_local": [(587, 65), (440, 75)],
+    "overlay_shared": [(587, 65), (784, 75)],
 }
 
 

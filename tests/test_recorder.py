@@ -268,3 +268,96 @@ def test_recorder_auto_saves_at_max_duration_cap_and_cancels_stale_timers(
     assert len(clips) == 1
     assert "Reached max audio recording duration" in clips[0]["note"]
     assert Path(clips[0]["path"]).exists()
+
+
+def test_recorder_video_acquires_and_releases_capture_shield(tmp_path: Path, monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    from win_computer_use_mcp.config import ComputerUseConfig
+    from win_computer_use_mcp.media import recorder as rec_mod
+    from win_computer_use_mcp.state import SessionState
+
+    events: list[str] = []
+
+    class _FakeShield:
+        def __init__(self) -> None:
+            self.released = 0
+
+        def release(self) -> None:
+            self.released += 1
+            events.append("shield_release")
+
+    shields: list[_FakeShield] = []
+
+    def _fake_acquire() -> _FakeShield:
+        events.append("shield_acquire")
+        sh = _FakeShield()
+        shields.append(sh)
+        return sh
+
+    def _fake_start_audio(session, _config, _state) -> None:
+        session.audio_stream = object()
+        session.audio_frames = 0
+
+    def _fake_cleanup_audio(session) -> None:
+        session.audio_stream = None
+
+    def _fake_start_video(session, _monitor, temp_video: Path, _config) -> None:
+        events.append("video_start")
+        temp_video.write_bytes(b"mp4")
+        proc = MagicMock()
+        proc.returncode = 0
+        session.video_proc = proc
+
+    def _fake_stop_video(_session, *, abort: bool = False) -> None:
+        events.append(f"video_stop:{abort}")
+
+    def _fake_mux(_ffmpeg: str, _vid: Path, _wav: Path | None, out: Path) -> None:
+        events.append("mux")
+        out.write_bytes(b"final")
+
+    monkeypatch.setattr(rec_mod, "acquire_capture_shield_handle", _fake_acquire)
+    monkeypatch.setattr(rec_mod, "start_audio_capture", _fake_start_audio)
+    monkeypatch.setattr(rec_mod, "cleanup_audio_capture", _fake_cleanup_audio)
+    monkeypatch.setattr(rec_mod, "start_video_capture", _fake_start_video)
+    monkeypatch.setattr(rec_mod, "stop_video_capture", _fake_stop_video)
+    monkeypatch.setattr(rec_mod, "mux_video_and_audio", _fake_mux)
+    monkeypatch.setattr(rec_mod, "resolve_monitor", lambda _m: {"left": 0, "top": 0, "width": 1280, "height": 720})
+
+    cfg = ComputerUseConfig(
+        recordings_dir=tmp_path / "recordings",
+        ffmpeg_path="ffmpeg",
+        beeps_enabled=False,
+        min_hold_sec=0.0,
+        max_video_sec=0.0,
+    )
+    state = SessionState()
+    state.activate_session()
+    recorder = rec_mod.MediaRecorder(config=cfg, state=state)
+
+    # 1. Normal stop releases shield AFTER video_stop and BEFORE muxing.
+    assert recorder.start("video") is True
+    assert events == ["shield_acquire", "video_start"]
+    clip = recorder.stop()
+    assert clip is not None
+    assert events == ["shield_acquire", "video_start", "video_stop:False", "shield_release", "mux"]
+    assert shields[-1].released == 1
+
+    # 2. Abort releases shield cleanly.
+    events.clear()
+    assert recorder.start("video") is True
+    recorder.abort()
+    assert events == ["shield_acquire", "video_start", "video_stop:True", "shield_release"]
+    assert shields[-1].released == 1
+
+    # 3. Error in start_video_capture releases shield immediately.
+    events.clear()
+
+    def _boom_video(_session, _monitor, _temp_video: Path, _config) -> None:
+        events.append("video_boom")
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(rec_mod, "start_video_capture", _boom_video)
+    assert recorder.start("video") is False
+    assert events == ["shield_acquire", "video_boom", "shield_release"]
+    assert shields[-1].released == 1

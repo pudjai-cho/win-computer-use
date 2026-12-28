@@ -17,6 +17,7 @@ from PIL import Image
 from ._ps_worker import PersistentPowerShellWorker
 from .dpi import get_display_topology_key
 from .geometry import rect_to_normalized_box, resolve_capture_rect
+from .overlay_capture import capture_shield
 
 _EDGE_PUNCT = string.punctuation
 _QUOTE_TRANS = str.maketrans(
@@ -54,17 +55,18 @@ def _grab_rgb(capture_rect: dict[str, int]) -> Image.Image:
         sct = mss_cls()
         _MSS_LOCAL.sct = sct
         _MSS_LOCAL.topo = topo
-    try:
-        shot = sct.grab(capture_rect)
-    except Exception:
-        with contextlib.suppress(Exception):
-            sct.close()
-        _MSS_LOCAL.sct = None
-        mss_cls = getattr(mss, "MSS", mss.mss)
-        sct = mss_cls()
-        _MSS_LOCAL.sct = sct
-        _MSS_LOCAL.topo = topo
-        shot = sct.grab(capture_rect)
+    with capture_shield():
+        try:
+            shot = sct.grab(capture_rect)
+        except Exception:
+            with contextlib.suppress(Exception):
+                sct.close()
+            _MSS_LOCAL.sct = None
+            mss_cls = getattr(mss, "MSS", mss.mss)
+            sct = mss_cls()
+            _MSS_LOCAL.sct = sct
+            _MSS_LOCAL.topo = topo
+            shot = sct.grab(capture_rect)
     return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
 
 _PS_OCR_LOOP = r"""

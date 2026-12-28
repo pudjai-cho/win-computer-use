@@ -53,6 +53,11 @@ from .dpi import (
     list_monitors,
 )
 from .meter_bar import draw_obs_meter_bar
+from .overlay_capture import (
+    ScreenRect,
+    set_default_exclude_from_capture,
+    update_overlay_rects,
+)
 from .subtitle_bar import (
     compute_subtitle_bar_layout,
     draw_subtitle_bar,
@@ -283,6 +288,7 @@ def _paint_border_and_pill(
         )
 
         edge = gdi32.CreateSolidBrush(colorref)
+        painted_rects: list[ScreenRect] = []
         try:
             if not pill_only_paint:
                 bg = gdi32.CreateSolidBrush(COLOR_KEY_MAGENTA)
@@ -293,12 +299,24 @@ def _paint_border_and_pill(
 
                 b = max(2, app.border_px)
                 for m in phys:
-                    ml, mt = int(m["left"]) - vx, int(m["top"]) - vy
+                    ml_s, mt_s = int(m["left"]), int(m["top"])
+                    ml, mt = ml_s - vx, mt_s - vy
                     mw, mh = int(m["width"]), int(m["height"])
                     user32.FillRect(hdc, ctypes.byref(wintypes.RECT(ml, mt, ml + mw, mt + b)), edge)
                     user32.FillRect(hdc, ctypes.byref(wintypes.RECT(ml, mt + mh - b, ml + mw, mt + mh)), edge)
                     user32.FillRect(hdc, ctypes.byref(wintypes.RECT(ml, mt, ml + b, mt + mh)), edge)
                     user32.FillRect(hdc, ctypes.byref(wintypes.RECT(ml + mw - b, mt, ml + mw, mt + mh)), edge)
+                    painted_rects.extend(
+                        (
+                            (ml_s, mt_s, ml_s + mw, mt_s + b),
+                            (ml_s, mt_s + mh - b, ml_s + mw, mt_s + mh),
+                            (ml_s, mt_s, ml_s + b, mt_s + mh),
+                            (ml_s + mw - b, mt_s, ml_s + mw, mt_s + mh),
+                        )
+                    )
+                painted_rects.append(
+                    (vx + pill_rc.left, vy + pill_rc.top, vx + pill_rc.right, vy + pill_rc.bottom)
+                )
 
             mem_dc = gdi32.CreateCompatibleDC(hdc)
             mem_bmp = gdi32.CreateCompatibleBitmap(hdc, layout.width, layout.height) if mem_dc else 0
@@ -354,6 +372,14 @@ def _paint_border_and_pill(
                     max_text_px=max_text_w,
                 )
                 if card_layout is not None:
+                    painted_rects.append(
+                        (
+                            vx + card_layout.x,
+                            vy + card_layout.y,
+                            vx + card_layout.x + card_layout.width,
+                            vy + card_layout.y + card_layout.height,
+                        )
+                    )
                     card_dc = gdi32.CreateCompatibleDC(hdc)
                     card_bmp = (
                         gdi32.CreateCompatibleBitmap(hdc, card_layout.width, card_layout.height)
@@ -421,6 +447,14 @@ def _paint_border_and_pill(
                     key_mute=app.key_mute_label,
                     key_history=app.key_history_label,
                     measured_heights=measured_heights,
+                )
+                painted_rects.append(
+                    (
+                        vx + hist_layout.x,
+                        vy + hist_layout.y,
+                        vx + hist_layout.x + hist_layout.width,
+                        vy + hist_layout.y + hist_layout.height,
+                    )
                 )
                 hist_dc = gdi32.CreateCompatibleDC(hdc)
                 hist_bmp = (
@@ -495,6 +529,14 @@ def _paint_border_and_pill(
                     measured_text_h=text_h,
                 )
                 if sub_layout is not None:
+                    painted_rects.append(
+                        (
+                            vx + sub_layout.x,
+                            vy + sub_layout.y,
+                            vx + sub_layout.x + sub_layout.width,
+                            vy + sub_layout.y + sub_layout.height,
+                        )
+                    )
                     sub_dc = gdi32.CreateCompatibleDC(hdc)
                     sub_bmp = (
                         gdi32.CreateCompatibleBitmap(hdc, sub_layout.width, sub_layout.height)
@@ -545,6 +587,8 @@ def _paint_border_and_pill(
                         )
         finally:
             gdi32.DeleteObject(edge)
+        if not pill_only_paint:
+            update_overlay_rects(hwnd, painted_rects)
         return pill_rc
     finally:
         user32.EndPaint(hwnd, ctypes.byref(ps))
@@ -584,6 +628,7 @@ class StatusBorderOverlay:
             subtitles_enabled=self.config.subtitles_enabled,
             key_mute=self.config.key_mute,
             key_history=self.config.key_history,
+            key_share=self.config.key_share,
         )
 
     def start(self) -> bool:
@@ -592,6 +637,9 @@ class StatusBorderOverlay:
             return False
         if self.is_running:
             return True
+        set_default_exclude_from_capture(
+            self.state.overlay_exclude_capture, apply_existing=False
+        )
         self._started = False
         self._last_appearance = None
         self._ready.clear()
@@ -726,6 +774,7 @@ class StatusBorderOverlay:
                         and prev.subtitle == nxt.subtitle
                         and prev.subtitle_speaking == nxt.subtitle_speaking
                         and prev.tts_muted == nxt.tts_muted
+                        and prev.overlay_local_only == nxt.overlay_local_only
                         and prev.tts_history_visible == nxt.tts_history_visible
                         and prev.tts_history == nxt.tts_history
                     )
@@ -771,7 +820,7 @@ class StatusBorderOverlay:
             rect=bounds,
             wnd_proc=_wnd_proc,
             timer_ms=250,
-            exclude_from_capture=self.config.border_exclude_capture,
+            exclude_from_capture=None,
             warn_on_affinity_fail=True,
             on_created=_on_created,
             on_ready=self._ready.set,

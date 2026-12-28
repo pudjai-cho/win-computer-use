@@ -21,6 +21,7 @@ from ..win32 import (
     screen_to_normalized,
 )
 from ..win32.geometry import resolve_capture_rect
+from ..win32.overlay_capture import ScreenRect, capture_shield, get_visible_overlay_rects
 
 _MSS_LOCAL = threading.local()
 
@@ -143,14 +144,35 @@ def draw_coordinate_grid(
     return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
 
 
-def grab_thumbnail(
+_OVERLAY_MASK_FALLBACK_RATIO = 0.85
+
+
+def _compute_overlay_mask(
     rect: dict[str, int],
-    size: tuple[int, int] = (160, 90),
-) -> np.ndarray:
-    """Capture a tiny grayscale float32 thumbnail (0..1) via strided NumPy subsampling."""
-    shot = _grab_shot(rect)
+    xs: np.ndarray,
+    ys: np.ndarray,
+    overlay_rects: Sequence[ScreenRect],
+    pad_px: int = 2,
+) -> np.ndarray | None:
+    if not overlay_rects or xs.size == 0 or ys.size == 0:
+        return None
+    sx = rect["left"] + xs
+    sy = rect["top"] + ys
+    mask = np.zeros((ys.size, xs.size), dtype=bool)
+    for left, top, right, bottom in overlay_rects:
+        xh = (sx >= (left - pad_px)) & (sx < (right + pad_px))
+        yh = (sy >= (top - pad_px)) & (sy < (bottom + pad_px))
+        if np.any(xh) and np.any(yh):
+            mask |= np.outer(yh, xh)
+    return mask if np.any(mask) else None
+
+
+def _shot_to_gray(
+    shot: Any,
+    out_w: int,
+    out_h: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     arr = np.frombuffer(shot.bgra, dtype=np.uint8).reshape(shot.height, shot.width, 4)
-    out_w, out_h = max(1, int(size[0])), max(1, int(size[1]))
     ys = np.linspace(0, shot.height - 1, out_h, dtype=np.intp)
     xs = np.linspace(0, shot.width - 1, out_w, dtype=np.intp)
     sub = arr[np.ix_(ys, xs)]
@@ -159,14 +181,51 @@ def grab_thumbnail(
         + 0.587 * sub[:, :, 1].astype(np.float32)
         + 0.299 * sub[:, :, 2].astype(np.float32)
     ) / 255.0
+    return gray, xs, ys
+
+
+def grab_thumbnail(
+    rect: dict[str, int],
+    size: tuple[int, int] = (160, 90),
+) -> np.ndarray:
+    """Capture a tiny grayscale float32 thumbnail (0..1), masking visible overlay rects as NaN."""
+    out_w, out_h = max(1, int(size[0])), max(1, int(size[1]))
+    rects_before = get_visible_overlay_rects()
+    if rects_before:
+        xs_est = np.linspace(0, max(0, int(rect["width"]) - 1), out_w, dtype=np.intp)
+        ys_est = np.linspace(0, max(0, int(rect["height"]) - 1), out_h, dtype=np.intp)
+        pre_mask = _compute_overlay_mask(rect, xs_est, ys_est, rects_before)
+        if pre_mask is not None and float(np.mean(pre_mask)) >= _OVERLAY_MASK_FALLBACK_RATIO:
+            with capture_shield():
+                shot = _grab_shot(rect)
+            gray, _, _ = _shot_to_gray(shot, out_w, out_h)
+            return gray
+
+    shot = _grab_shot(rect)
+    gray, xs, ys = _shot_to_gray(shot, out_w, out_h)
+    rects_after = get_visible_overlay_rects()
+    all_rects = (*rects_before, *rects_after) if (rects_before or rects_after) else ()
+    if all_rects:
+        mask = _compute_overlay_mask(rect, xs, ys, all_rects)
+        if mask is not None:
+            if float(np.mean(mask)) >= _OVERLAY_MASK_FALLBACK_RATIO:
+                with capture_shield():
+                    shot = _grab_shot(rect)
+                gray, _, _ = _shot_to_gray(shot, out_w, out_h)
+                return gray
+            gray[mask] = np.nan
     return gray
 
 
 def thumbnail_diff(a: np.ndarray, b: np.ndarray) -> float:
-    """Return mean absolute difference in [0.0, 1.0] between two thumbnails."""
+    """Return mean absolute difference in [0.0, 1.0] between two thumbnails (ignoring NaN masks)."""
     if a.shape != b.shape or a.size == 0:
         return 1.0
-    return float(np.mean(np.abs(a - b)))
+    diff = np.abs(a - b)
+    valid = ~np.isnan(diff)
+    if not np.any(valid):
+        return 0.0
+    return float(np.mean(diff[valid]))
 
 
 def capture_screenshot(
@@ -185,7 +244,8 @@ def capture_screenshot(
     )
 
     cx, cy = get_cursor_pos()
-    shot = _grab_shot(capture_rect)
+    with capture_shield():
+        shot = _grab_shot(capture_rect)
     img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
 
     if draw_cursor:

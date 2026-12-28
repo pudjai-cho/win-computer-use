@@ -1,4 +1,4 @@
-"""Configurable Win32 WH_KEYBOARD_LL global hotkey daemon (F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10)."""
+"""Configurable Win32 WH_KEYBOARD_LL global hotkey daemon (F8/F9/F10/Shift+F8/Shift+F9/Ctrl+Shift+F9/Shift+F10/Ctrl+Shift+F10)."""
 
 from __future__ import annotations
 
@@ -129,6 +129,7 @@ class HotkeyManager:
         on_exit: Callable[[], None] | None = None,
         on_record_start: Callable[[], None] | None = None,
         on_mute_toggle: Callable[[bool], None] | None = None,
+        on_share_toggle: Callable[[bool], None] | None = None,
     ) -> None:
         self.recorder = recorder
         self.state = state
@@ -137,6 +138,7 @@ class HotkeyManager:
         self._on_exit = on_exit
         self._on_record_start = on_record_start
         self._on_mute_toggle = on_mute_toggle
+        self._on_share_toggle = on_share_toggle
 
         self.spec_audio = parse_hotkey_spec(config.key_audio, 0x77)  # F8
         self.spec_video = parse_hotkey_spec(config.key_video, 0x78)  # F9
@@ -151,6 +153,9 @@ class HotkeyManager:
         self.spec_history = parse_hotkey_spec(
             config.key_history, 0x78, frozenset({"shift"})
         )  # Shift+F9
+        self.spec_share = parse_hotkey_spec(
+            config.key_share, 0x78, frozenset({"ctrl", "shift"})
+        )  # Ctrl+Shift+F9
 
         self.vk_audio = self.spec_audio.vk
         self.vk_video = self.spec_video.vk
@@ -159,8 +164,9 @@ class HotkeyManager:
         self.vk_exit = self.spec_exit.vk
         self.vk_mute = self.spec_mute.vk
         self.vk_history = self.spec_history.vk
+        self.vk_share = self.spec_share.vk
 
-        # Sort most-specific modifier combos first so Ctrl+Shift+F10 > Shift+F10 > F10.
+        # Sort most-specific modifier combos first so Ctrl+Shift+F9/F10 > Shift+F9/F10 > F9/F10.
         self._bindings: list[tuple[str, HotkeySpec]] = sorted(
             [
                 ("audio", self.spec_audio),
@@ -170,6 +176,7 @@ class HotkeyManager:
                 ("exit", self.spec_exit),
                 ("mute", self.spec_mute),
                 ("history", self.spec_history),
+                ("share", self.spec_share),
             ],
             key=lambda item: len(item[1].modifiers),
             reverse=True,
@@ -319,6 +326,22 @@ class HotkeyManager:
                 visible,
                 self.config.key_history.upper(),
             )
+        elif action == "share" and event == "down":
+            local_only = self.state.toggle_overlay_exclude_capture()
+            if self._on_share_toggle is not None:
+                try:
+                    self._on_share_toggle(local_only)
+                except Exception:
+                    logger.debug("on_share_toggle callback failed", exc_info=True)
+            play_beep(
+                "overlay_local" if local_only else "overlay_shared",
+                self.config.beeps_enabled,
+            )
+            logger.info(
+                "WinComputerUse overlay_exclude_capture=%s (%s)",
+                local_only,
+                self.config.key_share.upper(),
+            )
 
     def _handle_hook_key(
         self,
@@ -430,13 +453,14 @@ class HotkeyManager:
             self._ready.set()
             return
         logger.info(
-            "Global hotkeys registered (%s mode): %s=audio, %s=video+audio, %s=pause/resume, %s=mute_tts, %s=tts_history, %s=stop/cancel, %s=exit",
+            "Global hotkeys registered (%s mode): %s=audio, %s=video+audio, %s=pause/resume, %s=mute_tts, %s=tts_history, %s=overlay_share, %s=stop/cancel, %s=exit",
             self.config.recording_mode,
             self.config.key_audio.upper(),
             self.config.key_video.upper(),
             self.config.key_pause.upper(),
             self.config.key_mute.upper(),
             self.config.key_history.upper(),
+            self.config.key_share.upper(),
             self.config.key_stop.upper(),
             self.config.key_exit.upper(),
         )

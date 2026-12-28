@@ -96,6 +96,8 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
         assert status_data["subtitles_enabled"] is True
         assert status_data["tts_muted"] is False
         assert status_data["tts_history_visible"] is False
+        assert status_data["border_overlay"]["exclude_from_capture"] is False
+        assert status_data["overlay_exclude_capture"] is False
         assert "active_backend" in status_data["tts"]
         assert "muted" in status_data["tts"]
         assert "model_ready" in status_data["tts"]
@@ -103,6 +105,7 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
         assert "F8" in status_data["hotkeys"]["bindings"]
         assert "SHIFT+F8" in status_data["hotkeys"]["bindings"]
         assert "SHIFT+F9" in status_data["hotkeys"]["bindings"]
+        assert "CTRL+SHIFT+F9" in status_data["hotkeys"]["bindings"]
         assert "SHIFT+F10" in status_data["hotkeys"]["bindings"]
         assert "CTRL+SHIFT+F10" in status_data["hotkeys"]["bindings"]
         assert status_data["hotkeys"]["recording_mode"] == "toggle"

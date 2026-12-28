@@ -16,7 +16,13 @@ from .media import HotkeyManager, MediaRecorder, WindowsTTS
 from .state import SessionState
 from .tools import register_all_tools
 from .tts_history import estimate_muted_subtitle_sec
-from .win32 import HighlightManager, StatusBorderOverlay, WindowsOCR, WindowsUIA
+from .win32 import (
+    HighlightManager,
+    StatusBorderOverlay,
+    WindowsOCR,
+    WindowsUIA,
+    set_default_exclude_from_capture,
+)
 
 # Never write logs to stdout; MCP stdio framing owns stdout.
 logging.basicConfig(
@@ -30,7 +36,8 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
     config = ComputerUseConfig.from_env()
-    state = SessionState()
+    set_default_exclude_from_capture(config.border_exclude_capture, apply_existing=False)
+    state = SessionState(overlay_exclude_capture=config.border_exclude_capture)
     recorder = MediaRecorder(config=config, state=state)
     app_ref: list[AppContext] = []
 
@@ -75,6 +82,9 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
     def _on_mute_toggle(muted: bool) -> None:
         tts.set_muted(muted)
 
+    def _on_share_toggle(local_only: bool) -> None:
+        set_default_exclude_from_capture(local_only, apply_existing=True)
+
     hotkeys = HotkeyManager(
         recorder=recorder,
         state=state,
@@ -83,6 +93,7 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
         on_exit=_on_exit_hotkey,
         on_record_start=_cancel_speech,
         on_mute_toggle=_on_mute_toggle,
+        on_share_toggle=_on_share_toggle,
     )
     uia = WindowsUIA()
     ocr = WindowsOCR()

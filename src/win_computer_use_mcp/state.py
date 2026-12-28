@@ -59,6 +59,7 @@ class SessionState:
         self,
         max_recent: int = 20,
         max_tts_history: int = MAX_TTS_HISTORY,
+        overlay_exclude_capture: bool = False,
     ) -> None:
         self._cond = threading.Condition()
         self.paused: bool = False
@@ -84,6 +85,7 @@ class SessionState:
         self._subtitle_expires_at: float = 0.0
         self.tts_muted: bool = False
         self.tts_history_visible: bool = False
+        self.overlay_exclude_capture: bool = bool(overlay_exclude_capture)
         self._tts_history_seq: int = 0
         self._tts_history: deque[TtsHistoryEntry] = deque(
             maxlen=max(1, int(max_tts_history))
@@ -560,6 +562,28 @@ class SessionState:
             self._notify_listeners(listeners)
         return new_val
 
+    def toggle_overlay_exclude_capture(self) -> bool:
+        """Toggle overlays between shareable (False) and local-only capture-excluded (True)."""
+        with self._cond:
+            self.overlay_exclude_capture = not self.overlay_exclude_capture
+            exclude = self.overlay_exclude_capture
+            self.last_activity_at = time.monotonic()
+            listeners = self._snapshot_listeners_locked()
+        self._notify_listeners(listeners)
+        return exclude
+
+    def set_overlay_exclude_capture(self, exclude: bool) -> bool:
+        """Explicitly set overlay capture exclusion state and notify listeners if changed."""
+        new_val = bool(exclude)
+        with self._cond:
+            changed = self.overlay_exclude_capture != new_val
+            self.overlay_exclude_capture = new_val
+            self.last_activity_at = time.monotonic()
+            listeners = self._snapshot_listeners_locked() if changed else []
+        if changed:
+            self._notify_listeners(listeners)
+        return new_val
+
     def record_tts_history(
         self,
         text: str,
@@ -640,6 +664,7 @@ class SessionState:
                 "subtitle": "",
                 "subtitle_speaking": False,
                 "tts_muted": self.tts_muted,
+                "overlay_exclude_capture": self.overlay_exclude_capture,
                 "tts_history_visible": False,
                 "tts_history": [],
             }
@@ -691,6 +716,7 @@ class SessionState:
             "subtitle": self._subtitle_text,
             "subtitle_speaking": bool(self._subtitle_text and self._subtitle_speaking),
             "tts_muted": self.tts_muted,
+            "overlay_exclude_capture": self.overlay_exclude_capture,
             "tts_history_visible": self.tts_history_visible,
             "tts_history": (
                 [entry.to_dict() for entry in self._tts_history]
@@ -782,6 +808,7 @@ class SessionState:
                 "session_active": self.session_active,
                 "visual_mode": self._visual_status_locked()["mode"],
                 "tts_muted": self.tts_muted,
+                "overlay_exclude_capture": self.overlay_exclude_capture,
                 "tts_history_visible": self.tts_history_visible,
                 "tts_history_count": len(self._tts_history),
                 "last_error": self.last_error,

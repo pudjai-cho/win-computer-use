@@ -18,6 +18,7 @@ import sounddevice as sd
 from ..config import ComputerUseConfig
 from ..state import GuidanceClip, SessionState, utc_now_iso
 from ..win32 import resolve_monitor
+from ..win32.overlay_capture import CaptureShieldHandle, acquire_capture_shield_handle
 from .audio import (
     cleanup_audio_capture,
     compute_audio_stats,
@@ -81,6 +82,7 @@ class _ActiveSession:
         self.video_error: str | None = None
         self.max_timer: threading.Timer | None = None
         self.auto_stopped_reason: str | None = None
+        self.capture_shield: CaptureShieldHandle | None = None
 
 
 class MediaRecorder:
@@ -136,6 +138,14 @@ class MediaRecorder:
             with contextlib.suppress(OSError):
                 path.unlink(missing_ok=True)
 
+    @staticmethod
+    def _release_capture_shield(session: _ActiveSession) -> None:
+        shield = session.capture_shield
+        session.capture_shield = None
+        if shield is not None:
+            with contextlib.suppress(Exception):
+                shield.release()
+
     def start(self, mode: Literal["audio", "video"]) -> bool:
         with self._lock:
             if self._active is not None or not self.state.begin_recording(mode):
@@ -175,10 +185,12 @@ class MediaRecorder:
 
             if mode == "video" and monitor is not None and temp_video is not None:
                 try:
+                    session.capture_shield = acquire_capture_shield_handle()
                     start_video_capture(session, monitor, temp_video, self.config)
                 except Exception as exc:
                     logger.error("Video start failed: %s", exc)
                     session.stop_event.set()
+                    self._release_capture_shield(session)
                     cleanup_audio_capture(session)
                     self._safe_unlink(temp_wav)
                     self._safe_unlink(temp_video)
@@ -275,6 +287,7 @@ class MediaRecorder:
         try:
             cleanup_audio_capture(session)
             stop_video_capture(session, abort=False)
+            self._release_capture_shield(session)
 
             if duration < self.config.min_hold_sec:
                 self._safe_unlink(session.temp_wav)
@@ -292,6 +305,7 @@ class MediaRecorder:
             play_beep("error", self.config.beeps_enabled)
             return None
         finally:
+            self._release_capture_shield(session)
             with self._lock:
                 if self._encoding is session:
                     self._encoding = None
@@ -306,8 +320,11 @@ class MediaRecorder:
         if session is None:
             return
         session.stop_event.set()
-        cleanup_audio_capture(session)
-        stop_video_capture(session, abort=True)
+        try:
+            cleanup_audio_capture(session)
+            stop_video_capture(session, abort=True)
+        finally:
+            self._release_capture_shield(session)
         self._safe_unlink(session.temp_wav)
         self._safe_unlink(session.temp_video)
         self.state.finish_recording(None)

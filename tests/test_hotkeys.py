@@ -21,10 +21,12 @@ def _make_manager(
     key_exit: str = "ctrl+shift+f10",
     key_mute: str = "shift+f8",
     key_history: str = "shift+f9",
+    key_share: str = "ctrl+shift+f9",
     on_stop=None,
     on_exit=None,
     on_record_start=None,
     on_mute_toggle=None,
+    on_share_toggle=None,
 ) -> tuple[HotkeyManager, MagicMock, SessionState]:
     rec_dir = tmp_path / "recordings"
     rec_dir.mkdir(parents=True, exist_ok=True)
@@ -41,6 +43,7 @@ def _make_manager(
         key_exit=key_exit,
         key_mute=key_mute,
         key_history=key_history,
+        key_share=key_share,
         recording_mode=recording_mode,
     )
     state = SessionState()
@@ -54,6 +57,7 @@ def _make_manager(
         on_exit=on_exit,
         on_record_start=on_record_start,
         on_mute_toggle=on_mute_toggle,
+        on_share_toggle=on_share_toggle,
     )
     return mgr, recorder, state
 
@@ -79,6 +83,7 @@ def test_match_binding_disambiguates_modifiers_and_custom_stop(tmp_path: Path) -
     assert mgr._match_binding(0x77, frozenset({"ctrl"})) is None
     assert mgr._match_binding(0x78, frozenset()) == "video"
     assert mgr._match_binding(0x78, frozenset({"shift"})) == "history"
+    assert mgr._match_binding(0x78, frozenset({"ctrl", "shift"})) == "share"
 
     mgr_f12, _rec2, _state2 = _make_manager(
         tmp_path, key_stop="f12", key_mute="f7", key_history="shift+f7"
@@ -376,3 +381,23 @@ def test_mute_and_history_hotkeys_toggle_state_and_callback(tmp_path: Path) -> N
     assert state.tts_history_visible is True
     mgr._handle_command("down", "history")
     assert state.tts_history_visible is False
+
+
+def test_share_hotkey_toggles_state_and_callback(tmp_path: Path) -> None:
+    share_calls: list[bool] = []
+    mgr, recorder, state = _make_manager(
+        tmp_path,
+        on_share_toggle=lambda local_only: share_calls.append(local_only),
+    )
+
+    assert mgr.should_intercept_action("share") is True
+    assert state.overlay_exclude_capture is False
+
+    mgr._handle_command("down", "share")
+    assert state.overlay_exclude_capture is True
+    assert share_calls == [True]
+    recorder.start.assert_not_called()
+
+    mgr._handle_command("down", "share")
+    assert state.overlay_exclude_capture is False
+    assert share_calls == [True, False]

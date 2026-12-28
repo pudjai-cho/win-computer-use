@@ -2,7 +2,7 @@
   "name": "win-computer-use",
   "displayName": "Win Computer Use",
   "version": "0.2.0",
-  "description": "Windows 11 real-time computer-use MCP server with toggle F8 audio (.mp3) and F9 screen+audio (.mp4) steering, Shift+F8 TTS mute, Shift+F9 TTS speech history overlay, offline WinRT OCR, deep UIA, live mic meter border, guide-only mode, offline Kokoro ONNX neural TTS with subtitle overlay, and managed highlight overlays.",
+  "description": "Windows 11 real-time computer-use MCP server with toggle F8 audio (.mp3) and F9 screen+audio (.mp4) steering, Shift+F8 TTS mute, Shift+F9 TTS speech history overlay, Ctrl+Shift+F9 screen-share overlay toggle (with AI capture shield), offline WinRT OCR, deep UIA, live mic meter border, guide-only mode, offline Kokoro ONNX neural TTS with subtitle overlay, and managed highlight overlays.",
   "keywords": [
     "computer-use",
     "windows",

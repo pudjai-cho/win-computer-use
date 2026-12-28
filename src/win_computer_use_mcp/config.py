@@ -87,12 +87,13 @@ class ComputerUseConfig:
     key_exit: str = "ctrl+shift+f10"
     key_mute: str = "shift+f8"
     key_history: str = "shift+f9"
+    key_share: str = "ctrl+shift+f9"
     recording_mode: str = "toggle"
     auto_delete_after_read: bool = True
     auto_delete_grace_sec: float = 10.0
     auto_delete_delivered_ttl_sec: float = 45.0
     border_enabled: bool = True
-    border_exclude_capture: bool = True
+    border_exclude_capture: bool = False
     subtitles_enabled: bool = True
     subtitle_linger_sec: float = 2.0
     click_feedback: bool = True
@@ -172,6 +173,7 @@ class ComputerUseConfig:
             key_exit=(os.environ.get("WIN_COMPUTER_USE_KEY_EXIT") or "ctrl+shift+f10").strip().lower(),
             key_mute=(os.environ.get("WIN_COMPUTER_USE_KEY_MUTE") or "shift+f8").strip().lower(),
             key_history=(os.environ.get("WIN_COMPUTER_USE_KEY_HISTORY") or "shift+f9").strip().lower(),
+            key_share=(os.environ.get("WIN_COMPUTER_USE_KEY_SHARE") or "ctrl+shift+f9").strip().lower(),
             recording_mode=recording_mode,
             auto_delete_after_read=_parse_bool(
                 os.environ.get("WIN_COMPUTER_USE_AUTO_DELETE_AFTER_READ"), True
@@ -184,7 +186,7 @@ class ComputerUseConfig:
             ),
             border_enabled=_parse_bool(os.environ.get("WIN_COMPUTER_USE_BORDER_OVERLAY"), True),
             border_exclude_capture=_parse_bool(
-                os.environ.get("WIN_COMPUTER_USE_BORDER_EXCLUDE_CAPTURE"), True
+                os.environ.get("WIN_COMPUTER_USE_BORDER_EXCLUDE_CAPTURE"), False
             ),
             subtitles_enabled=_parse_bool(
                 os.environ.get("WIN_COMPUTER_USE_SUBTITLES"), True

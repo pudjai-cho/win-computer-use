@@ -62,7 +62,7 @@ class HighlightManager:
         color: str = "#FF3B30",
         duration_ms: int = 2500,
         replace: bool = True,
-        exclude_from_capture: bool = True,
+        exclude_from_capture: bool | None = None,
         wait: bool = False,
     ) -> bool:
         """Show a click-through highlight box (optionally replacing previous highlights)."""
@@ -172,6 +172,7 @@ class HighlightManager:
                 wnd_proc=_wnd_proc,
                 timer_ms=dur,
                 exclude_from_capture=exclude_from_capture,
+                initial_rects=((win_x, win_y, win_x + win_w, win_y + win_h),),
                 on_created=_on_created,
                 on_ready=ready.set,
                 on_cleanup=_on_cleanup,
@@ -194,8 +195,9 @@ def show_click_pulse(
     py: int,
     button: str = "left",
     duration_ms: int = 280,
+    exclude_from_capture: bool | None = None,
 ) -> bool:
-    """Show a brief click-through concentric ring pulse at `(px, py)` (excluded from capture)."""
+    """Show a brief click-through concentric ring pulse at `(px, py)` (follows capture policy)."""
     if sys.platform != "win32":
         return False
     color_map = {"left": "#F97316", "right": "#0EA5E9", "middle": "#10B981"}
@@ -244,7 +246,8 @@ def show_click_pulse(
             rect=(win_x, win_y, size, size),
             wnd_proc=_wnd_proc,
             timer_ms=dur,
-            exclude_from_capture=True,
+            exclude_from_capture=exclude_from_capture,
+            initial_rects=((win_x, win_y, win_x + size, win_y + size),),
         )
 
     threading.Thread(target=_run, daemon=True, name="wcu-click-pulse").start()
@@ -264,7 +267,7 @@ def show_highlight(
     duration_ms: int = 2500,
     wait: bool = False,
     replace: bool = True,
-    exclude_from_capture: bool = True,
+    exclude_from_capture: bool | None = None,
 ) -> bool:
     """Convenience wrapper around the default `HighlightManager`."""
     return _DEFAULT_HIGHLIGHTS.show(

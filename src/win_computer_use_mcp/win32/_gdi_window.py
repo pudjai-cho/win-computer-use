@@ -6,8 +6,14 @@ import contextlib
 import ctypes
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from ctypes import wintypes
+
+from .overlay_capture import (
+    ScreenRect,
+    register_overlay,
+    unregister_overlay,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +32,6 @@ OVERLAY_EX_STYLE = (
     | WS_EX_NOACTIVATE
 )
 LWA_COLORKEY = 0x00000001
-WDA_EXCLUDEFROMCAPTURE = 0x00000011
 
 WM_CLOSE = 0x0010
 WM_DESTROY = 0x0002
@@ -294,7 +299,8 @@ def run_layered_overlay_window(
     rect: tuple[int, int, int, int],
     wnd_proc: Callable[[int, int, int, int], int],
     timer_ms: int,
-    exclude_from_capture: bool = True,
+    exclude_from_capture: bool | None = None,
+    initial_rects: Sequence[ScreenRect] = (),
     warn_on_affinity_fail: bool = False,
     on_created: Callable[[int], bool] | None = None,
     on_ready: Callable[[], None] | None = None,
@@ -314,7 +320,7 @@ def run_layered_overlay_window(
         OVERLAY_EX_STYLE,
         class_name,
         title,
-        WS_POPUP | WS_VISIBLE,
+        WS_POPUP,
         x, y, w, h,
         None, None, hinst, None,
     )
@@ -331,10 +337,12 @@ def run_layered_overlay_window(
             user32.DestroyWindow(hwnd)
             return False
         user32.SetLayeredWindowAttributes(hwnd, COLOR_KEY_MAGENTA, 0, LWA_COLORKEY)
-        if exclude_from_capture:
-            ok = user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
-            if not ok and warn_on_affinity_fail:
-                logger.warning("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) unsupported/failed")
+        register_overlay(
+            hwnd_int,
+            base_exclude=exclude_from_capture,
+            rects=initial_rects,
+            warn_on_fail=warn_on_affinity_fail,
+        )
         user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
         user32.UpdateWindow(hwnd)
         user32.SetTimer(hwnd, 1, timer_ms, None)
@@ -347,6 +355,7 @@ def run_layered_overlay_window(
             user32.DispatchMessageW(ctypes.byref(msg))
         return True
     finally:
+        unregister_overlay(hwnd_int)
         if on_cleanup is not None:
             on_cleanup()
         with contextlib.suppress(Exception):

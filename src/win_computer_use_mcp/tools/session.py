@@ -58,7 +58,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         guide_only: bool = False,
         task: str = "",
     ) -> str:
-        """Start a live session (show border overlay and enable F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10). Pass `guide_only=True` to block mutating actions or `task` to pin a persistent status label (e.g. 'Opening Firefox')."""
+        """Start a live session (show border overlay and enable F8/F9/F10/Shift+F8/Shift+F9/Ctrl+Shift+F9/Shift+F10/Ctrl+Shift+F10). Pass `guide_only=True` to block mutating actions or `task` to pin a persistent status label (e.g. 'Opening Firefox')."""
         app = get_app(ctx)
         newly_started = ensure_session_active(
             app,
@@ -75,6 +75,7 @@ def register_session_tools(mcp: MCPServer) -> None:
             "border_overlay": {
                 "enabled": app.config.border_enabled,
                 "running": bool(app.border and app.border.is_running),
+                "exclude_from_capture": app.state.overlay_exclude_capture,
             },
             "hotkeys": {
                 "enabled": not app.config.disable_hotkeys,
@@ -87,7 +88,7 @@ def register_session_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(annotations=SESSION_CONTROL_ANNOTATIONS)
     def stop_session(ctx: Context) -> str:
-        """End the live session: hide border overlay and highlights, release F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10, and clean read clips."""
+        """End the live session: hide border overlay and highlights, release F8/F9/F10/Shift+F8/Shift+F9/Ctrl+Shift+F9/Shift+F10/Ctrl+Shift+F10, and clean read clips."""
         app = get_app(ctx)
         result = stop_session_ctrl(app, cleanup_clips=True)
         return json_response(result)
@@ -233,6 +234,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         kp = app.config.key_pause.upper()
         km = app.config.key_mute.upper()
         kh = app.config.key_history.upper()
+        ksh = app.config.key_share.upper()
         ks = app.config.key_stop.upper()
         ke = app.config.key_exit.upper()
         is_toggle = app.config.recording_mode == "toggle"
@@ -249,8 +251,9 @@ def register_session_tools(mcp: MCPServer) -> None:
             "border_overlay": {
                 "enabled": app.config.border_enabled,
                 "running": bool(app.border and app.border.is_running),
-                "exclude_from_capture": app.config.border_exclude_capture,
+                "exclude_from_capture": app.state.overlay_exclude_capture,
             },
+            "overlay_exclude_capture": app.state.overlay_exclude_capture,
             "subtitles_enabled": app.config.subtitles_enabled,
             "tts_muted": app.state.tts_muted,
             "tts_history_visible": app.state.tts_history_visible,
@@ -267,6 +270,7 @@ def register_session_tools(mcp: MCPServer) -> None:
                     kp: "tap to pause / resume agent input",
                     km: "tap to mute / unmute TTS audio (keeps subtitles visible)",
                     kh: "tap to toggle on-screen TTS speech history overlay",
+                    ksh: "tap to toggle overlays between screen-share visible (AI-shielded) and local-only hidden",
                     ks: "tap to cancel current task and wait for new recording",
                     ke: "tap to end the session completely (hide border, release hotkeys, stop agent)",
                 },
@@ -338,7 +342,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         monitor: str = "active",
         replace: bool = True,
         clear: bool = False,
-        exclude_from_capture: bool = True,
+        exclude_from_capture: bool | None = None,
     ) -> str:
         """Show a managed click-through highlight box (`x,y,width,height` or `box=[x,y,w,h]`, optional `centered`), or `clear=True` to dismiss."""
         app = get_app(ctx)
@@ -391,7 +395,11 @@ def register_session_tools(mcp: MCPServer) -> None:
             "label": label,
             "duration_ms": duration_ms,
             "replace": replace,
-            "exclude_from_capture": exclude_from_capture,
+            "exclude_from_capture": (
+                app.state.overlay_exclude_capture
+                if exclude_from_capture is None
+                else bool(exclude_from_capture)
+            ),
         }
         cleanup_and_attach_pending(payload, app)
         return json_response(payload)
