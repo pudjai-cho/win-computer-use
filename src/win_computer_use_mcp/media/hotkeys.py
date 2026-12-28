@@ -1,4 +1,4 @@
-"""Configurable Win32 WH_KEYBOARD_LL global hotkey daemon (F8/F9/F10/Shift+F10/Ctrl+Shift+F10)."""
+"""Configurable Win32 WH_KEYBOARD_LL global hotkey daemon (F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10)."""
 
 from __future__ import annotations
 

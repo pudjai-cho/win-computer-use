@@ -58,7 +58,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         guide_only: bool = False,
         task: str = "",
     ) -> str:
-        """Start a live session (show border overlay and enable F8/F9/F10/Shift+F10/Ctrl+Shift+F10). Pass `guide_only=True` to block mutating actions or `task` to pin a persistent status label (e.g. 'Opening Firefox')."""
+        """Start a live session (show border overlay and enable F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10). Pass `guide_only=True` to block mutating actions or `task` to pin a persistent status label (e.g. 'Opening Firefox')."""
         app = get_app(ctx)
         newly_started = ensure_session_active(
             app,
@@ -87,7 +87,7 @@ def register_session_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(annotations=SESSION_CONTROL_ANNOTATIONS)
     def stop_session(ctx: Context) -> str:
-        """End the live session: hide border overlay and highlights, release F8/F9/F10/Shift+F10/Ctrl+Shift+F10, and clean read clips."""
+        """End the live session: hide border overlay and highlights, release F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10, and clean read clips."""
         app = get_app(ctx)
         result = stop_session_ctrl(app, cleanup_clips=True)
         return json_response(result)

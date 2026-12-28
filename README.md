@@ -14,7 +14,7 @@ Every recording tracks peak/RMS dBFS levels, shows a live elapsed timer + OBS-st
 
 ## Screen Border Status Overlay (Active Only During a Session)
 
-On Antigravity boot, `win-computer-use` stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` are **not** hooked until a session starts (`start_session` or any active desktop/steering tool). After finishing a live desktop task, the agent stays in green `LISTENING` mode (`wait_for_guidance`, keeping the crossed-off top-right task checklist visible) so you can give follow-up instructions without restarting. Calling `stop_session()` / `set_status("off")`, pressing `Ctrl+Shift+F10`, or timing out in `wait_for_guidance` (2 minutes by default) hides the border, clears highlights and checklist, and releases the hotkeys. The idle watchdog never auto-stops while tasks/subtasks are unfinished, while `PAUSED` (`F10`), or while `F8`/`F9` clips are queued; it auto-stops after 90 seconds only when finished/ready/stopped (with a 30-minute safety cap when working with no tasks set).
+On Antigravity boot, `win-computer-use` stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10`/`Shift+F8`/`Shift+F9`/`Shift+F10`/`Ctrl+Shift+F10` are **not** hooked until a session starts (`start_session` or any active desktop/steering tool). After finishing a live desktop task, the agent stays in green `LISTENING` mode (`wait_for_guidance`, keeping the crossed-off top-right task checklist visible) so you can give follow-up instructions without restarting. Calling `stop_session()` / `set_status("off")`, pressing `Ctrl+Shift+F10`, or timing out in `wait_for_guidance` (2 minutes by default) hides the border, clears highlights and checklist, and releases the hotkeys. The idle watchdog never auto-stops while tasks/subtasks are unfinished, while `PAUSED` (`F10`), or while `F8`/`F9` clips are queued; it auto-stops after 90 seconds only when finished/ready/stopped (with a 30-minute safety cap when working with no tasks set).
 
 While active, the click-through screen border + two-part top-center pill (**bold state badge** on the left + dark-slate **active hotkey hints tray** on the right) + optional **top-right task checklist card** (showing each task with `▸` active highlight, dimmed strikethrough for finished steps, compact `done/total` subtask counters, and auto-expanded nested subtasks for the active task) + toggleable **top-left TTS history HUD card** (`Shift+F9`, showing recent timestamped utterances including `[M]` muted entries) + **bottom-center TTS subtitle bar** (anchored above the taskbar, shown immediately on `speak()` and lingering briefly after playback finishes; stays visible for a reading delay when TTS is muted) displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
 
@@ -36,17 +36,17 @@ While active, the click-through screen border + two-part top-center pill (**bold
 | `ocr_screen` | Offline Windows 11 WinRT OCR on screen/window/region returning normalized `0..1000` line boxes or tight `query` word-span matches |
 | `mouse_action` | `move`, `click`, `double_click`, `right_click`, `middle_click`, `drag`, `drag_path`, `move_path` (`spline`, `polyline`, `bezier`, `arc` curves), `scroll` (V+H, `modifiers`, move-settle + click dwell, click pulse ring, settled `detect_change`, `screenshot_after`, optional `grid`) |
 | `keyboard_action` | `type` (Unicode), `press` (`repeat` 1..50), `hotkey` (scan codes + pacing; supports `ctrl+-`, `ctrl++`); optional `screenshot_after` and `grid` |
-| `window_action` | `list` (with `process_name`/`class_name`, shell/overlay noise filtered), `focus`, `minimize`, `maximize`, `restore`, `close` (match by `title`, `process`, or `hwnd`; optional `screenshot_after` and `grid`) |
+| `window_action` | `list` (with `process_name`/`class_name`/`is_elevated`, shell/overlay noise filtered), `focus` (verifies foreground window and flags UIPI-blocked elevated windows), `minimize`, `maximize`, `restore`, `close` (match by `title`, `process`, or `hwnd`; optional `screenshot_after` and `grid`) |
 | `clipboard_action` | `get` (read exact copied context), `set`, `paste` (set + `Ctrl+V`, or `Ctrl+V` current clipboard when `text` is empty) |
 | `open_target` | Launch apps, folders, files, or URLs directly via ShellExecute |
 | `inspect_ui` | Wrapper-aware deep Windows UI Automation (`0..1000` boxes, `query` filter, balanced `Document`/chrome BFS, `uia_sparse` & 0-match OCR hints) |
 | `wait_for_change` | Poll for visual screen/window/region change and settle before returning; wakes immediately on pause, stop, or guidance |
-| `action_sequence` | Run a short deterministic batch (1..15 steps, flat `op` schema, including curved `drag_path`/`move_path` and guarded `click_ui`/`click_text`) with per-step F8/F9/F10/Shift+F10/guide-only/UIPI guards, fail-fast stop on error/`no_change` (`require_change` defaults true on `wait_for_change`/`wait_for_ui`/`wait_for_text`, false on input ops), and optional final `screenshot_after` |
+| `action_sequence` | Run a short deterministic batch (1..15 steps, flat `op` schema, overall `timeout_sec` deadline, including curved `drag_path`/`move_path` and guarded `click_ui`/`click_text`) with per-step F8/F9/F10/Shift+F10/guide-only/UIPI guards, fail-fast stop on error/`no_change` (`require_change` defaults true on `wait_for_change`/`wait_for_ui`/`wait_for_text`, false on input ops), and optional final `screenshot_after` |
 
 ### Session & Steering (`tools/session.py`, 12 tools)
 | Tool | Purpose |
 | :--- | :--- |
-| `start_session` | Show screen border overlay and enable global `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` hotkeys (optional `guide_only=True`, optional `task="Opening Firefox"`) |
+| `start_session` | Show screen border overlay and enable global `F8`/`F9`/`F10`/`Shift+F8`/`Shift+F9`/`Shift+F10`/`Ctrl+Shift+F10` hotkeys (optional `guide_only=True`, optional `task="Opening Firefox"`) |
 | `stop_session` | Hide border overlay and highlights, release hotkeys, and clean read clips |
 | `set_guide_only` | Toggle guide-only mode (blocks mutating mouse/keyboard/clipboard-write/launch actions) |
 | `wait` | Interruptible wait (0.05–30s); wakes immediately on pause, stop/cancel, or guidance |
@@ -64,7 +64,7 @@ While active, the click-through screen border + two-part top-center pill (**bold
 ```text
 src/win_computer_use_mcp/
 ├── config.py, state.py, _state_payloads.py, guidance_queue.py, task_list.py, tts_history.py, app.py, server.py, selftest.py
-├── win32/     # dpi, geometry, send_input, keyboard, mouse, curves, windows, clipboard, launcher, uia, ocr, overlay, border_appearance, status_border, meter_bar, task_card, tts_history_card, subtitle_bar
+├── win32/     # dpi, geometry, input_state, send_input, keyboard, mouse, curves, windows, clipboard, launcher, _ps_worker, uia, ocr, _gdi_window, overlay, border_appearance, status_border, meter_bar, task_card, tts_history_card, subtitle_bar
 ├── media/     # beeps, ffmpeg, screenshot, audio, video_capture, recorder, hotkeys, tts, tts_kokoro, tts_kokoro_zh
 └── tools/     # _common, _mouse_exec, _labels, _sequence_schema, _sequence_targets, capture, input, sequence, session
 ```
@@ -123,6 +123,7 @@ python -m venv .venv
 | `WIN_COMPUTER_USE_AUTO_START_ON_BOOT` | `0` | Set `1` to show border & hook hotkeys immediately on Antigravity launch |
 | `WIN_COMPUTER_USE_SESSION_IDLE_TIMEOUT_SEC` | `90` | Auto-stop idle finished/ready/stopped session after N seconds (`0` disables auto-stop) |
 | `WIN_COMPUTER_USE_SESSION_WORKING_IDLE_TIMEOUT_SEC` | `1800` | Safety-cap auto-stop for working sessions with no unfinished tasks after N seconds (`0` disables) |
+| `WIN_COMPUTER_USE_PREWARM_WORKERS` | `1` | Pre-warm background UIA and WinRT OCR PowerShell workers on session start (`0` disables) |
 | `WIN_COMPUTER_USE_MIN_HOLD_SEC` | `0.25` | Minimum key hold duration before saving |
 | `WIN_COMPUTER_USE_MAX_AUDIO_SEC` | `1800` | Max `F8` audio recording duration in seconds before cleanly auto-saving (`0` disables) |
 | `WIN_COMPUTER_USE_MAX_VIDEO_SEC` | `600` | Max `F9` screen+audio recording duration in seconds before cleanly auto-saving (`0` disables) |
