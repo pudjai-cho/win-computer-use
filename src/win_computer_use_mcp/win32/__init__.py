@@ -45,6 +45,11 @@ from .send_input import INPUT, SendInputError
 from .status_border import BorderAppearance, StatusBorderOverlay, resolve_border_appearance
 from .subtitle_bar import SubtitleBarLayout, compute_subtitle_bar_layout
 from .task_card import TaskCardLayout, TaskCardRowLayout, compute_task_card_layout
+from .tts_history_card import (
+    TtsHistoryCardLayout,
+    TtsHistoryRowLayout,
+    compute_tts_history_card_layout,
+)
 from .uia import WindowsUIA
 from .windows import (
     get_foreground_hwnd,
@@ -74,6 +79,8 @@ __all__ = [
     "SubtitleBarLayout",
     "TaskCardLayout",
     "TaskCardRowLayout",
+    "TtsHistoryCardLayout",
+    "TtsHistoryRowLayout",
     "VK_LBUTTON",
     "VK_RBUTTON",
     "WindowsOCR",
@@ -81,6 +88,7 @@ __all__ = [
     "compute_meter_bar_layout",
     "compute_subtitle_bar_layout",
     "compute_task_card_layout",
+    "compute_tts_history_card_layout",
     "ensure_dpi_awareness",
     "finalize_pixel_path",
     "get_clipboard_text",

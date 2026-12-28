@@ -5,6 +5,8 @@ A modular, Windows 11-native computer-use MCP server for Antigravity with offlin
 - **Tap `F8`** *(configurable, toggle by default)*: Tap once to start recording voice → `.mp3` (16 kHz mono, 64 kbps), tap again to stop & save *(immediately stops any in-flight TTS speech & clears subtitles; active anytime during a session, including while `WORKING` and `PAUSED`; recording while `PAUSED` stays paused until you press `F10` to resume)*
 - **Tap `F9`** *(configurable, toggle by default)*: Tap once to start recording screen (monitor under cursor, live cursor + click rings) + mic → `.mp4` (H.264 + 44.1 kHz AAC, 5 FPS, max 1280px wide, wall-clock paced with no `-shortest` audio truncation), tap again to stop & save *(immediately stops any in-flight TTS speech & clears subtitles; active anytime during a session, including while `WORKING` and `PAUSED`; recording while `PAUSED` stays paused until you press `F10` to resume)*
 - **Tap `F10`** *(configurable)*: Emergency **Pause / Resume** all agent input *(always active during a session)*
+- **Tap `Shift+F8`** *(configurable)*: **Mute / Unmute TTS** audio playback while keeping bottom-center subtitles visible for a reading delay and showing `MUTED` on the status pill *(always active during a session)*
+- **Tap `Shift+F9`** *(configurable)*: Toggle the top-left **TTS Speech History** HUD overlay card showing recent timestamped utterances (including muted entries) *(always active during a session)*
 - **Tap `Shift+F10`** *(configurable)*: **Stop / Cancel** all current tasks, in-flight speech/subtitles & recordings, switching to Green `STOPPED` so you can record a new `F8`/`F9` clip mid-task *(always active during a session)*
 - **Tap `Ctrl+Shift+F10`** *(configurable)*: **Exit** — ends the session completely (hides the border & subtitles, cancels speech, clears highlights, releases all hotkeys, aborts recordings, cleans up clips, and stops the agent until a new session is started) *(always active during a session)*
 
@@ -14,16 +16,16 @@ Every recording tracks peak/RMS dBFS levels, shows a live elapsed timer + OBS-st
 
 On Antigravity boot, `win-computer-use` stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` are **not** hooked until a session starts (`start_session` or any active desktop/steering tool). After finishing a live desktop task, the agent stays in green `LISTENING` mode (`wait_for_guidance`, keeping the crossed-off top-right task checklist visible) so you can give follow-up instructions without restarting. Calling `stop_session()` / `set_status("off")`, pressing `Ctrl+Shift+F10`, timing out in `wait_for_guidance` (2 minutes by default), or staying idle for 90 seconds hides the border, clears highlights and checklist, and releases the hotkeys.
 
-While active, the click-through screen border + two-part top-center pill (**bold state badge** on the left + dark-slate **active hotkey hints tray** on the right) + optional **top-right task checklist card** (showing each step with `▸` active highlight and dimmed strikethrough for finished steps) + **bottom-center TTS subtitle bar** (anchored above the taskbar, shown immediately on `speak()` and lingering briefly after playback finishes) displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
+While active, the click-through screen border + two-part top-center pill (**bold state badge** on the left + dark-slate **active hotkey hints tray** on the right) + optional **top-right task checklist card** (showing each step with `▸` active highlight and dimmed strikethrough for finished steps) + toggleable **top-left TTS history HUD card** (`Shift+F9`, showing recent timestamped utterances including `[M]` muted entries) + **bottom-center TTS subtitle bar** (anchored above the taskbar, shown immediately on `speak()` and lingering briefly after playback finishes; stays visible for a reading delay when TTS is muted) displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
 
 | Color | State | Meaning |
 | :--- | :--- | :--- |
-| **Green** (`#22C55E` / `#10B981`) | Listening / Stopped / Explicit Ready | `LISTENING`, `STOPPED`, or `READY` · `F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit` |
-| **Teal** (`#14B8A6`) | Guide-Only | Safe mode when idle/listening/stopped: observation, OCR, UIA, highlight, speak, and window focus allowed; mutating actions blocked (`READY · GUIDE ONLY`, `LISTENING · GUIDE ONLY`, or `STOPPED · GUIDE ONLY` · all 5 keys) |
-| **Orange** (`#F97316`) | Working / Thinking | Shows automatic readable tool labels (`WORKING · Opening Firefox`, `WORKING · Hotkey Ctrl+T`), optional persistent task labels (`WORKING · Opening Firefox · Clicking`), or `THINKING` / `THINKING · GUIDE ONLY` after ~1.5s between tool calls when no task label is pinned · `F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit` |
-| **Violet** (`#8B5CF6`) | Steering Queued | A saved `F8`/`F9` clip is waiting for the agent to read (`STEERING QUEUED` or `STEERING QUEUED (N)`, optional `· GUIDE ONLY` · `F8 Audio · F9 Screen · F10 Pause · Shift+F10 Cancel · Ctrl+Shift+F10 Exit`) |
+| **Green** (`#22C55E` / `#10B981`) | Listening / Stopped / Explicit Ready | `LISTENING`, `STOPPED`, or `READY` (optional `· MUTED`) · `F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit` |
+| **Teal** (`#14B8A6`) | Guide-Only | Safe mode when idle/listening/stopped: observation, OCR, UIA, highlight, speak, and window focus allowed; mutating actions blocked (`READY · GUIDE ONLY`, `LISTENING · GUIDE ONLY`, or `STOPPED · GUIDE ONLY`, optional `· MUTED` · all 7 keys) |
+| **Orange** (`#F97316`) | Working / Thinking | Shows automatic readable tool labels (`WORKING · Opening Firefox`, `WORKING · Hotkey Ctrl+T`), optional persistent task labels (`WORKING · Opening Firefox · Clicking`), or `THINKING` / `THINKING · GUIDE ONLY` (optional `· MUTED`) after ~1.5s between tool calls when no task label is pinned · all 7 keys |
+| **Violet** (`#8B5CF6`) | Steering Queued | A saved `F8`/`F9` clip is waiting for the agent to read (`STEERING QUEUED` or `STEERING QUEUED (N)`, optional `· GUIDE ONLY` / `· MUTED` · `F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Cancel · Ctrl+Shift+F10 Exit`) |
 | **Blue** (`#3B82F6` / `#0EA5E9` / `#2563EB`) | Recording / Saving | `REC AUDIO <timer>` / `REC SCREEN <timer>` (optional `· PAUSED` and/or `· NO MIC`) · `F8/F9 Done · Shift+F10 Cancel · Ctrl+Shift+F10 Exit` with OBS-style dB meter bar (peak hold), or `SAVING CLIP...` · `Shift+F10 Cancel · Ctrl+Shift+F10 Exit` |
-| **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` (`PAUSED`, `PAUSED · STEERING QUEUED`, `PAUSED · N CLIPS QUEUED`, or `PAUSED · GUIDE ONLY` · `F10 Resume · F8 Audio · F9 Screen · Shift+F10 Stop · Ctrl+Shift+F10 Exit`) |
+| **Red** (`#EF4444`) | Paused | Agent input frozen via `F10` (`PAUSED`, `PAUSED · STEERING QUEUED`, `PAUSED · N CLIPS QUEUED`, or `PAUSED · GUIDE ONLY`, optional `· MUTED` · `F10 Resume · F8 Audio · F9 Screen · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit`) |
 
 ## Tools (22 total)
 
@@ -61,8 +63,8 @@ While active, the click-through screen border + two-part top-center pill (**bold
 
 ```text
 src/win_computer_use_mcp/
-├── config.py, state.py, _state_payloads.py, guidance_queue.py, task_list.py, app.py, server.py, selftest.py
-├── win32/     # dpi, geometry, send_input, keyboard, mouse, curves, windows, clipboard, launcher, uia, ocr, overlay, border_appearance, status_border, meter_bar, task_card, subtitle_bar
+├── config.py, state.py, _state_payloads.py, guidance_queue.py, task_list.py, tts_history.py, app.py, server.py, selftest.py
+├── win32/     # dpi, geometry, send_input, keyboard, mouse, curves, windows, clipboard, launcher, uia, ocr, overlay, border_appearance, status_border, meter_bar, task_card, tts_history_card, subtitle_bar
 ├── media/     # beeps, ffmpeg, screenshot, audio, video_capture, recorder, hotkeys, tts, tts_kokoro, tts_kokoro_zh
 └── tools/     # _common, _mouse_exec, _labels, _sequence_schema, _sequence_targets, capture, input, sequence, session
 ```
@@ -93,6 +95,8 @@ python -m venv .venv
 | `WIN_COMPUTER_USE_KEY_AUDIO` | `f8` | Audio recording hotkey |
 | `WIN_COMPUTER_USE_KEY_VIDEO` | `f9` | Screen+audio recording hotkey |
 | `WIN_COMPUTER_USE_KEY_PAUSE` | `f10` | Pause/resume toggle hotkey |
+| `WIN_COMPUTER_USE_KEY_MUTE` | `shift+f8` | Mute/unmute TTS audio hotkey (keeps subtitles visible) |
+| `WIN_COMPUTER_USE_KEY_HISTORY` | `shift+f9` | Toggle on-screen TTS speech history HUD card hotkey |
 | `WIN_COMPUTER_USE_KEY_STOP` | `shift+f10` | Cancel current task & wait for a new recording hotkey |
 | `WIN_COMPUTER_USE_KEY_EXIT` | `ctrl+shift+f10` | End the session completely (hide border, release hotkeys, stop agent) |
 | `WIN_COMPUTER_USE_RECORDING_MODE` | `toggle` | `toggle` (tap once to start, tap again to stop) or `hold` (push-to-talk) |

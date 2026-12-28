@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
@@ -29,8 +30,9 @@ from ._state_payloads import (
 )
 from .guidance_queue import GuidanceClip, GuidanceQueue
 from .task_list import TaskItem, all_tasks_finished, normalize_task_items
+from .tts_history import MAX_TTS_HISTORY, TtsHistoryEntry
 
-__all__ = ["GuidanceClip", "SessionState", "TaskItem", "utc_now_iso"]
+__all__ = ["GuidanceClip", "SessionState", "TaskItem", "TtsHistoryEntry", "utc_now_iso"]
 
 
 def utc_now_iso() -> str:
@@ -40,7 +42,11 @@ def utc_now_iso() -> str:
 class SessionState:
     """Coordinates recording state, F10 pause, guide-only mode, live activity, and MCP guards."""
 
-    def __init__(self, max_recent: int = 20) -> None:
+    def __init__(
+        self,
+        max_recent: int = 20,
+        max_tts_history: int = MAX_TTS_HISTORY,
+    ) -> None:
         self._cond = threading.Condition()
         self.paused: bool = False
         self.guide_only: bool = False
@@ -63,6 +69,12 @@ class SessionState:
         self._subtitle_token: int = 0
         self._subtitle_speaking: bool = False
         self._subtitle_expires_at: float = 0.0
+        self.tts_muted: bool = False
+        self.tts_history_visible: bool = False
+        self._tts_history_seq: int = 0
+        self._tts_history: deque[TtsHistoryEntry] = deque(
+            maxlen=max(1, int(max_tts_history))
+        )
         self._listening: bool = False
         self._explicit_ready: bool = False
         self._listen_epoch: int = 0
@@ -205,6 +217,7 @@ class SessionState:
             self._reset_recording_metrics_locked()
             self._reset_working_locked()
             self._clear_subtitle_locked()
+            self.tts_history_visible = False
             if ended_by_user:
                 self._clips.drop_pending()
             self._cond.notify_all()
@@ -473,6 +486,86 @@ class SessionState:
             self._notify_listeners(listeners)
         return changed
 
+    def toggle_tts_muted(self) -> bool:
+        """Toggle TTS audio mute state and notify overlay listeners."""
+        with self._cond:
+            self.tts_muted = not self.tts_muted
+            muted = self.tts_muted
+            self.last_activity_at = time.monotonic()
+            listeners = self._snapshot_listeners_locked()
+        self._notify_listeners(listeners)
+        return muted
+
+    def set_tts_muted(self, muted: bool) -> bool:
+        """Explicitly set TTS audio mute state and notify overlay listeners if changed."""
+        new_val = bool(muted)
+        with self._cond:
+            changed = self.tts_muted != new_val
+            self.tts_muted = new_val
+            self.last_activity_at = time.monotonic()
+            listeners = self._snapshot_listeners_locked() if changed else []
+        if changed:
+            self._notify_listeners(listeners)
+        return new_val
+
+    def toggle_tts_history(self) -> bool:
+        """Toggle visibility of the on-screen TTS speech history card."""
+        with self._cond:
+            self.tts_history_visible = not self.tts_history_visible
+            visible = self.tts_history_visible
+            self.last_activity_at = time.monotonic()
+            listeners = self._snapshot_listeners_locked()
+        self._notify_listeners(listeners)
+        return visible
+
+    def set_tts_history_visible(self, visible: bool) -> bool:
+        """Explicitly show or hide the on-screen TTS speech history card."""
+        new_val = bool(visible)
+        with self._cond:
+            changed = self.tts_history_visible != new_val
+            self.tts_history_visible = new_val
+            self.last_activity_at = time.monotonic()
+            listeners = self._snapshot_listeners_locked() if changed else []
+        if changed:
+            self._notify_listeners(listeners)
+        return new_val
+
+    def record_tts_history(
+        self,
+        text: str,
+        *,
+        muted: bool = False,
+    ) -> TtsHistoryEntry | None:
+        """Append a timestamped TTS utterance to the in-memory speech history ring buffer."""
+        cleaned = " ".join((text or "").split())
+        if not cleaned:
+            return None
+        ts = datetime.now().strftime("%H:%M:%S")
+        created_at = utc_now_iso()
+        with self._cond:
+            self._tts_history_seq += 1
+            entry = TtsHistoryEntry(
+                seq=self._tts_history_seq,
+                text=cleaned,
+                timestamp=ts,
+                created_at=created_at,
+                muted=bool(muted),
+            )
+            self._tts_history.append(entry)
+            listeners = (
+                self._snapshot_listeners_locked()
+                if self.tts_history_visible
+                else []
+            )
+        if listeners:
+            self._notify_listeners(listeners)
+        return entry
+
+    def tts_history(self) -> list[dict[str, Any]]:
+        """Return recorded TTS speech history entries as serializable dicts."""
+        with self._cond:
+            return [entry.to_dict() for entry in self._tts_history]
+
     def set_visual_activity(
         self,
         status: Literal["ready", "working"],
@@ -516,6 +609,9 @@ class SessionState:
                 "paused": False,
                 "subtitle": "",
                 "subtitle_speaking": False,
+                "tts_muted": self.tts_muted,
+                "tts_history_visible": False,
+                "tts_history": [],
             }
         now = time.monotonic()
         if (
@@ -564,6 +660,13 @@ class SessionState:
             "paused": self.paused,
             "subtitle": self._subtitle_text,
             "subtitle_speaking": bool(self._subtitle_text and self._subtitle_speaking),
+            "tts_muted": self.tts_muted,
+            "tts_history_visible": self.tts_history_visible,
+            "tts_history": (
+                [entry.to_dict() for entry in self._tts_history]
+                if self.tts_history_visible
+                else []
+            ),
         }
         if mode in ("recording_audio", "recording_video"):
             info["recording_elapsed_sec"] = round(max(0.0, now - self._recording_started_at), 1)
@@ -648,6 +751,9 @@ class SessionState:
                 "delivered_count": self._clips.delivered_count,
                 "session_active": self.session_active,
                 "visual_mode": self._visual_status_locked()["mode"],
+                "tts_muted": self.tts_muted,
+                "tts_history_visible": self.tts_history_visible,
+                "tts_history_count": len(self._tts_history),
                 "last_error": self.last_error,
             }
 

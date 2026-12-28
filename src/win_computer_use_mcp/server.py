@@ -15,6 +15,7 @@ from .config import ComputerUseConfig
 from .media import HotkeyManager, MediaRecorder, WindowsTTS
 from .state import SessionState
 from .tools import register_all_tools
+from .tts_history import estimate_muted_subtitle_sec
 from .win32 import HighlightManager, StatusBorderOverlay, WindowsOCR, WindowsUIA
 
 # Never write logs to stdout; MCP stdio framing owns stdout.
@@ -38,8 +39,21 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
             stop_session(app_ref[0], cleanup_clips=True, ended_by_user=True)
 
     def _on_speech_start(req_id: int, text: str) -> None:
+        state.record_tts_history(text, muted=False)
         if config.subtitles_enabled:
             state.set_subtitle(text, token=req_id, speaking=True)
+
+    def _on_speech_muted(req_id: int, text: str) -> None:
+        state.record_tts_history(text, muted=True)
+        if config.subtitles_enabled:
+            state.set_subtitle(
+                text,
+                token=req_id,
+                speaking=False,
+                max_sec=estimate_muted_subtitle_sec(
+                    text, linger_sec=config.subtitle_linger_sec
+                ),
+            )
 
     def _on_speech_end(req_id: int, cancelled: bool) -> None:
         if cancelled:
@@ -51,11 +65,15 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
         config=config,
         on_speech_start=_on_speech_start,
         on_speech_end=_on_speech_end,
+        on_speech_muted=_on_speech_muted,
     )
 
     def _cancel_speech() -> None:
         tts.stop()
         state.clear_subtitle()
+
+    def _on_mute_toggle(muted: bool) -> None:
+        tts.set_muted(muted)
 
     hotkeys = HotkeyManager(
         recorder=recorder,
@@ -64,6 +82,7 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
         on_stop=_cancel_speech,
         on_exit=_on_exit_hotkey,
         on_record_start=_cancel_speech,
+        on_mute_toggle=_on_mute_toggle,
     )
     uia = WindowsUIA()
     ocr = WindowsOCR()

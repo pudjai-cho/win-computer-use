@@ -74,6 +74,7 @@ class WindowsTTS:
         config: ComputerUseConfig | None = None,
         on_speech_start: Callable[[int, str], None] | None = None,
         on_speech_end: Callable[[int, bool], None] | None = None,
+        on_speech_muted: Callable[[int, str], None] | None = None,
     ) -> None:
         self._config = config
         self._configured_backend = (
@@ -103,6 +104,7 @@ class WindowsTTS:
         self._sapi_started = False
         self._on_speech_start = on_speech_start
         self._on_speech_end = on_speech_end
+        self._on_speech_muted = on_speech_muted
 
         self._lock = threading.Lock()
         self._stream_lock = threading.Lock()
@@ -112,6 +114,7 @@ class WindowsTTS:
         self._req_seq = 0
         self._gen = 0
         self._active_req_id: int | None = None
+        self._muted = False
         self._closed = False
         self._active_backend = self._initial_backend()
         self._last_error: str | None = None
@@ -144,6 +147,32 @@ class WindowsTTS:
     def active_backend(self) -> str:
         return self._active_backend
 
+    @property
+    def muted(self) -> bool:
+        with self._lock:
+            return self._muted
+
+    def set_muted(self, muted: bool) -> bool:
+        """Enable or disable TTS audio muting; muting stops active audio while letting subtitles linger."""
+        new_val = bool(muted)
+        active_id: int | None = None
+        cancel_sapi = False
+        with self._lock:
+            self._muted = new_val
+            if new_val:
+                self._gen += 1
+                self._drain_queue_locked()
+                active_id = self._active_req_id
+                self._active_req_id = None
+                cancel_sapi = self._sapi_started
+        if new_val:
+            abort_stream(self._stream_holder, self._stream_lock)
+            if cancel_sapi:
+                self._cancel_sapi_if_running()
+            if active_id is not None:
+                self._notify_end(active_id, False)
+        return new_val
+
     def status(self) -> dict[str, Any]:
         """Return diagnostic information about the TTS backend and model availability."""
         model_ready = self._kokoro.is_available()
@@ -158,6 +187,7 @@ class WindowsTTS:
             "voice": self._voice,
             "zh_voice": self._zh_voice,
             "lang": self._lang,
+            "muted": self.muted,
             "model_ready": model_ready,
             "model_path": model_path.name if model_path is not None else None,
             "zh_model_ready": zh_model_ready,
@@ -199,6 +229,13 @@ class WindowsTTS:
                 self._on_speech_end(req_id, cancelled)
             except Exception:
                 logger.debug("TTS on_speech_end callback failed", exc_info=True)
+
+    def _notify_muted(self, req_id: int, text: str) -> None:
+        if self._on_speech_muted is not None:
+            try:
+                self._on_speech_muted(req_id, text)
+            except Exception:
+                logger.debug("TTS on_speech_muted callback failed", exc_info=True)
 
     def _finish_active_if_matches(self, req_id: int, cancelled: bool) -> None:
         should_notify = False
@@ -262,28 +299,37 @@ class WindowsTTS:
         with self._lock:
             if self._closed:
                 return False
-            if interrupt:
-                self._gen += 1
-                self._drain_queue_locked()
-                cancel_sapi = self._sapi_started
-            self._req_seq += 1
-            req_id = self._req_seq
-            gen = self._gen
-            if interrupt or self._active_req_id is None:
-                self._active_req_id = req_id
-                notify_immediately = True
-            job = _SpeechJob(
-                req_id=req_id,
-                gen=gen,
-                text=cleaned,
-                rate=clamped_rate,
-                interrupt=bool(interrupt),
-                voice=cleaned_voice,
-                lang=cleaned_lang,
-                started_notified=notify_immediately,
-            )
-            self._ensure_worker_locked()
-            self._queue.put_nowait(job)
+            if self._muted:
+                self._req_seq += 1
+                muted_req_id = self._req_seq
+            else:
+                muted_req_id = None
+                if interrupt:
+                    self._gen += 1
+                    self._drain_queue_locked()
+                    cancel_sapi = self._sapi_started
+                self._req_seq += 1
+                req_id = self._req_seq
+                gen = self._gen
+                if interrupt or self._active_req_id is None:
+                    self._active_req_id = req_id
+                    notify_immediately = True
+                job = _SpeechJob(
+                    req_id=req_id,
+                    gen=gen,
+                    text=cleaned,
+                    rate=clamped_rate,
+                    interrupt=bool(interrupt),
+                    voice=cleaned_voice,
+                    lang=cleaned_lang,
+                    started_notified=notify_immediately,
+                )
+                self._ensure_worker_locked()
+                self._queue.put_nowait(job)
+
+        if muted_req_id is not None:
+            self._notify_muted(muted_req_id, cleaned)
+            return True
 
         if interrupt:
             abort_stream(self._stream_holder, self._stream_lock)

@@ -128,6 +128,7 @@ class HotkeyManager:
         on_stop: Callable[[], None] | None = None,
         on_exit: Callable[[], None] | None = None,
         on_record_start: Callable[[], None] | None = None,
+        on_mute_toggle: Callable[[bool], None] | None = None,
     ) -> None:
         self.recorder = recorder
         self.state = state
@@ -135,6 +136,7 @@ class HotkeyManager:
         self._on_stop = on_stop
         self._on_exit = on_exit
         self._on_record_start = on_record_start
+        self._on_mute_toggle = on_mute_toggle
 
         self.spec_audio = parse_hotkey_spec(config.key_audio, 0x77)  # F8
         self.spec_video = parse_hotkey_spec(config.key_video, 0x78)  # F9
@@ -143,12 +145,20 @@ class HotkeyManager:
         self.spec_exit = parse_hotkey_spec(
             config.key_exit, 0x79, frozenset({"ctrl", "shift"})
         )  # Ctrl+Shift+F10
+        self.spec_mute = parse_hotkey_spec(
+            config.key_mute, 0x77, frozenset({"shift"})
+        )  # Shift+F8
+        self.spec_history = parse_hotkey_spec(
+            config.key_history, 0x78, frozenset({"shift"})
+        )  # Shift+F9
 
         self.vk_audio = self.spec_audio.vk
         self.vk_video = self.spec_video.vk
         self.vk_pause = self.spec_pause.vk
         self.vk_stop = self.spec_stop.vk
         self.vk_exit = self.spec_exit.vk
+        self.vk_mute = self.spec_mute.vk
+        self.vk_history = self.spec_history.vk
 
         # Sort most-specific modifier combos first so Ctrl+Shift+F10 > Shift+F10 > F10.
         self._bindings: list[tuple[str, HotkeySpec]] = sorted(
@@ -158,6 +168,8 @@ class HotkeyManager:
                 ("pause", self.spec_pause),
                 ("stop", self.spec_stop),
                 ("exit", self.spec_exit),
+                ("mute", self.spec_mute),
+                ("history", self.spec_history),
             ],
             key=lambda item: len(item[1].modifiers),
             reverse=True,
@@ -291,6 +303,22 @@ class HotkeyManager:
             else:
                 self.state.deactivate_session(ended_by_user=True)
                 self.recorder.abort()
+        elif action == "mute" and event == "down":
+            muted = self.state.toggle_tts_muted()
+            if self._on_mute_toggle is not None:
+                try:
+                    self._on_mute_toggle(muted)
+                except Exception:
+                    logger.debug("on_mute_toggle callback failed", exc_info=True)
+            play_beep("tts_muted" if muted else "tts_unmuted", self.config.beeps_enabled)
+            logger.info("WinComputerUse tts_muted=%s (%s)", muted, self.config.key_mute.upper())
+        elif action == "history" and event == "down":
+            visible = self.state.toggle_tts_history()
+            logger.info(
+                "WinComputerUse tts_history_visible=%s (%s)",
+                visible,
+                self.config.key_history.upper(),
+            )
 
     def _handle_hook_key(
         self,
@@ -402,11 +430,13 @@ class HotkeyManager:
             self._ready.set()
             return
         logger.info(
-            "Global hotkeys registered (%s mode): %s=audio, %s=video+audio, %s=pause/resume, %s=stop/cancel, %s=exit",
+            "Global hotkeys registered (%s mode): %s=audio, %s=video+audio, %s=pause/resume, %s=mute_tts, %s=tts_history, %s=stop/cancel, %s=exit",
             self.config.recording_mode,
             self.config.key_audio.upper(),
             self.config.key_video.upper(),
             self.config.key_pause.upper(),
+            self.config.key_mute.upper(),
+            self.config.key_history.upper(),
             self.config.key_stop.upper(),
             self.config.key_exit.upper(),
         )

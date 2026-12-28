@@ -19,9 +19,12 @@ def _make_manager(
     key_pause: str = "f10",
     key_stop: str = "shift+f10",
     key_exit: str = "ctrl+shift+f10",
+    key_mute: str = "shift+f8",
+    key_history: str = "shift+f9",
     on_stop=None,
     on_exit=None,
     on_record_start=None,
+    on_mute_toggle=None,
 ) -> tuple[HotkeyManager, MagicMock, SessionState]:
     rec_dir = tmp_path / "recordings"
     rec_dir.mkdir(parents=True, exist_ok=True)
@@ -36,6 +39,8 @@ def _make_manager(
         key_pause=key_pause,
         key_stop=key_stop,
         key_exit=key_exit,
+        key_mute=key_mute,
+        key_history=key_history,
         recording_mode=recording_mode,
     )
     state = SessionState()
@@ -48,6 +53,7 @@ def _make_manager(
         on_stop=on_stop,
         on_exit=on_exit,
         on_record_start=on_record_start,
+        on_mute_toggle=on_mute_toggle,
     )
     return mgr, recorder, state
 
@@ -69,13 +75,19 @@ def test_match_binding_disambiguates_modifiers_and_custom_stop(tmp_path: Path) -
     assert mgr._match_binding(0x79, frozenset({"shift"})) == "stop"
     assert mgr._match_binding(0x79, frozenset()) == "pause"
     assert mgr._match_binding(0x77, frozenset()) == "audio"
+    assert mgr._match_binding(0x77, frozenset({"shift"})) == "mute"
     assert mgr._match_binding(0x77, frozenset({"ctrl"})) is None
     assert mgr._match_binding(0x78, frozenset()) == "video"
+    assert mgr._match_binding(0x78, frozenset({"shift"})) == "history"
 
-    mgr_f12, _rec2, _state2 = _make_manager(tmp_path, key_stop="f12")
+    mgr_f12, _rec2, _state2 = _make_manager(
+        tmp_path, key_stop="f12", key_mute="f7", key_history="shift+f7"
+    )
     assert mgr_f12._match_binding(0x7B, frozenset()) == "stop"
     assert mgr_f12._match_binding(0x79, frozenset()) == "pause"
     assert mgr_f12._match_binding(0x79, frozenset({"ctrl", "shift"})) == "exit"
+    assert mgr_f12._match_binding(0x76, frozenset()) == "mute"
+    assert mgr_f12._match_binding(0x76, frozenset({"shift"})) == "history"
 
 
 def test_toggle_mode_starts_stops_and_does_not_hijack_other_mode(tmp_path: Path) -> None:
@@ -337,3 +349,30 @@ def test_record_start_callback_fires_before_recorder_start_and_not_on_stop(
     assert order == ["cancel_speech", "rec_start:audio"]
     mgr_hold._handle_command("up", "audio")
     assert order == ["cancel_speech", "rec_start:audio"]
+
+
+def test_mute_and_history_hotkeys_toggle_state_and_callback(tmp_path: Path) -> None:
+    mute_calls: list[bool] = []
+    mgr, recorder, state = _make_manager(
+        tmp_path,
+        on_mute_toggle=lambda m: mute_calls.append(m),
+    )
+
+    assert mgr.should_intercept_action("mute") is True
+    assert mgr.should_intercept_action("history") is True
+    assert state.tts_muted is False
+    assert state.tts_history_visible is False
+
+    mgr._handle_command("down", "mute")
+    assert state.tts_muted is True
+    assert mute_calls == [True]
+    recorder.start.assert_not_called()
+
+    mgr._handle_command("down", "mute")
+    assert state.tts_muted is False
+    assert mute_calls == [True, False]
+
+    mgr._handle_command("down", "history")
+    assert state.tts_history_visible is True
+    mgr._handle_command("down", "history")
+    assert state.tts_history_visible is False

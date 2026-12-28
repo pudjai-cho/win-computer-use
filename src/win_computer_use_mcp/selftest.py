@@ -139,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"[OK] Hotkeys ({cfg.recording_mode}): audio={cfg.key_audio.upper()}, "
             f"video={cfg.key_video.upper()}, pause={cfg.key_pause.upper()}, "
+            f"mute={cfg.key_mute.upper()}, history={cfg.key_history.upper()}, "
             f"stop={cfg.key_stop.upper()}, exit={cfg.key_exit.upper()}"
         )
 

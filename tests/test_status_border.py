@@ -8,6 +8,7 @@ import time
 from win_computer_use_mcp.config import ComputerUseConfig
 from win_computer_use_mcp.state import SessionState
 from win_computer_use_mcp.task_list import TaskItem
+from win_computer_use_mcp.tts_history import TtsHistoryEntry
 from win_computer_use_mcp.win32.meter_bar import (
     PEAK_HIGH_HEX,
     PEAK_LOW_HEX,
@@ -20,6 +21,7 @@ from win_computer_use_mcp.win32.meter_bar import (
 from win_computer_use_mcp.win32.status_border import StatusBorderOverlay, resolve_border_appearance
 from win_computer_use_mcp.win32.subtitle_bar import compute_subtitle_bar_layout
 from win_computer_use_mcp.win32.task_card import compute_task_card_layout
+from win_computer_use_mcp.win32.tts_history_card import compute_tts_history_card_layout
 
 
 def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
@@ -40,16 +42,16 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     assert ready.color_hex == "#22C55E"
     assert ready.badge_bg_hex == "#15803D"
     assert ready.badge == "READY"
-    assert ready.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
-    assert ready.label == "READY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert ready.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert ready.label == "READY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     assert ready.mic_level is None and ready.mic_peak is None and ready.mic_no_signal is False
 
     guide = resolve_border_appearance({"mode": "ready", "guide_only": True})
     assert guide.color_hex == "#14B8A6"
     assert guide.badge_bg_hex == "#0F766E"
     assert guide.badge == "READY · GUIDE ONLY"
-    assert guide.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
-    assert guide.label == "READY · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert guide.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert guide.label == "READY · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
 
     listening = resolve_border_appearance(
         {"mode": "listening"},
@@ -58,13 +60,15 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
         key_pause="f11",
         key_stop="ctrl+alt+f12",
         key_exit="ctrl+alt+q",
+        key_mute="shift+f6",
+        key_history="shift+f7",
     )
     assert listening.color_hex == "#10B981" and listening.badge_bg_hex == "#047857"
     assert listening.badge == "LISTENING"
-    assert listening.hints == "F6 Audio · F7 Screen · F11 Pause · Ctrl+Alt+F12 Stop · Ctrl+Alt+Q Exit"
+    assert listening.hints == "F6 Audio · F7 Screen · F11 Pause · Shift+F6 Mute · Shift+F7 Log · Ctrl+Alt+F12 Stop · Ctrl+Alt+Q Exit"
     assert (
         listening.label
-        == "LISTENING · F6 Audio · F7 Screen · F11 Pause · Ctrl+Alt+F12 Stop · Ctrl+Alt+Q Exit"
+        == "LISTENING · F6 Audio · F7 Screen · F11 Pause · Shift+F6 Mute · Shift+F7 Log · Ctrl+Alt+F12 Stop · Ctrl+Alt+Q Exit"
     )
 
     listening_guide = resolve_border_appearance({"mode": "listening", "guide_only": True})
@@ -72,29 +76,29 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     assert listening_guide.badge == "LISTENING · GUIDE ONLY"
     assert (
         listening_guide.label
-        == "LISTENING · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        == "LISTENING · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     stopped = resolve_border_appearance({"mode": "stopped"})
     assert stopped.color_hex == "#22C55E" and stopped.badge_bg_hex == "#15803D"
     assert stopped.badge == "STOPPED"
-    assert stopped.label == "STOPPED · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert stopped.label == "STOPPED · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
 
     stopped_guide = resolve_border_appearance({"mode": "stopped", "guide_only": True})
     assert stopped_guide.color_hex == "#14B8A6" and stopped_guide.badge_bg_hex == "#0F766E"
     assert stopped_guide.badge == "STOPPED · GUIDE ONLY"
     assert (
         stopped_guide.label
-        == "STOPPED · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        == "STOPPED · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working = resolve_border_appearance({"mode": "working", "detail": "click"})
     assert working.color_hex == "#F97316" and working.badge_bg_hex == "#C2410C"
     assert working.badge == "WORKING · click"
-    assert working.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert working.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     assert (
         working.label
-        == "WORKING · click · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        == "WORKING · click · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working_guide = resolve_border_appearance({"mode": "working", "guide_only": True})
@@ -102,7 +106,7 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     assert working_guide.badge == "WORKING · GUIDE ONLY"
     assert (
         working_guide.label
-        == "WORKING · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        == "WORKING · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working_guide_detail = resolve_border_appearance(
@@ -112,7 +116,7 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     assert working_guide_detail.badge == "WORKING · GUIDE ONLY · ocr"
     assert (
         working_guide_detail.label
-        == "WORKING · GUIDE ONLY · ocr · F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        == "WORKING · GUIDE ONLY · ocr · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working_long = resolve_border_appearance(
@@ -120,7 +124,7 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     )
     assert len(working_long.badge) == 52
     assert working_long.badge.endswith("...")
-    assert working_long.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert working_long.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
 
     thinking = resolve_border_appearance({"mode": "working", "thinking": True})
     assert thinking.color_hex == "#F97316" and thinking.badge == "THINKING"
@@ -175,7 +179,7 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     queued_one = resolve_border_appearance({"mode": "steering_queued", "pending_count": 1})
     assert queued_one.color_hex == "#8B5CF6" and queued_one.badge_bg_hex == "#6D28D9"
     assert queued_one.badge == "STEERING QUEUED"
-    assert queued_one.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
+    assert queued_one.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
 
     queued_multi_guide = resolve_border_appearance(
         {"mode": "steering_queued", "pending_count": 3, "guide_only": True}
@@ -235,19 +239,21 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
         key_pause="f12",
         key_stop="ctrl+f12",
         key_exit="ctrl+alt+f12",
+        key_mute="shift+f6",
+        key_history="shift+f7",
     )
     assert paused_custom.badge == "PAUSED"
-    assert paused_custom.hints == "F12 Resume · F6 Audio · F7 Screen · Ctrl+F12 Stop · Ctrl+Alt+F12 Exit"
+    assert paused_custom.hints == "F12 Resume · F6 Audio · F7 Screen · Shift+F6 Mute · Shift+F7 Log · Ctrl+F12 Stop · Ctrl+Alt+F12 Exit"
     assert (
         paused_custom.label
-        == "PAUSED · F12 Resume · F6 Audio · F7 Screen · Ctrl+F12 Stop · Ctrl+Alt+F12 Exit"
+        == "PAUSED · F12 Resume · F6 Audio · F7 Screen · Shift+F6 Mute · Shift+F7 Log · Ctrl+F12 Stop · Ctrl+Alt+F12 Exit"
     )
     paused_default = resolve_border_appearance({"mode": "paused"})
     assert paused_default.color_hex == "#EF4444" and paused_default.badge_bg_hex == "#B91C1C"
     assert paused_default.badge == "PAUSED"
     assert (
         paused_default.label
-        == "PAUSED · F10 Resume · F8 Audio · F9 Screen · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        == "PAUSED · F10 Resume · F8 Audio · F9 Screen · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     paused_q1 = resolve_border_appearance({"mode": "paused", "pending_count": 1})
@@ -260,7 +266,11 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
 
 def test_status_border_overlay_forwards_key_stop_and_key_exit() -> None:
     cfg = dataclasses.replace(
-        ComputerUseConfig.from_env(), key_stop="ctrl+f12", key_exit="ctrl+alt+q"
+        ComputerUseConfig.from_env(),
+        key_stop="ctrl+f12",
+        key_exit="ctrl+alt+q",
+        key_mute="shift+f6",
+        key_history="shift+f7",
     )
     state = SessionState()
     state.activate_session()
@@ -268,6 +278,8 @@ def test_status_border_overlay_forwards_key_stop_and_key_exit() -> None:
     app = border.current_appearance()
     assert "Ctrl+F12" in app.label
     assert "Ctrl+Alt+Q" in app.label
+    assert "Shift+F6 Mute" in app.label
+    assert "Shift+F7 Log" in app.label
 
 
 def test_compute_meter_bar_layout_zones_and_peak() -> None:
@@ -414,8 +426,15 @@ def test_status_border_overlay_restart_cycle_smoke() -> None:
                 {"title": "Play Star Wars theme", "status": "pending"},
             ])
             state.set_subtitle("Opening YouTube and preparing your playlist.", token=1, speaking=True)
+            state.record_tts_history("Opening YouTube and preparing your playlist.", muted=False)
+            state.set_tts_history_visible(True)
             state.set_visual_activity("working", "smoke", hold_sec=1.0)
             time.sleep(0.06)
+            state.set_tts_muted(True)
+            state.record_tts_history("Muted update while recording check.", muted=True)
+            time.sleep(0.05)
+            state.set_tts_muted(False)
+            state.set_tts_history_visible(False)
             state.finish_subtitle(token=1, linger_sec=0.2)
             time.sleep(0.04)
             assert state.begin_recording("audio") is True
@@ -553,3 +572,147 @@ def test_session_state_subtitle_lifecycle() -> None:
     state.set_subtitle("Before exit.", token=5, speaking=True)
     state.deactivate_session()
     assert state.visual_status()["subtitle"] == ""
+
+
+def test_border_appearance_muted_badges_and_dynamic_hints() -> None:
+    assert resolve_border_appearance({"mode": "ready", "tts_muted": True}).badge == "READY · MUTED"
+    assert (
+        resolve_border_appearance({"mode": "ready", "guide_only": True, "tts_muted": True}).badge
+        == "READY · GUIDE ONLY · MUTED"
+    )
+    assert (
+        resolve_border_appearance({"mode": "listening", "tts_muted": True}).badge
+        == "LISTENING · MUTED"
+    )
+    assert (
+        resolve_border_appearance({"mode": "listening", "guide_only": True, "tts_muted": True}).badge
+        == "LISTENING · GUIDE ONLY · MUTED"
+    )
+    assert (
+        resolve_border_appearance({"mode": "stopped", "tts_muted": True}).badge
+        == "STOPPED · MUTED"
+    )
+    assert (
+        resolve_border_appearance({"mode": "paused", "tts_muted": True}).badge
+        == "PAUSED · MUTED"
+    )
+    assert (
+        resolve_border_appearance({"mode": "steering_queued", "pending_count": 2, "tts_muted": True}).badge
+        == "STEERING QUEUED (2) · MUTED"
+    )
+    assert (
+        resolve_border_appearance({"mode": "working", "thinking": True, "tts_muted": True}).badge
+        == "THINKING · MUTED"
+    )
+    assert (
+        resolve_border_appearance({"mode": "working", "task": "Opening Firefox", "tts_muted": True}).badge
+        == "WORKING · MUTED · Opening Firefox"
+    )
+
+    hist_app = resolve_border_appearance(
+        {
+            "mode": "ready",
+            "tts_muted": True,
+            "tts_history_visible": True,
+            "tts_history": [
+                {"seq": 1, "text": "Hello", "timestamp": "12:00:00", "created_at": "t1", "muted": True}
+            ],
+        }
+    )
+    assert "Shift+F8 Unmute" in hist_app.hints
+    assert "Shift+F9 Hide Log" in hist_app.hints
+    assert hist_app.tts_history_visible is True
+    assert len(hist_app.tts_history) == 1
+
+    inactive = resolve_border_appearance(
+        {"mode": "inactive", "tts_muted": True, "tts_history_visible": True}
+    )
+    assert inactive.tts_history_visible is False
+    assert inactive.tts_history == ()
+
+
+def test_tts_history_card_layout_empty_truncation_muted_and_multimonitor() -> None:
+    primary = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+    work_area = {"left": 0, "top": 0, "width": 1920, "height": 1032}
+
+    empty = compute_tts_history_card_layout(
+        [],
+        tts_muted=False,
+        primary_mon=primary,
+        work_area=work_area,
+        vx=-1920,
+        vy=-100,
+        border_px=6,
+    )
+    assert empty.x == 1920 + 6 + 12
+    assert empty.y == 100 + 38
+    assert empty.header_text == "TTS HISTORY"
+    assert empty.progress_text == "0"
+    assert empty.empty_text == "No speech history yet."
+    assert empty.footer_text == "Shift+F8 Mute · Shift+F9 Hide"
+    assert empty.accent_hex == "#38BDF8"
+    assert empty.rows == ()
+
+    entries = [
+        TtsHistoryEntry(seq=i, text=f"Speech entry {i}", timestamp=f"12:00:{i:02d}", created_at=f"t{i}", muted=(i == 12))
+        for i in range(1, 13)
+    ]
+    layout = compute_tts_history_card_layout(
+        entries,
+        tts_muted=True,
+        primary_mon=primary,
+        work_area=work_area,
+        measured_heights=[48] * len(entries),
+    )
+    assert layout.header_text == "TTS HISTORY · MUTED"
+    assert layout.accent_hex == "#F59E0B"
+    assert layout.footer_text == "Shift+F8 Unmute · Shift+F9 Hide"
+    # Truncates older items to fit max height and keeps newest at bottom
+    assert 1 <= len(layout.rows) < len(entries)
+    assert layout.progress_text == f"{len(layout.rows)}/{len(entries)}"
+    assert layout.rows[-1].seq == 12
+    assert layout.rows[-1].is_latest is True
+    assert layout.rows[-1].muted_tag == "[M]"
+    assert layout.rows[-1].accent_stripe_hex == "#F59E0B"
+    assert layout.rows[0].seq < layout.rows[-1].seq
+
+
+def test_session_state_tts_mute_and_history_lifecycle() -> None:
+    state = SessionState(max_tts_history=3)
+    state.activate_session()
+
+    assert state.tts_muted is False
+    assert state.tts_history_visible is False
+    assert state.tts_history() == []
+
+    assert state.record_tts_history("   ") is None
+    e1 = state.record_tts_history("First   spoken line", muted=False)
+    e2 = state.record_tts_history("Second muted line", muted=True)
+    e3 = state.record_tts_history("Third line", muted=False)
+    e4 = state.record_tts_history("Fourth line", muted=False)
+    assert e1 is not None and e2 is not None and e3 is not None and e4 is not None
+    hist = state.tts_history()
+    assert [h["seq"] for h in hist] == [2, 3, 4]
+    assert hist[0]["muted"] is True
+
+    # History omitted from visual_status while hidden, included when visible
+    assert state.visual_status()["tts_history"] == []
+    assert state.toggle_tts_history() is True
+    assert len(state.visual_status()["tts_history"]) == 3
+    assert state.toggle_tts_muted() is True
+    assert state.visual_status()["tts_muted"] is True
+
+    # Cancel preserves mute, visibility, and history
+    state.cancel_current_task()
+    assert state.tts_muted is True
+    assert state.tts_history_visible is True
+    assert len(state.tts_history()) == 3
+
+    # Deactivate hides the history panel but preserves mute state and history entries
+    state.deactivate_session()
+    assert state.tts_history_visible is False
+    assert state.tts_muted is True
+    assert len(state.tts_history()) == 3
+    assert state.visual_status()["tts_history_visible"] is False
+    assert state.visual_status()["tts_history"] == []
+    assert state.snapshot()["tts_history_count"] == 3

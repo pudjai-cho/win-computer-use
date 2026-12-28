@@ -52,6 +52,13 @@ from .subtitle_bar import (
     measure_subtitle_text,
 )
 from .task_card import compute_task_card_layout, draw_task_card
+from .tts_history_card import (
+    compute_tts_history_card_layout,
+    draw_tts_history_card,
+    history_card_width,
+    max_history_text_width,
+    measure_history_entry_height,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -243,6 +250,7 @@ def _paint_border_and_pill(
     badge_font: int,
     hint_font: int,
     card_fonts: tuple[int, int, int, int],
+    history_meta_font: int,
     subtitle_font: int,
     app: BorderAppearance,
     phys: list[dict[str, Any]],
@@ -362,6 +370,90 @@ def _paint_border_and_pill(
                             done_font=card_done_font,
                         )
 
+            if app.tts_history_visible and not pill_only_paint:
+                card_header_font, card_active_font, card_normal_font, _card_done_font = card_fonts
+                work_area = get_monitor_work_area(phys[0])
+                hist_w = history_card_width(int(work_area["width"]))
+                hist_text_w = max_history_text_width(hist_w)
+                total_entries = len(app.tts_history)
+                measured_heights = [
+                    measure_history_entry_height(
+                        user32,
+                        gdi32,
+                        hdc,
+                        card_active_font if idx == total_entries - 1 else card_normal_font,
+                        entry.text,
+                        hist_text_w,
+                    )
+                    for idx, entry in enumerate(app.tts_history)
+                ]
+                hist_layout = compute_tts_history_card_layout(
+                    app.tts_history,
+                    tts_muted=app.tts_muted,
+                    primary_mon=phys[0],
+                    work_area=work_area,
+                    vx=vx,
+                    vy=vy,
+                    border_px=max(2, app.border_px),
+                    key_mute=app.key_mute_label,
+                    key_history=app.key_history_label,
+                    measured_heights=measured_heights,
+                )
+                hist_dc = gdi32.CreateCompatibleDC(hdc)
+                hist_bmp = (
+                    gdi32.CreateCompatibleBitmap(hdc, hist_layout.width, hist_layout.height)
+                    if hist_dc
+                    else 0
+                )
+                if hist_dc and hist_bmp:
+                    old_hist_bmp = gdi32.SelectObject(hist_dc, hist_bmp)
+                    try:
+                        draw_tts_history_card(
+                            user32,
+                            gdi32,
+                            hist_dc,
+                            0,
+                            0,
+                            hist_layout,
+                            header_font=card_header_font,
+                            meta_font=history_meta_font,
+                            latest_font=card_active_font,
+                            body_font=card_normal_font,
+                        )
+                        gdi32.BitBlt(
+                            hdc,
+                            hist_layout.x,
+                            hist_layout.y,
+                            hist_layout.width,
+                            hist_layout.height,
+                            hist_dc,
+                            0,
+                            0,
+                            SRCCOPY,
+                        )
+                    finally:
+                        if old_hist_bmp:
+                            gdi32.SelectObject(hist_dc, old_hist_bmp)
+                        gdi32.DeleteObject(hist_bmp)
+                        gdi32.DeleteDC(hist_dc)
+                else:
+                    if hist_dc:
+                        gdi32.DeleteDC(hist_dc)
+                    if hist_bmp:
+                        gdi32.DeleteObject(hist_bmp)
+                    draw_tts_history_card(
+                        user32,
+                        gdi32,
+                        hdc,
+                        hist_layout.x,
+                        hist_layout.y,
+                        hist_layout,
+                        header_font=card_header_font,
+                        meta_font=history_meta_font,
+                        latest_font=card_active_font,
+                        body_font=card_normal_font,
+                    )
+
             if app.subtitle and not pill_only_paint:
                 work_area = get_monitor_work_area(phys[0])
                 wrap_w = max_subtitle_text_width(int(work_area["width"]))
@@ -467,6 +559,8 @@ class StatusBorderOverlay:
             key_stop=self.config.key_stop,
             key_exit=self.config.key_exit,
             subtitles_enabled=self.config.subtitles_enabled,
+            key_mute=self.config.key_mute,
+            key_history=self.config.key_history,
         )
 
     def start(self) -> bool:
@@ -530,6 +624,7 @@ class StatusBorderOverlay:
         card_normal_font = create_segoe_ui_font(gdi32, height=-12, weight=FW_NORMAL)
         card_done_font = create_segoe_ui_font(gdi32, height=-12, weight=FW_NORMAL, strikeout=True)
         card_fonts = (card_header_font, card_active_font, card_normal_font, card_done_font)
+        history_meta_font = create_segoe_ui_font(gdi32, height=-11, weight=FW_NORMAL)
         subtitle_font = create_segoe_ui_font(gdi32, height=-16, weight=FW_SEMIBOLD)
         last_pill_rect: wintypes.RECT | None = None
         current_timer_ms = 250
@@ -546,6 +641,7 @@ class StatusBorderOverlay:
                     badge_font,
                     hint_font,
                     card_fonts,
+                    history_meta_font,
                     subtitle_font,
                     app,
                     phys,
@@ -575,6 +671,9 @@ class StatusBorderOverlay:
                         and prev.tasks == nxt.tasks
                         and prev.subtitle == nxt.subtitle
                         and prev.subtitle_speaking == nxt.subtitle_speaking
+                        and prev.tts_muted == nxt.tts_muted
+                        and prev.tts_history_visible == nxt.tts_history_visible
+                        and prev.tts_history == nxt.tts_history
                     )
                     if meter_only and last_pill_rect is not None:
                         user32.InvalidateRect(hwnd, ctypes.byref(last_pill_rect), False)
@@ -604,6 +703,8 @@ class StatusBorderOverlay:
             for fnt in card_fonts:
                 if fnt:
                     gdi32.DeleteObject(fnt)
+            if history_meta_font:
+                gdi32.DeleteObject(history_meta_font)
             if subtitle_font:
                 gdi32.DeleteObject(subtitle_font)
 

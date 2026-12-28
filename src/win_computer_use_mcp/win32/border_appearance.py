@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..task_list import TaskItem, active_task_summary, normalize_task_items
+from ..tts_history import TtsHistoryEntry, normalize_tts_history
 
 _MODIFIER_DISPLAY: dict[str, str] = {
     "shift": "Shift",
@@ -52,6 +53,11 @@ class BorderAppearance:
     tasks: tuple[TaskItem, ...] = ()
     subtitle: str = ""
     subtitle_speaking: bool = False
+    tts_muted: bool = False
+    tts_history_visible: bool = False
+    tts_history: tuple[TtsHistoryEntry, ...] = ()
+    key_mute_label: str = "Shift+F8"
+    key_history_label: str = "Shift+F9"
 
 
 def resolve_border_appearance(
@@ -62,6 +68,8 @@ def resolve_border_appearance(
     key_stop: str = "Shift+F10",
     key_exit: str = "Ctrl+Shift+F10",
     subtitles_enabled: bool = True,
+    key_mute: str = "Shift+F8",
+    key_history: str = "Shift+F9",
 ) -> BorderAppearance:
     """Map current visual status to screen border color, thickness, two-part pill, and mic meter."""
     mode = str(visual_status.get("mode") or "ready")
@@ -76,14 +84,27 @@ def resolve_border_appearance(
         else ""
     )
     subtitle_speaking = bool(subtitle and visual_status.get("subtitle_speaking", False))
+    tts_muted = bool(visual_status.get("tts_muted", False))
+    tts_history_visible = bool(
+        mode != "inactive" and visual_status.get("tts_history_visible", False)
+    )
+    tts_history = (
+        normalize_tts_history(visual_status.get("tts_history"))
+        if tts_history_visible
+        else ()
+    )
     ka = _format_hotkey_label(key_audio)
     kv = _format_hotkey_label(key_video)
     kp = _format_hotkey_label(key_pause)
+    km = _format_hotkey_label(key_mute)
+    kh = _format_hotkey_label(key_history)
     ks = _format_hotkey_label(key_stop)
     ke = _format_hotkey_label(key_exit)
-    all_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {ks} Stop · {ke} Exit"
-    paused_hints = f"{kp} Resume · {ka} Audio · {kv} Screen · {ks} Stop · {ke} Exit"
-    queued_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {ks} Cancel · {ke} Exit"
+    mute_hint = f"{km} Unmute" if tts_muted else f"{km} Mute"
+    hist_hint = f"{kh} Hide Log" if tts_history_visible else f"{kh} Log"
+    all_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {mute_hint} · {hist_hint} · {ks} Stop · {ke} Exit"
+    paused_hints = f"{kp} Resume · {ka} Audio · {kv} Screen · {mute_hint} · {hist_hint} · {ks} Stop · {ke} Exit"
+    queued_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {mute_hint} · {hist_hint} · {ks} Cancel · {ke} Exit"
 
     def _build(
         resolved_mode: str,
@@ -112,10 +133,26 @@ def resolve_border_appearance(
             tasks=tasks,
             subtitle=subtitle,
             subtitle_speaking=subtitle_speaking,
+            tts_muted=tts_muted,
+            tts_history_visible=tts_history_visible,
+            tts_history=tts_history,
+            key_mute_label=km,
+            key_history_label=kh,
         )
 
     if mode == "inactive":
-        return BorderAppearance("inactive", "#22C55E", 0, "", badge="", hints="", badge_bg_hex="")
+        return BorderAppearance(
+            "inactive",
+            "#22C55E",
+            0,
+            "",
+            badge="",
+            hints="",
+            badge_bg_hex="",
+            tts_muted=tts_muted,
+            key_mute_label=km,
+            key_history_label=kh,
+        )
     if mode in ("recording_audio", "recording_video"):
         elapsed = float(visual_status.get("recording_elapsed_sec") or 0.0)
         level = max(0.0, min(1.0, float(visual_status.get("recording_audio_level") or 0.0)))
@@ -157,13 +194,19 @@ def resolve_border_appearance(
             badge = "PAUSED · GUIDE ONLY"
         else:
             badge = "PAUSED"
+        if tts_muted:
+            badge = f"{badge} · MUTED"
         return _build(mode, "#EF4444", "#B91C1C", 7, badge, paused_hints)
     if mode == "steering_queued":
         base = "STEERING QUEUED" if pending_count <= 1 else f"STEERING QUEUED ({pending_count})"
         badge = f"{base} · GUIDE ONLY" if guide_only else base
+        if tts_muted:
+            badge = f"{badge} · MUTED"
         return _build(mode, "#8B5CF6", "#6D28D9", 6, badge, queued_hints)
     if mode == "listening":
         badge = "LISTENING · GUIDE ONLY" if guide_only else "LISTENING"
+        if tts_muted:
+            badge = f"{badge} · MUTED"
         return _build(
             mode,
             "#14B8A6" if guide_only else "#10B981",
@@ -174,6 +217,8 @@ def resolve_border_appearance(
         )
     if mode == "stopped":
         badge = "STOPPED · GUIDE ONLY" if guide_only else "STOPPED"
+        if tts_muted:
+            badge = f"{badge} · MUTED"
         return _build(
             mode,
             "#14B8A6" if guide_only else "#22C55E",
@@ -194,15 +239,19 @@ def resolve_border_appearance(
             activity = detail
         else:
             activity = ""
+        parts: list[str] = ["THINKING" if (not activity and thinking) else "WORKING"]
+        if guide_only:
+            parts.append("GUIDE ONLY")
+        if tts_muted:
+            parts.append("MUTED")
         if activity:
-            badge = f"WORKING · GUIDE ONLY · {activity}" if guide_only else f"WORKING · {activity}"
-        elif thinking:
-            badge = "THINKING · GUIDE ONLY" if guide_only else "THINKING"
-        else:
-            badge = "WORKING · GUIDE ONLY" if guide_only else "WORKING"
+            parts.append(activity)
+        badge = " · ".join(parts)
         if len(badge) > 52:
             badge = badge[:49] + "..."
         return _build(mode, "#F97316", "#C2410C", 6, badge, all_hints)
     if guide_only:
-        return _build("ready", "#14B8A6", "#0F766E", 4, "READY · GUIDE ONLY", all_hints)
-    return _build("ready", "#22C55E", "#15803D", 4, "READY", all_hints)
+        badge = "READY · GUIDE ONLY · MUTED" if tts_muted else "READY · GUIDE ONLY"
+        return _build("ready", "#14B8A6", "#0F766E", 4, badge, all_hints)
+    badge = "READY · MUTED" if tts_muted else "READY"
+    return _build("ready", "#22C55E", "#15803D", 4, badge, all_hints)

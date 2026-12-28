@@ -1,6 +1,6 @@
 ---
 name: win-computer-use
-description: Live Windows 11 computer-use loop with toggle F8 (audio .mp3) and F9 (screen+audio .mp4) steering, F10 pause, Shift+F10 stop/cancel, Ctrl+Shift+F10 exit, offline WinRT OCR, deep UIA, guide-only mode, live mic meter border, offline Kokoro ONNX neural TTS with bottom-center subtitles, and managed click-through highlights. Activate when the user wants desktop control, real-time guided computer use, or finding/pointing at Windows UI elements.
+description: Live Windows 11 computer-use loop with toggle F8 (audio .mp3) and F9 (screen+audio .mp4) steering, F10 pause, Shift+F8 TTS mute, Shift+F9 TTS speech history overlay, Shift+F10 stop/cancel, Ctrl+Shift+F10 exit, offline WinRT OCR, deep UIA, guide-only mode, live mic meter border, offline Kokoro ONNX neural TTS with bottom-center subtitles, and managed click-through highlights. Activate when the user wants desktop control, real-time guided computer use, or finding/pointing at Windows UI elements.
 ---
 
 # Win Computer Use — Live Desktop Control Loop
@@ -76,6 +76,8 @@ While active, the click-through border + two-part top-center pill (**bold state 
 - **Tap `F8`** (`WIN_COMPUTER_USE_KEY_AUDIO`): Toggle audio recording → `.mp3` *(immediately stops in-flight TTS/subtitles; active anytime during a session, including while `WORKING` and `PAUSED`; recording while `PAUSED` stays paused until you press `F10` to resume)*
 - **Tap `F9`** (`WIN_COMPUTER_USE_KEY_VIDEO`): Toggle screen + cursor + audio recording → `.mp4` *(immediately stops in-flight TTS/subtitles; active anytime during a session, including while `WORKING` and `PAUSED`; recording while `PAUSED` stays paused until you press `F10` to resume)*
 - **Tap `F10`** (`WIN_COMPUTER_USE_KEY_PAUSE`): Pause / resume agent input *(always active during a session, including while Orange `WORKING`)*
+- **Tap `Shift+F8`** (`WIN_COMPUTER_USE_KEY_MUTE`): Mute / unmute TTS audio playback while keeping bottom-center subtitles visible for a reading delay and showing `MUTED` on the top pill *(always active during a session)*
+- **Tap `Shift+F9`** (`WIN_COMPUTER_USE_KEY_HISTORY`): Toggle the top-left **TTS Speech History** HUD overlay card showing recent timestamped utterances including `[M]` muted entries *(always active during a session)*
 - **Tap `Shift+F10`** (`WIN_COMPUTER_USE_KEY_STOP`): Stop / cancel current task, in-flight TTS/subtitles, and recordings, switching to Green `STOPPED` *(always active during a session)*
 - **Tap `Ctrl+Shift+F10`** (`WIN_COMPUTER_USE_KEY_EXIT`): Exit — ends the session completely (hides border/subtitles, cancels speech, clears highlights, releases all hotkeys, aborts recordings, cleans up clips, and stops the agent) *(always active during a session)*
 

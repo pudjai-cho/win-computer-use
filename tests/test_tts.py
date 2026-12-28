@@ -690,3 +690,100 @@ def test_play_audio_chunks_cancel_during_stop_returns_false(
     assert [name for name, _ in events] == ["start", "write", "write", "write", "stop", "close"]
     assert events[-2] == ("stop", True)
     assert events[-1] == ("close", True)
+
+
+def test_windows_tts_mute_skips_audio_and_emits_muted_callback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[tuple[int, str]] = []
+    ended: list[tuple[int, bool]] = []
+    muted_events: list[tuple[int, str]] = []
+    synth_calls: list[str] = []
+    playing = threading.Event()
+    end_ev = threading.Event()
+
+    def _fake_play(samples, sample_rate, is_cancelled, stream_holder, lock) -> bool:
+        del samples, sample_rate, stream_holder, lock
+        playing.set()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if is_cancelled():
+                return False
+            time.sleep(0.01)
+        return True
+
+    monkeypatch.setattr(tts_mod, "play_audio", _fake_play)
+
+    cfg = _make_cfg(tmp_path, tts_backend="kokoro")
+    tts = WindowsTTS(
+        config=cfg,
+        on_speech_start=lambda rid, text: started.append((rid, text)),
+        on_speech_end=lambda rid, cancelled: (ended.append((rid, cancelled)), end_ev.set()),
+        on_speech_muted=lambda rid, text: muted_events.append((rid, text)),
+    )
+    monkeypatch.setattr(tts._kokoro, "is_available", lambda: True)
+    monkeypatch.setattr(tts._kokoro_zh, "is_available", lambda: False)
+
+    def _fake_synth(text, **kw):
+        del kw
+        synth_calls.append(text)
+        return np.zeros(240, dtype=np.float32), 24000
+
+    monkeypatch.setattr(tts._kokoro, "synthesize", _fake_synth)
+    try:
+        assert tts.muted is False
+        assert tts.status()["muted"] is False
+
+        # Start speaking, then mute mid-speech -> stops audio, emits end(cancelled=False) so subtitle lingers.
+        assert tts.speak("Now playing.") is True
+        assert playing.wait(timeout=2.0)
+        assert tts.set_muted(True) is True
+        assert tts.muted is True
+        assert tts.status()["muted"] is True
+        assert end_ev.wait(timeout=1.0)
+        assert ended == [(1, False)]
+
+        # Speaking while muted skips synthesis/playback and fires on_speech_muted with normalized text.
+        synth_calls.clear()
+        assert tts.speak("我用鼠标点击了软件", lang="zh") is True
+        assert tts.speak("Silent update.") is True
+        assert muted_events == [(2, "我用滑鼠點選了軟體"), (3, "Silent update.")]
+        assert synth_calls == []
+
+        # Unmuting resumes synthesis/playback.
+        end_ev.clear()
+        assert tts.set_muted(False) is False
+        assert tts.status()["muted"] is False
+        assert tts.speak("Back online.") is True
+        assert ("start", 4, "Back online.") in [("start", r, t) for r, t in started]
+    finally:
+        tts.close()
+
+
+def test_tts_history_helpers_normalize_and_estimate_reading_delay() -> None:
+    from win_computer_use_mcp.tts_history import (
+        TtsHistoryEntry,
+        estimate_muted_subtitle_sec,
+        normalize_tts_history,
+    )
+
+    raw = [
+        {"seq": 1, "text": "  First   line  ", "timestamp": "12:00:01", "created_at": "t1", "muted": False},
+        {"seq": 2, "text": "   ", "timestamp": "12:00:02", "created_at": "t2", "muted": False},
+        TtsHistoryEntry(seq=3, text="Second line", timestamp="12:00:03", created_at="t3", muted=True),
+        {"seq": 4, "text": "Third line", "timestamp": "12:00:04", "created_at": "t4", "muted": False},
+    ]
+    norm = normalize_tts_history(raw, max_items=2)
+    assert [e.seq for e in norm] == [3, 4]
+    assert norm[0].muted is True
+    assert norm[1].text == "Third line"
+    assert norm[0].to_dict()["seq"] == 3
+
+    # Short English text uses minimum reading delay + linger
+    assert estimate_muted_subtitle_sec("Hi.", linger_sec=2.0) == pytest.approx(4.5)
+    # Very long text caps reading delay at 12.0s + linger
+    assert estimate_muted_subtitle_sec("x" * 500, linger_sec=1.5) == pytest.approx(13.5)
+    # CJK characters are weighted heavier than ASCII
+    cjk_dur = estimate_muted_subtitle_sec("我用滑鼠點選了軟體設定視窗。" * 3, linger_sec=0.0)
+    ascii_dur = estimate_muted_subtitle_sec("a" * len("我用滑鼠點選了軟體設定視窗。" * 3), linger_sec=0.0)
+    assert cjk_dur > ascii_dur

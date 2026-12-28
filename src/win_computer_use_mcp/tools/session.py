@@ -214,6 +214,8 @@ def register_session_tools(mcp: MCPServer) -> None:
         ka = app.config.key_audio.upper()
         kv = app.config.key_video.upper()
         kp = app.config.key_pause.upper()
+        km = app.config.key_mute.upper()
+        kh = app.config.key_history.upper()
         ks = app.config.key_stop.upper()
         ke = app.config.key_exit.upper()
         is_toggle = app.config.recording_mode == "toggle"
@@ -232,6 +234,8 @@ def register_session_tools(mcp: MCPServer) -> None:
                 "exclude_from_capture": app.config.border_exclude_capture,
             },
             "subtitles_enabled": app.config.subtitles_enabled,
+            "tts_muted": app.state.tts_muted,
+            "tts_history_visible": app.state.tts_history_visible,
             "tts": app.tts.status() if hasattr(app.tts, "status") else {},
             "click_feedback": app.config.click_feedback,
             "hotkeys": {
@@ -243,6 +247,8 @@ def register_session_tools(mcp: MCPServer) -> None:
                     ka: f"{rec_verb} audio (.mp3) anytime during an active session (including working or paused)",
                     kv: f"{rec_verb} screen + cursor + audio (.mp4) anytime during an active session (including working or paused)",
                     kp: "tap to pause / resume agent input",
+                    km: "tap to mute / unmute TTS audio (keeps subtitles visible)",
+                    kh: "tap to toggle on-screen TTS speech history overlay",
                     ks: "tap to cancel current task and wait for new recording",
                     ke: "tap to end the session completely (hide border, release hotkeys, stop agent)",
                 },
@@ -292,6 +298,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         payload: dict[str, Any] = {
             "ok": ok,
             "spoken": display_text,
+            "muted": bool(getattr(app.tts, "muted", app.state.tts_muted)),
             "backend": getattr(app.tts, "active_backend", "sapi"),
             "subtitles_enabled": app.config.subtitles_enabled,
         }
