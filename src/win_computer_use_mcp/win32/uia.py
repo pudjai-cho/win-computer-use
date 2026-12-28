@@ -26,6 +26,14 @@ using System.Windows.Automation;
 public static class WcuUiaFast {
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    private const uint GW_OWNER = 4;
+    private const uint GA_ROOTOWNER = 3;
 
     private static readonly HashSet<string> Interactive = new HashSet<string>(StringComparer.Ordinal) {
         "Button","Edit","ComboBox","CheckBox","RadioButton","TabItem",
@@ -33,8 +41,21 @@ public static class WcuUiaFast {
         "DataItem","Document","MenuBar","ToolBar"
     };
     private static readonly HashSet<string> Wrappers = new HashSet<string>(StringComparer.Ordinal) {
-        "Pane","Group","Custom","Window","Document","ScrollBar"
+        "Pane","Group","Custom","Window","Document","ScrollBar","Dialog","Menu"
     };
+
+    private static string NormText(string s) {
+        if (string.IsNullOrEmpty(s)) return "";
+        var sb = new StringBuilder(s.Length);
+        for (int i = 0; i < s.Length; i++) {
+            char c = s[i];
+            if (c == '\u2018' || c == '\u2019' || c == '\u201B' || c == '\u2032') sb.Append('\'');
+            else if (c == '\u201C' || c == '\u201D' || c == '\u201F' || c == '\u2033') sb.Append('"');
+            else if (c == '\u00A0') sb.Append(' ');
+            else sb.Append(c);
+        }
+        return sb.ToString().Trim().ToLowerInvariant();
+    }
 
     private static string Esc(string s) {
         if (string.IsNullOrEmpty(s)) return "";
@@ -83,6 +104,7 @@ public static class WcuUiaFast {
         cr.Add(AutomationElement.BoundingRectangleProperty);
         cr.Add(AutomationElement.IsOffscreenProperty);
         cr.Add(AutomationElement.IsEnabledProperty);
+        cr.Add(AutomationElement.NativeWindowHandleProperty);
         cr.TreeFilter = Automation.ControlViewCondition;
         cr.TreeScope = TreeScope.Element;
 
@@ -95,13 +117,40 @@ public static class WcuUiaFast {
         string winTitle = "";
         try { winTitle = root.Cached.Name ?? ""; } catch {}
 
-        string q = (query ?? "").Trim().ToLowerInvariant();
+        string q = NormText(query);
         string ctFilter = (controlType ?? "").Trim().ToLowerInvariant();
         int maxRawDepth = Math.Max(24, maxDepth * 2);
 
+        var visitedHwnds = new HashSet<int> { hwnd.ToInt32() };
+        var ownedPopups = new List<IntPtr>();
+        try {
+            EnumWindows((h, lp) => {
+                if (ownedPopups.Count >= 8) return false;
+                if (h != hwnd && IsWindowVisible(h)) {
+                    if (GetWindow(h, GW_OWNER) == hwnd || GetAncestor(h, GA_ROOTOWNER) == hwnd) {
+                        ownedPopups.Add(h);
+                    }
+                }
+                return true;
+            }, IntPtr.Zero);
+        } catch {}
+
         var chromeQueue = new Queue<Node>();
         var docQueue = new Queue<Node>();
+        foreach (IntPtr popupHwnd in ownedPopups) {
+            try {
+                AutomationElement popupRoot;
+                using (cr.Activate()) {
+                    popupRoot = AutomationElement.FromHandle(popupHwnd);
+                }
+                if (popupRoot != null) {
+                    visitedHwnds.Add(popupHwnd.ToInt32());
+                    chromeQueue.Enqueue(new Node { El = popupRoot, Sem = 0, Raw = 0, InDoc = false });
+                }
+            } catch {}
+        }
         chromeQueue.Enqueue(new Node { El = root, Sem = 0, Raw = 0, InDoc = false });
+        var emittedKeys = new HashSet<string>(StringComparer.Ordinal);
         bool preferDoc = true;
         var sb = new StringBuilder(4096);
         sb.Append("{\"ok\":true,\"window_title\":\"").Append(Esc(winTitle))
@@ -150,25 +199,34 @@ public static class WcuUiaFast {
                     if (include && enabledOnly && !isEnabled) include = false;
                     if (include && ctFilter.Length > 0 && ct.ToLowerInvariant() != ctFilter) include = false;
                     if (include && q.Length > 0) {
-                        string nl = name.Trim().ToLowerInvariant();
-                        string al = autoId.Trim().ToLowerInvariant();
+                        string nl = NormText(name);
+                        string al = NormText(autoId);
                         include = exact ? (nl == q || al == q) : (nl.Contains(q) || al.Contains(q));
                     }
                     if (include) {
-                        if (count > 0) sb.Append(',');
-                        sb.Append("{\"type\":\"").Append(Esc(ct))
-                          .Append("\",\"name\":\"").Append(Esc(name)).Append('"');
-                        if (autoId.Length > 0) {
-                            sb.Append(",\"automation_id\":\"").Append(Esc(autoId)).Append('"');
+                        int rl = (int)Math.Round(rect.Left);
+                        int rt = (int)Math.Round(rect.Top);
+                        int rw = (int)Math.Round(rect.Width);
+                        int rh = (int)Math.Round(rect.Height);
+                        string dedupKey = ct + "\0" + name + "\0" + autoId + "\0" + rl + "\0" + rt + "\0" + rw + "\0" + rh;
+                        if (!emittedKeys.Add(dedupKey)) {
+                            include = false;
+                        } else {
+                            if (count > 0) sb.Append(',');
+                            sb.Append("{\"type\":\"").Append(Esc(ct))
+                              .Append("\",\"name\":\"").Append(Esc(name)).Append('"');
+                            if (autoId.Length > 0) {
+                                sb.Append(",\"automation_id\":\"").Append(Esc(autoId)).Append('"');
+                            }
+                            sb.Append(",\"enabled\":").Append(isEnabled ? "true" : "false")
+                              .Append(",\"depth\":").Append(item.Sem)
+                              .Append(",\"left\":").Append(rl)
+                              .Append(",\"top\":").Append(rt)
+                              .Append(",\"width\":").Append(rw)
+                              .Append(",\"height\":").Append(rh)
+                              .Append('}');
+                            count++;
                         }
-                        sb.Append(",\"enabled\":").Append(isEnabled ? "true" : "false")
-                          .Append(",\"depth\":").Append(item.Sem)
-                          .Append(",\"left\":").Append((int)Math.Round(rect.Left))
-                          .Append(",\"top\":").Append((int)Math.Round(rect.Top))
-                          .Append(",\"width\":").Append((int)Math.Round(rect.Width))
-                          .Append(",\"height\":").Append((int)Math.Round(rect.Height))
-                          .Append('}');
-                        count++;
                     }
                 }
 
@@ -188,6 +246,11 @@ public static class WcuUiaFast {
                             }
                             try {
                                 AutomationElement child = children[i];
+                                int childHwnd = 0;
+                                try { childHwnd = child.Cached.NativeWindowHandle; } catch {}
+                                if (childHwnd != 0 && visitedHwnds.Contains(childHwnd)) {
+                                    continue;
+                                }
                                 bool childInDoc = item.InDoc;
                                 if (!childInDoc) {
                                     var childCtObj = child.Cached.ControlType;

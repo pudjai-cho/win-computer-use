@@ -37,5 +37,33 @@ def test_uia_inspect_smoke() -> None:
         assert "hint" in filtered
         assert "ocr_screen" in filtered["hint"]
         assert "click_text" in filtered["hint"]
+
+        # Curly apostrophe / NBSP query runs cleanly through NormText
+        norm_q = uia.inspect(
+            monitor="primary",
+            hwnd=res["hwnd"] or None,
+            max_depth=4,
+            max_elements=10,
+            query="don\u2019t\u00a0match_xyz",
+            exact=True,
+        )
+        assert norm_q["ok"] is True
+        assert norm_q["count"] == 0
+
+        # If any named element exists, its name with NBSP/curly quotes should still match
+        named = [el for el in res["elements"] if el.get("name")]
+        if named:
+            sample_name = named[0]["name"].replace("'", "\u2019").replace('"', "\u201d")
+            rematched = uia.inspect(
+                monitor="primary",
+                hwnd=res["hwnd"] or None,
+                max_depth=4,
+                max_elements=50,
+                interactive_only=False,
+                query=sample_name,
+                exact=True,
+            )
+            assert rematched["ok"] is True
+            assert rematched["count"] >= 1
     finally:
         uia.close()

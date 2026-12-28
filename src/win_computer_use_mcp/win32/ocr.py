@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 import string
 import tempfile
 import threading
@@ -18,7 +19,25 @@ from .dpi import get_display_topology_key
 from .geometry import rect_to_normalized_box, resolve_capture_rect
 
 _EDGE_PUNCT = string.punctuation
+_QUOTE_TRANS = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201b": "'",
+        "\u2032": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u201f": '"',
+        "\u2033": '"',
+        "\u00a0": " ",
+    }
+)
+_SEP_SPLIT_RE = re.compile(r"[_\-/]+")
 _MSS_LOCAL = threading.local()
+
+
+def _normalize_text(text: str) -> str:
+    return text.translate(_QUOTE_TRANS).lower()
 
 
 def _grab_rgb(capture_rect: dict[str, int]) -> Image.Image:
@@ -155,10 +174,11 @@ def _find_matching_spans(
     text = str(line.get("text") or "")
     if not words:
         return []
-    tokens = [t for t in needle.split() if t]
+    norm_needle = _normalize_text(needle).strip()
+    tokens = [t for t in norm_needle.split() if t]
     if not tokens:
         return []
-    lower_words = [str(w.get("text") or "").lower() for w in words]
+    lower_words = [_normalize_text(str(w.get("text") or "")) for w in words]
     matches: list[dict[str, Any]] = []
 
     if len(tokens) == 1:
@@ -182,11 +202,97 @@ def _find_matching_spans(
                 )
 
     if not matches:
-        line_lower = text.strip().lower()
-        if (line_lower == needle) if exact else (needle in line_lower):
+        line_lower = _normalize_text(text).strip()
+        if (line_lower == norm_needle) if exact else (norm_needle in line_lower):
             rx, ry, rw, rh = _union_rect(words)
             matches.append({"text": text, "rect": (rx, ry, rw, rh)})
+
+    if not matches and not exact:
+        sep_tokens = [part for tok in tokens for part in _SEP_SPLIT_RE.split(tok) if part]
+        if sep_tokens:
+            expanded: list[tuple[str, int]] = []
+            for w_idx, lw in enumerate(lower_words):
+                for part in _SEP_SPLIT_RE.split(lw):
+                    if part:
+                        expanded.append((part, w_idx))
+            span_len = len(sep_tokens)
+            seen_spans: set[tuple[int, int]] = set()
+            for start in range(0, len(expanded) - span_len + 1):
+                if all(
+                    sep_tok in expanded[start + offset][0]
+                    for offset, sep_tok in enumerate(sep_tokens)
+                ):
+                    word_indices = [expanded[start + offset][1] for offset in range(span_len)]
+                    w_start, w_end = min(word_indices), max(word_indices)
+                    if (w_start, w_end) in seen_spans:
+                        continue
+                    seen_spans.add((w_start, w_end))
+                    slice_words = words[w_start : w_end + 1]
+                    rx, ry, rw, rh = _union_rect(slice_words)
+                    matches.append(
+                        {
+                            "text": " ".join(str(w["text"]) for w in slice_words),
+                            "rect": (rx, ry, rw, rh),
+                        }
+                    )
     return matches
+
+
+def _stitch_adjacent_lines(raw_lines: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge tightly gap-bounded same-row OCR lines (only returns merged chains of 2+ lines)."""
+    entries: list[tuple[float, float, float, float, dict[str, Any]]] = []
+    for line in raw_lines:
+        words = line.get("words") or []
+        if not words:
+            continue
+        lx, ly, lw, lh = _union_rect(words)
+        entries.append((lx, ly, lw, lh, line))
+
+    entries.sort(key=lambda item: (item[1] + item[3] / 2.0, item[0]))
+    rows: list[list[tuple[float, float, float, float, dict[str, Any]]]] = []
+    for entry in entries:
+        _x, y, _w, h, _line = entry
+        placed = False
+        for row in rows:
+            _rx, ry, _rw, rh, _rline = row[-1]
+            overlap = min(y + h, ry + rh) - max(y, ry)
+            if overlap >= 0.5 * min(h, rh):
+                row.append(entry)
+                placed = True
+                break
+        if not placed:
+            rows.append([entry])
+
+    stitched: list[dict[str, Any]] = []
+    for row in rows:
+        if len(row) < 2:
+            continue
+        row.sort(key=lambda item: item[0])
+        chains: list[list[tuple[float, float, float, float, dict[str, Any]]]] = [[row[0]]]
+        for entry in row[1:]:
+            prev = chains[-1][-1]
+            px, py, pw, ph, _pline = prev
+            ex, ey, _ew, eh, _eline = entry
+            overlap = min(py + ph, ey + eh) - max(py, ey)
+            gap = ex - (px + pw)
+            if overlap >= 0.5 * min(ph, eh) and (-0.5 * min(ph, eh) <= gap <= 1.5 * max(ph, eh)):
+                chains[-1].append(entry)
+            else:
+                chains.append([entry])
+        for chain in chains:
+            if len(chain) < 2:
+                continue
+            merged_words = sorted(
+                (w for item in chain for w in (item[4].get("words") or [])),
+                key=lambda w: (float(w["x"]), float(w["y"])),
+            )
+            merged_text = " ".join(
+                str(item[4].get("text") or "").strip()
+                for item in chain
+                if str(item[4].get("text") or "").strip()
+            )
+            stitched.append({"text": merged_text, "words": merged_words})
+    return stitched
 
 
 class WindowsOCR:
@@ -233,9 +339,10 @@ class WindowsOCR:
         clean_query = (query or "").strip()
         needle = clean_query.lower()
 
+        raw_lines = raw.get("lines") or []
         lines_out: list[dict[str, Any]] = []
         matches_out: list[dict[str, Any]] = []
-        for line in raw.get("lines") or []:
+        for line in raw_lines:
             words = line.get("words") or []
             if not words:
                 continue
@@ -255,6 +362,23 @@ class WindowsOCR:
                     match_item: dict[str, Any] = {
                         "text": span["text"],
                         "line": str(line.get("text") or ""),
+                        **sbox,
+                    }
+                    if include_screen_center:
+                        match_item["screen_center"] = [
+                            int(round(origin_x + sx + sw / 2.0)),
+                            int(round(origin_y + sy + sh / 2.0)),
+                        ]
+                    matches_out.append(match_item)
+
+        if needle and not matches_out:
+            for stitched in _stitch_adjacent_lines(raw_lines):
+                for span in _find_matching_spans(stitched, needle, exact=exact):
+                    sx, sy, sw, sh = span["rect"]
+                    sbox = rect_to_normalized_box(sx, sy, sw, sh, mon, origin_x=origin_x, origin_y=origin_y)
+                    match_item = {
+                        "text": span["text"],
+                        "line": str(stitched.get("text") or ""),
                         **sbox,
                     }
                     if include_screen_center:

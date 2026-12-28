@@ -489,6 +489,22 @@ def _matches_foreground(user32: ctypes.WinDLL, target_hwnd: int, fg_hwnd: int) -
     return owner == target_hwnd
 
 
+def is_same_window_or_owned(hwnd: int, owner_hwnd: int) -> bool:
+    """Return True when `hwnd` equals `owner_hwnd` or is an owned popup/dialog of it."""
+    if not hwnd or not owner_hwnd:
+        return False
+    h_int = int(hwnd)
+    o_int = int(owner_hwnd)
+    if h_int == o_int:
+        return True
+    if sys.platform != "win32":
+        return False
+    try:
+        return _matches_foreground(_get_user32(), o_int, h_int)
+    except Exception:
+        return False
+
+
 def focus_window(
     hwnd: int | None = None,
     title: str = "",

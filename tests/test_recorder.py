@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -51,6 +52,14 @@ def test_compute_audio_stats_silence_and_signal() -> None:
     assert -11.0 <= peak_s <= -9.5
     assert -11.0 <= rms_s <= -9.5
     assert silent_s is False
+
+    # Near full-scale sample rounds to 0.0 dBFS without returning -0.0
+    peak_fs, rms_fs, silent_fs = compute_audio_stats(
+        32767, float(32767 * 32767 * 100), 100, silence_threshold_db=-50.0
+    )
+    assert peak_fs == 0.0 and math.copysign(1.0, peak_fs) > 0
+    assert rms_fs == 0.0 and math.copysign(1.0, rms_fs) > 0
+    assert silent_fs is False
 
 
 def test_rms_to_meter_level_logarithmic_sensitivity() -> None:

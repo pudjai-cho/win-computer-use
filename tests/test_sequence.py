@@ -863,3 +863,95 @@ def test_drag_with_end_monitor_across_mismatched_resolutions(tmp_path: Path, mon
     assert data["results"][0]["screen_pos"] == {"x": 960, "y": 540}
     assert data["results"][0]["end_screen_pos"] == {"x": 3200, "y": 720}
     assert calls == [("mouse_drag", (960, 540, 3200, 720, 300, None))]
+
+
+def test_click_ui_and_click_text_allow_owned_popup_but_block_unrelated(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    _patch_io(monkeypatch, calls)
+
+    # Owned popup 2001 belongs to owner window 1001; 7777 is unrelated.
+    monkeypatch.setattr(seq_mod, "get_foreground_hwnd", lambda: 2001)
+    monkeypatch.setattr(seq_mod, "get_root_window_at_point", lambda _x, _y: 2001)
+    monkeypatch.setattr(
+        seq_mod,
+        "is_same_window_or_owned",
+        lambda h, owner: (h, owner) == (2001, 1001),
+    )
+
+    class _OwnedUIA:
+        def inspect(self, **_kwargs: Any) -> dict[str, Any]:
+            return {
+                "ok": True,
+                "hwnd": 1001,
+                "elements": [
+                    {
+                        "type": "Button",
+                        "name": "Don't save",
+                        "center": [500.0, 550.0],
+                        "rect_normalized": {},
+                    }
+                ],
+            }
+
+        def close(self) -> None:
+            pass
+
+    class _OwnedOCR:
+        def ocr_capture(self, **_kwargs: Any) -> dict[str, Any]:
+            return {
+                "ok": True,
+                "hwnd": 1001,
+                "matches": [
+                    {
+                        "text": "Don't save",
+                        "line": "Don't save",
+                        "center": [500.0, 550.0],
+                        "rect_normalized": {},
+                    }
+                ],
+            }
+
+        def close(self) -> None:
+            pass
+
+    app.uia = _OwnedUIA()  # type: ignore[assignment]
+    app.ocr = _OwnedOCR()  # type: ignore[assignment]
+
+    ui_res = json.loads(
+        execute_action_sequence(
+            app, [ActionStep(op="click_ui", query="Don't save")], hwnd=1001, default_delay_ms=0
+        ).content[0].text
+    )
+    assert ui_res["ok"] is True
+
+    calls.clear()
+    txt_res = json.loads(
+        execute_action_sequence(
+            app, [ActionStep(op="click_text", query="Don't save")], hwnd=1001, default_delay_ms=0
+        ).content[0].text
+    )
+    assert txt_res["ok"] is True
+
+    # Unrelated window 7777 still triggers target_occluded
+    calls.clear()
+    monkeypatch.setattr(seq_mod, "get_root_window_at_point", lambda _x, _y: 7777)
+    ui_occ = json.loads(
+        execute_action_sequence(
+            app, [ActionStep(op="click_ui", query="Don't save")], hwnd=1001, default_delay_ms=0
+        ).content[0].text
+    )
+    assert ui_occ["ok"] is False and ui_occ["stop_reason"] == "target_occluded"
+    assert ui_occ["results"][0]["occluding_hwnd"] == 7777
+    assert calls == []
+
+    txt_occ = json.loads(
+        execute_action_sequence(
+            app, [ActionStep(op="click_text", query="Don't save")], hwnd=1001, default_delay_ms=0
+        ).content[0].text
+    )
+    assert txt_occ["ok"] is False and txt_occ["stop_reason"] == "target_occluded"
+    assert txt_occ["results"][0]["occluding_hwnd"] == 7777
+    assert calls == []

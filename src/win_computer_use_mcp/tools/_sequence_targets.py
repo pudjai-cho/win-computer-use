@@ -37,6 +37,16 @@ def _ocr_candidate_summary(matches: list[dict[str, Any]], limit: int = 8) -> lis
     ]
 
 
+def _same_or_owned(
+    hwnd: int,
+    expected_hwnd: int,
+    is_same_or_owned_fn: Callable[[int, int], bool] | None,
+) -> bool:
+    if hwnd == expected_hwnd:
+        return True
+    return is_same_or_owned_fn is not None and bool(is_same_or_owned_fn(hwnd, expected_hwnd))
+
+
 def run_click_ui(
     app: AppContext,
     step: Any,
@@ -49,6 +59,7 @@ def run_click_ui(
     get_fg_hwnd: Callable[[], int],
     get_root_at_point: Callable[[int, int], int],
     is_uipi_blocked_fn: Callable[[int], bool] | None = None,
+    is_same_or_owned_fn: Callable[[int, int], bool] | None = None,
 ) -> tuple[dict[str, Any], str | None, dict[str, Any] | None]:
     """Locate a unique, enabled, unoccluded interactive UIA control and click it via SendInput."""
     step_res: dict[str, Any] = {"index": idx, "op": "click_ui", "ok": True, "query": step.query}
@@ -56,7 +67,7 @@ def run_click_ui(
     # 1) Foreground drift guard
     if expected_hwnd > 0:
         cur_fg = int(get_fg_hwnd() or 0)
-        if cur_fg > 0 and cur_fg != expected_hwnd:
+        if cur_fg > 0 and not _same_or_owned(cur_fg, expected_hwnd, is_same_or_owned_fn):
             step_res["ok"] = False
             step_res["error"] = "Foreground window changed before click_ui"
             step_res["expected_hwnd"] = expected_hwnd
@@ -107,7 +118,7 @@ def run_click_ui(
     # 3) WindowFromPoint occlusion check
     resolved_hwnd = target_hwnd or int(res.get("hwnd") or 0)
     top_hwnd = int(get_root_at_point(px, py) or 0)
-    if resolved_hwnd > 0 and top_hwnd > 0 and top_hwnd != resolved_hwnd:
+    if resolved_hwnd > 0 and top_hwnd > 0 and not _same_or_owned(top_hwnd, resolved_hwnd, is_same_or_owned_fn):
         step_res["ok"] = False
         step_res["error"] = "Target UIA control is occluded by another window"
         step_res["target_hwnd"] = resolved_hwnd
@@ -162,6 +173,7 @@ def run_click_text(
     get_fg_hwnd: Callable[[], int],
     get_root_at_point: Callable[[int, int], int],
     is_uipi_blocked_fn: Callable[[int], bool] | None = None,
+    is_same_or_owned_fn: Callable[[int, int], bool] | None = None,
 ) -> tuple[dict[str, Any], str | None, dict[str, Any] | None]:
     """Locate a unique, unoccluded visible text match via fresh WinRT OCR and click it."""
     step_res: dict[str, Any] = {"index": idx, "op": "click_text", "ok": True, "query": step.query}
@@ -169,7 +181,7 @@ def run_click_text(
     # 1) Foreground drift guard
     if expected_hwnd > 0:
         cur_fg = int(get_fg_hwnd() or 0)
-        if cur_fg > 0 and cur_fg != expected_hwnd:
+        if cur_fg > 0 and not _same_or_owned(cur_fg, expected_hwnd, is_same_or_owned_fn):
             step_res["ok"] = False
             step_res["error"] = "Foreground window changed before click_text"
             step_res["expected_hwnd"] = expected_hwnd
@@ -219,7 +231,7 @@ def run_click_text(
     # 3) WindowFromPoint occlusion check
     resolved_hwnd = target_hwnd or int(res.get("hwnd") or 0)
     top_hwnd = int(get_root_at_point(px, py) or 0)
-    if resolved_hwnd > 0 and top_hwnd > 0 and top_hwnd != resolved_hwnd:
+    if resolved_hwnd > 0 and top_hwnd > 0 and not _same_or_owned(top_hwnd, resolved_hwnd, is_same_or_owned_fn):
         step_res["ok"] = False
         step_res["error"] = "Target text is occluded by another window"
         step_res["target_hwnd"] = resolved_hwnd

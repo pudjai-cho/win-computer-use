@@ -47,8 +47,12 @@ def compute_audio_stats(
         if peak_abs > 0
         else -96.0
     )
+    if peak_db == 0.0:
+        peak_db = 0.0
     rms = math.sqrt(max(0.0, float(sum_sq)) / float(sample_count))
     rms_db = round(20.0 * math.log10(rms / 32768.0), 1) if rms > 0.0 else -96.0
+    if rms_db == 0.0:
+        rms_db = 0.0
     is_silent = peak_db < float(silence_threshold_db)
     return peak_db, rms_db, is_silent
 

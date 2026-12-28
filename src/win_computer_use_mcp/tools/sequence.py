@@ -25,6 +25,7 @@ from ..win32 import (
     get_root_window_at_point,
     get_window_process_name,
     get_window_title,
+    is_same_window_or_owned,
     is_window_uipi_blocked,
     keyboard_hotkey,
     keyboard_press,
@@ -612,6 +613,7 @@ def execute_action_sequence(
                         get_fg_hwnd=get_foreground_hwnd,
                         get_root_at_point=get_root_window_at_point,
                         is_uipi_blocked_fn=is_window_uipi_blocked,
+                        is_same_or_owned_fn=is_same_window_or_owned,
                     )
                     if post_blocked is not None:
                         return text_result(
@@ -633,6 +635,7 @@ def execute_action_sequence(
                         get_fg_hwnd=get_foreground_hwnd,
                         get_root_at_point=get_root_window_at_point,
                         is_uipi_blocked_fn=is_window_uipi_blocked,
+                        is_same_or_owned_fn=is_same_window_or_owned,
                     )
                     if post_blocked is not None:
                         return text_result(

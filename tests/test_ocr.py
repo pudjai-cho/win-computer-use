@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from win_computer_use_mcp.win32.ocr import WindowsOCR, _find_matching_spans
+from win_computer_use_mcp.win32.ocr import WindowsOCR, _find_matching_spans, _stitch_adjacent_lines
 
 
 def test_ocr_image_file_recognizes_synthetic_text(tmp_path: Path) -> None:
@@ -57,6 +57,69 @@ def test_find_matching_spans_exact_avoids_substring_collisions() -> None:
 
     assert _find_matching_spans(line, "oo", exact=True) == []
     assert _find_matching_spans(line, "book token", exact=True)[0]["text"] == "Book Token"
+
+
+def test_find_matching_spans_quote_normalization_and_separator_fallback() -> None:
+    dialog_line = {
+        "text": "Don\u2019t save",
+        "words": [
+            {"text": "Don\u2019t", "x": 10, "y": 10, "width": 45, "height": 18},
+            {"text": "save", "x": 60, "y": 10, "width": 40, "height": 18},
+        ],
+    }
+    assert _find_matching_spans(dialog_line, "Don't save", exact=True)[0]["text"] == "Don\u2019t save"
+    assert _find_matching_spans(dialog_line, "Don't save", exact=False)[0]["text"] == "Don\u2019t save"
+
+    token_line = {
+        "text": "OCR TARGET TOKEN 9876",
+        "words": [
+            {"text": "OCR", "x": 10, "y": 10, "width": 30, "height": 16},
+            {"text": "TARGET", "x": 46, "y": 10, "width": 52, "height": 16},
+            {"text": "TOKEN", "x": 104, "y": 10, "width": 48, "height": 16},
+            {"text": "9876", "x": 158, "y": 10, "width": 36, "height": 16},
+        ],
+    }
+    assert _find_matching_spans(token_line, "OCR_TARGET_TOKEN_9876", exact=True) == []
+    fallback = _find_matching_spans(token_line, "OCR_TARGET_TOKEN_9876", exact=False)
+    assert len(fallback) == 1
+    assert fallback[0]["text"] == "OCR TARGET TOKEN 9876"
+
+
+def test_stitch_adjacent_lines_respects_gap_bound() -> None:
+    close_lines = [
+        {
+            "text": "OCR TARGET TOKEN",
+            "words": [
+                {"text": "OCR", "x": 10, "y": 20, "width": 30, "height": 14},
+                {"text": "TARGET", "x": 46, "y": 20, "width": 52, "height": 14},
+                {"text": "TOKEN", "x": 104, "y": 20, "width": 46, "height": 14},
+            ],
+        },
+        {
+            "text": "98761",
+            "words": [
+                {"text": "98761", "x": 158, "y": 20, "width": 40, "height": 14},
+            ],
+        },
+    ]
+    stitched = _stitch_adjacent_lines(close_lines)
+    assert len(stitched) == 1
+    assert stitched[0]["text"] == "OCR TARGET TOKEN 98761"
+    matches = _find_matching_spans(stitched[0], "OCR_TARGET_TOKEN_9876", exact=False)
+    assert len(matches) == 1
+    assert matches[0]["text"] == "OCR TARGET TOKEN 98761"
+
+    wide_gap_buttons = [
+        {
+            "text": "Save",
+            "words": [{"text": "Save", "x": 100, "y": 50, "width": 36, "height": 14}],
+        },
+        {
+            "text": "Cancel",
+            "words": [{"text": "Cancel", "x": 260, "y": 50, "width": 48, "height": 14}],
+        },
+    ]
+    assert _stitch_adjacent_lines(wide_gap_buttons) == []
 
 
 def test_ocr_capture_bmp_path_smoke() -> None:
