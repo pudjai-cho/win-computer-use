@@ -79,6 +79,8 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
         mouse_props = by_name["mouse_action"].input_schema["properties"]
         for field_name in ("points", "curve", "radius"):
             assert "description" in mouse_props[field_name]
+        seq_props = by_name["action_sequence"].input_schema["properties"]
+        assert "timeout_sec" in seq_props
 
         status_res = await session.call_tool("get_status", {})
         assert not status_res.is_error
@@ -250,6 +252,7 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
         assert json.loads(pause_res.content[0].text)["paused"] is True
         for tool, args in [
             ("keyboard_action", {"action": "press", "keys": "a"}),
+            ("clipboard_action", {"action": "get"}),
             ("clipboard_action", {"action": "set", "text": "blocked"}),
             ("open_target", {"target": "notepad.exe"}),
             ("action_sequence", {"steps": [{"op": "press", "keys": "a"}]}),

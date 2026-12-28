@@ -3,12 +3,36 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from ctypes import wintypes
 
-from .send_input import KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, make_key_input, send_inputs
+from .input_state import track_key_down, untrack_key_up
+from .send_input import (
+    KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE,
+    SendInputError,
+    make_key_input,
+    send_inputs,
+)
+
+logger = logging.getLogger(__name__)
+
+_USER32: ctypes.WinDLL | None = None
+
+
+def _get_user32() -> ctypes.WinDLL:
+    global _USER32
+    if _USER32 is None:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.VkKeyScanW.argtypes = [ctypes.c_uint16]
+        u32.VkKeyScanW.restype = wintypes.SHORT
+        _USER32 = u32
+    return _USER32
 
 VK_MAP: dict[str, int] = {
     "backspace": 0x08, "bksp": 0x08,
@@ -69,7 +93,7 @@ def parse_key_token(token: str) -> tuple[int, bool]:
         vk = VK_MAP[norm]
         return vk, vk in EXTENDED_VKS
     if len(norm) == 1 and sys.platform == "win32":
-        res = ctypes.windll.user32.VkKeyScanW(ord(norm))
+        res = int(_get_user32().VkKeyScanW(ord(norm)))
         if res != -1:
             vk = res & 0xFF
             return vk, vk in EXTENDED_VKS
@@ -108,23 +132,39 @@ def _send_vk(vk: int, extended: bool, key_up: bool = False) -> None:
     send_inputs([make_key_input(vk=vk, flags=flags)])
 
 
+def _release_vk_if_held(vk: int, ext: bool, *, suppress_error: bool) -> None:
+    if not untrack_key_up(vk, ext):
+        return
+    try:
+        _send_vk(vk, ext, key_up=True)
+    except SendInputError as exc:
+        if not suppress_error:
+            raise
+        logger.warning("Failed to release key VK=0x%X after error: %s", vk, exc)
+
+
 @contextmanager
 def hold_modifiers(modifiers: Sequence[str] | None) -> Iterator[None]:
     """Press modifier keys down around an action, always releasing in reverse order."""
     parsed = [parse_key_token(m) for m in (modifiers or ()) if m and m.strip()]
     pressed: list[tuple[int, bool]] = []
+    had_error = False
     try:
         for vk, ext in parsed:
             _send_vk(vk, ext, key_up=False)
+            track_key_down(vk, ext)
             pressed.append((vk, ext))
         if pressed:
             time.sleep(0.02)
         yield
+    except BaseException:
+        had_error = True
+        raise
     finally:
         if pressed:
             time.sleep(0.02)
             for vk, ext in reversed(pressed):
-                _send_vk(vk, ext, key_up=True)
+                _release_vk_if_held(vk, ext, suppress_error=had_error)
 
 
 def keyboard_hotkey(combo: str, pace_sec: float = 0.02) -> None:
@@ -132,25 +172,40 @@ def keyboard_hotkey(combo: str, pace_sec: float = 0.02) -> None:
     keys = parse_hotkey_combo(combo)
     if len(keys) == 1:
         vk, ext = keys[0]
+        had_error = False
         _send_vk(vk, ext, key_up=False)
-        time.sleep(0.015)
-        _send_vk(vk, ext, key_up=True)
+        track_key_down(vk, ext)
+        try:
+            time.sleep(0.015)
+        except BaseException:
+            had_error = True
+            raise
+        finally:
+            _release_vk_if_held(vk, ext, suppress_error=had_error)
         return
 
     mods, main = keys[:-1], keys[-1]
     pressed: list[tuple[int, bool]] = []
+    had_error = False
     try:
         for vk, ext in mods:
             _send_vk(vk, ext, key_up=False)
+            track_key_down(vk, ext)
             pressed.append((vk, ext))
         time.sleep(pace_sec)
         _send_vk(main[0], main[1], key_up=False)
+        track_key_down(main[0], main[1])
+        pressed.append((main[0], main[1]))
         time.sleep(0.015)
-        _send_vk(main[0], main[1], key_up=True)
+        _release_vk_if_held(main[0], main[1], suppress_error=False)
+        pressed.pop()
         time.sleep(pace_sec)
+    except BaseException:
+        had_error = True
+        raise
     finally:
         for vk, ext in reversed(pressed):
-            _send_vk(vk, ext, key_up=True)
+            _release_vk_if_held(vk, ext, suppress_error=had_error)
 
 
 def keyboard_press(
@@ -166,9 +221,16 @@ def keyboard_press(
     for i in range(count):
         if should_stop is not None and should_stop():
             break
+        had_error = False
         _send_vk(vk, ext, key_up=False)
-        time.sleep(0.01)
-        _send_vk(vk, ext, key_up=True)
+        track_key_down(vk, ext)
+        try:
+            time.sleep(0.01)
+        except BaseException:
+            had_error = True
+            raise
+        finally:
+            _release_vk_if_held(vk, ext, suppress_error=had_error)
         sent += 1
         if i + 1 < count:
             time.sleep(interval_sec)

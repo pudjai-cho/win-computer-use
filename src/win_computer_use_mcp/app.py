@@ -20,7 +20,13 @@ from .media import (
     sweep_recordings_dir,
 )
 from .state import SessionState
-from .win32 import HighlightManager, StatusBorderOverlay, WindowsOCR, WindowsUIA
+from .win32 import (
+    HighlightManager,
+    StatusBorderOverlay,
+    WindowsOCR,
+    WindowsUIA,
+    release_all_held_inputs,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -201,6 +207,7 @@ def stop_session(
 
         steps.extend(
             [
+                ("input.release_held", release_all_held_inputs),
                 ("tts.stop", _stop_tts),
                 ("recorder.abort", app.recorder.abort),
                 ("hotkeys.stop", app.hotkeys.stop),

@@ -5,7 +5,27 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+from ctypes import wintypes
 from typing import Any
+
+_SHELL32: ctypes.WinDLL | None = None
+
+
+def _get_shell32() -> ctypes.WinDLL:
+    global _SHELL32
+    if _SHELL32 is None:
+        s32 = ctypes.WinDLL("shell32", use_last_error=True)
+        s32.ShellExecuteW.argtypes = [
+            wintypes.HWND,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+        ]
+        s32.ShellExecuteW.restype = ctypes.c_void_p
+        _SHELL32 = s32
+    return _SHELL32
 
 
 def open_target(target: str, args: str = "") -> dict[str, Any]:
@@ -17,9 +37,7 @@ def open_target(target: str, args: str = "") -> dict[str, Any]:
         return {"ok": False, "error": "open_target requires Windows"}
     try:
         if args and args.strip():
-            rc = ctypes.windll.shell32.ShellExecuteW(
-                None, "open", cleaned, args.strip(), None, 1
-            )
+            rc = int(_get_shell32().ShellExecuteW(None, "open", cleaned, args.strip(), None, 1) or 0)
             if rc <= 32:
                 return {"ok": False, "error": f"ShellExecuteW failed (code {rc})"}
         else:

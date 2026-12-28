@@ -10,8 +10,13 @@ from typing import Any
 from ..win32 import (
     CURVE_TYPES,
     MAX_CONTROL_POINTS,
+    SendInputError,
     finalize_pixel_path,
     get_cursor_pos,
+    get_root_window_at_point,
+    get_window_process_name,
+    get_window_title,
+    is_window_uipi_blocked,
     mouse_click,
     mouse_drag,
     mouse_move,
@@ -41,6 +46,27 @@ class PathSpec:
     steps: int | None = None
 
 
+def default_check_point_uipi(px: int, py: int) -> dict[str, Any] | None:
+    """Return UIPI error metadata if the top-level window at `(px, py)` is elevated."""
+    hwnd = int(get_root_window_at_point(px, py) or 0)
+    if hwnd and is_window_uipi_blocked(hwnd):
+        title = get_window_title(hwnd)
+        proc = get_window_process_name(hwnd)
+        label = title or proc or f"hwnd={hwnd}"
+        return {
+            "reason": "elevated_window_uipi",
+            "uipi_blocked": True,
+            "hwnd": hwnd,
+            "title": title,
+            "process_name": proc,
+            "error": (
+                f"Target window {label!r} is running elevated (Administrator); "
+                "Windows UIPI blocks input from this non-elevated MCP server."
+            ),
+        }
+    return None
+
+
 @dataclass(frozen=True)
 class MouseOps:
     """Injectable mouse primitives so tests can monkeypatch callers cleanly."""
@@ -54,9 +80,10 @@ class MouseOps:
     mouse_path: Callable[..., Any] = mouse_path
     mouse_scroll: Callable[..., Any] = mouse_scroll
     show_click_pulse: Callable[..., Any] = show_click_pulse
+    check_point_uipi: Callable[[int, int], dict[str, Any] | None] | None = None
 
 
-_DEFAULT_MOUSE_OPS = MouseOps()
+_DEFAULT_MOUSE_OPS = MouseOps(check_point_uipi=default_check_point_uipi)
 _CLICK_SPEC: dict[str, tuple[str, int, str]] = {
     "click": ("left", 1, "left"),
     "double_click": ("left", 2, "left"),
@@ -189,6 +216,20 @@ def _build_pixel_path(
     return finalize_pixel_path(samples, bounds=bounds), center_px
 
 
+def _apply_uipi_fields(fields: dict[str, Any], info: dict[str, Any]) -> str:
+    for key in ("reason", "uipi_blocked", "hwnd", "title", "process_name"):
+        if key in info:
+            fields[key] = info[key]
+    return str(info.get("error", "Target window is blocked by Windows UIPI"))
+
+
+def _apply_send_input_error(fields: dict[str, Any], exc: SendInputError) -> str:
+    fields["reason"] = "elevated_window_uipi" if exc.uipi_blocked else "send_input_failed"
+    fields["uipi_blocked"] = exc.uipi_blocked
+    fields["winerror"] = exc.winerror
+    return str(exc)
+
+
 def execute_mouse_op(
     action: str,
     *,
@@ -222,106 +263,123 @@ def execute_mouse_op(
     fields: dict[str, Any] = {}
     is_path_op = action in ("drag_path", "move_path")
 
+    if modifiers:
+        fields["modifiers"] = list(modifiers)
+
     if not is_path_op:
         if x is not None and y is not None:
             px, py = m.normalized_to_screen(x, y, mon)
-            if action != "drag":
-                m.mouse_move(px, py)
             fields["screen_pos"] = {"x": px, "y": py}
             fields["normalized_pos"] = {"x": x, "y": y}
         else:
             px, py = m.get_cursor_pos()
 
-    if modifiers:
-        fields["modifiers"] = list(modifiers)
-
-    if action == "move":
-        if x is None or y is None:
+        if action == "move" and (x is None or y is None):
             return fields, mon, "x and y are required for move"
-    elif action in _CLICK_SPEC:
-        btn, clicks, pulse_btn = _CLICK_SPEC[action]
-        if click_feedback:
-            m.show_click_pulse(px, py, button=pulse_btn)
-        m.mouse_click(btn, clicks=clicks, modifiers=modifiers)
-    elif action == "drag":
-        if x is None or y is None or x2 is None or y2 is None:
+        if action == "drag" and (x is None or y is None or x2 is None or y2 is None):
             return fields, mon, "x, y, x2, y2 are required for drag"
-        btn_norm = (button or "left").strip().lower()
-        if btn_norm not in _VALID_BUTTONS:
-            return fields, mon, f"button must be 'left', 'right', or 'middle' (got {button!r})"
-        eff_duration = 180 if duration_ms is None else int(duration_ms)
-        end_mon = (
-            m.resolve_monitor(end_monitor)
-            if (end_monitor and end_monitor.strip())
-            else mon
-        )
-        px2, py2 = m.normalized_to_screen(x2, y2, end_mon)
-        drag_kwargs: dict[str, Any] = {}
-        if btn_norm != "left":
-            drag_kwargs["button"] = btn_norm
-            fields["button"] = btn_norm
-        if should_stop is not None:
-            drag_kwargs["should_stop"] = should_stop
-        m.mouse_drag(px, py, px2, py2, duration_ms=eff_duration, modifiers=modifiers, **drag_kwargs)
-        fields["end_screen_pos"] = {"x": px2, "y": py2}
-        fields["end_normalized_pos"] = {"x": x2, "y": y2}
-        if end_mon.get("index") != mon.get("index"):
-            fields["end_monitor_index"] = end_mon["index"]
-    elif is_path_op:
-        spec = path if path is not None else PathSpec(
-            points=points,
-            curve=curve,
-            closed=closed,
-            radius=radius,
-            radius_y=radius_y,
-            start_angle=start_angle,
-            end_angle=end_angle,
-            steps=steps,
-        )
-        path_err = validate_path_params(
-            path=spec,
-            x=x,
-            y=y,
-            button=button,
-            duration_ms=duration_ms,
-        )
-        if path_err is not None:
-            return fields, mon, path_err
-        curve_norm = spec.curve.strip().lower()
-        btn_norm = (button or "left").strip().lower()
-        eff_duration = 400 if duration_ms is None else int(duration_ms)
-        pixel_points, center_px = _build_pixel_path(m, mon, spec, x=x, y=y)
-        path_res = m.mouse_path(
-            pixel_points,
-            press_button=(btn_norm if action == "drag_path" else None),
-            duration_ms=eff_duration,
-            modifiers=modifiers,
-            should_stop=should_stop,
-        )
-        points_sent = (
-            int(path_res.get("points_sent", len(pixel_points)))
-            if isinstance(path_res, dict)
-            else len(pixel_points)
-        )
-        interrupted = bool(path_res.get("interrupted", False)) if isinstance(path_res, dict) else False
-        fields["curve"] = curve_norm
-        if curve_norm != "arc":
-            fields["closed"] = bool(spec.closed)
-        elif center_px is not None:
-            fields["center_screen_pos"] = {"x": center_px[0], "y": center_px[1]}
-        if action == "drag_path":
-            fields["button"] = btn_norm
-        fields["duration_ms"] = eff_duration
-        fields["point_count"] = len(pixel_points)
-        fields["points_sent"] = points_sent
-        fields["interrupted"] = interrupted
-        fields["start_screen_pos"] = {"x": pixel_points[0][0], "y": pixel_points[0][1]}
-        fields["end_screen_pos"] = {"x": pixel_points[-1][0], "y": pixel_points[-1][1]}
-    elif action == "scroll":
-        m.mouse_scroll(delta_y=scroll_delta, delta_x=scroll_x)
-        fields["scroll_delta"] = scroll_delta
-        fields["scroll_x"] = scroll_x
-    else:
-        return fields, mon, f"Unknown mouse action: {action!r}"
+        if m.check_point_uipi is not None:
+            uipi = m.check_point_uipi(px, py)
+            if uipi is not None:
+                return fields, mon, _apply_uipi_fields(fields, uipi)
+
+        if x is not None and y is not None and action != "drag":
+            try:
+                m.mouse_move(px, py)
+            except SendInputError as exc:
+                return fields, mon, _apply_send_input_error(fields, exc)
+
+    try:
+        if action == "move":
+            pass
+        elif action in _CLICK_SPEC:
+            btn, clicks, pulse_btn = _CLICK_SPEC[action]
+            if click_feedback:
+                m.show_click_pulse(px, py, button=pulse_btn)
+            m.mouse_click(btn, clicks=clicks, modifiers=modifiers)
+        elif action == "drag":
+            btn_norm = (button or "left").strip().lower()
+            if btn_norm not in _VALID_BUTTONS:
+                return fields, mon, f"button must be 'left', 'right', or 'middle' (got {button!r})"
+            eff_duration = 180 if duration_ms is None else int(duration_ms)
+            end_mon = (
+                m.resolve_monitor(end_monitor)
+                if (end_monitor and end_monitor.strip())
+                else mon
+            )
+            px2, py2 = m.normalized_to_screen(float(x2), float(y2), end_mon)  # type: ignore[arg-type]
+            drag_kwargs: dict[str, Any] = {}
+            if btn_norm != "left":
+                drag_kwargs["button"] = btn_norm
+                fields["button"] = btn_norm
+            if should_stop is not None:
+                drag_kwargs["should_stop"] = should_stop
+            m.mouse_drag(px, py, px2, py2, duration_ms=eff_duration, modifiers=modifiers, **drag_kwargs)
+            fields["end_screen_pos"] = {"x": px2, "y": py2}
+            fields["end_normalized_pos"] = {"x": x2, "y": y2}
+            if end_mon.get("index") != mon.get("index"):
+                fields["end_monitor_index"] = end_mon["index"]
+        elif is_path_op:
+            spec = path if path is not None else PathSpec(
+                points=points,
+                curve=curve,
+                closed=closed,
+                radius=radius,
+                radius_y=radius_y,
+                start_angle=start_angle,
+                end_angle=end_angle,
+                steps=steps,
+            )
+            path_err = validate_path_params(
+                path=spec,
+                x=x,
+                y=y,
+                button=button,
+                duration_ms=duration_ms,
+            )
+            if path_err is not None:
+                return fields, mon, path_err
+            curve_norm = spec.curve.strip().lower()
+            btn_norm = (button or "left").strip().lower()
+            eff_duration = 400 if duration_ms is None else int(duration_ms)
+            pixel_points, center_px = _build_pixel_path(m, mon, spec, x=x, y=y)
+            if m.check_point_uipi is not None and pixel_points:
+                uipi = m.check_point_uipi(pixel_points[0][0], pixel_points[0][1])
+                if uipi is not None:
+                    return fields, mon, _apply_uipi_fields(fields, uipi)
+            path_res = m.mouse_path(
+                pixel_points,
+                press_button=(btn_norm if action == "drag_path" else None),
+                duration_ms=eff_duration,
+                modifiers=modifiers,
+                should_stop=should_stop,
+            )
+            points_sent = (
+                int(path_res.get("points_sent", len(pixel_points)))
+                if isinstance(path_res, dict)
+                else len(pixel_points)
+            )
+            interrupted = bool(path_res.get("interrupted", False)) if isinstance(path_res, dict) else False
+            fields["curve"] = curve_norm
+            if curve_norm != "arc":
+                fields["closed"] = bool(spec.closed)
+            elif center_px is not None:
+                fields["center_screen_pos"] = {"x": center_px[0], "y": center_px[1]}
+            if action == "drag_path":
+                fields["button"] = btn_norm
+            fields["duration_ms"] = eff_duration
+            fields["point_count"] = len(pixel_points)
+            fields["points_sent"] = points_sent
+            fields["interrupted"] = interrupted
+            fields["start_screen_pos"] = {"x": pixel_points[0][0], "y": pixel_points[0][1]}
+            fields["end_screen_pos"] = {"x": pixel_points[-1][0], "y": pixel_points[-1][1]}
+        elif action == "scroll":
+            m.mouse_scroll(delta_y=scroll_delta, delta_x=scroll_x)
+            fields["scroll_delta"] = scroll_delta
+            fields["scroll_x"] = scroll_x
+        else:
+            return fields, mon, f"Unknown mouse action: {action!r}"
+    except SendInputError as exc:
+        return fields, mon, _apply_send_input_error(fields, exc)
 
     return fields, mon, None

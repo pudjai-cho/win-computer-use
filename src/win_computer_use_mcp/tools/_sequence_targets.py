@@ -8,6 +8,7 @@ from typing import Any
 
 from ..app import AppContext
 from ..media import thumbnail_diff
+from ..win32 import SendInputError
 from ._common import MouseOps
 
 
@@ -34,6 +35,7 @@ def run_click_ui(
     ops: MouseOps,
     get_fg_hwnd: Callable[[], int],
     get_root_at_point: Callable[[int, int], int],
+    is_uipi_blocked_fn: Callable[[int], bool] | None = None,
 ) -> tuple[dict[str, Any], str | None, dict[str, Any] | None]:
     """Locate a unique, enabled, unoccluded interactive UIA control and click it via SendInput."""
     step_res: dict[str, Any] = {"index": idx, "op": "click_ui", "ok": True, "query": step.query}
@@ -99,15 +101,33 @@ def run_click_ui(
         step_res["occluding_hwnd"] = top_hwnd
         return step_res, "target_occluded", None
 
-    # 4) Post-scan interrupt / guide-only re-check right before clicking
+    # 4) UIPI elevation guard for target window under pointer
+    check_hwnd = top_hwnd or resolved_hwnd
+    if is_uipi_blocked_fn is not None and check_hwnd > 0 and is_uipi_blocked_fn(check_hwnd):
+        step_res["ok"] = False
+        step_res["uipi_blocked"] = True
+        step_res["hwnd"] = check_hwnd
+        step_res["error"] = (
+            "Target UIA control belongs to an elevated window (blocked by Windows UIPI)"
+        )
+        return step_res, "elevated_window_uipi", None
+
+    # 5) Post-scan interrupt / guide-only re-check right before clicking
     blocked = app.state.guard_action(mutating=True)
     if blocked is not None:
         return step_res, None, blocked
 
-    ops.mouse_move(px, py)
-    if app.config.click_feedback:
-        ops.show_click_pulse(px, py, button=step.button)
-    ops.mouse_click(step.button, clicks=step.clicks, modifiers=step.modifiers)
+    try:
+        ops.mouse_move(px, py)
+        if app.config.click_feedback:
+            ops.show_click_pulse(px, py, button=step.button)
+        ops.mouse_click(step.button, clicks=step.clicks, modifiers=step.modifiers)
+    except SendInputError as exc:
+        step_res["ok"] = False
+        step_res["error"] = str(exc)
+        step_res["uipi_blocked"] = exc.uipi_blocked
+        step_res["winerror"] = exc.winerror
+        return step_res, ("elevated_window_uipi" if exc.uipi_blocked else "send_input_failed"), None
 
     step_res["matched_name"] = el.get("name", "")
     step_res["matched_type"] = el.get("type", "")
@@ -124,11 +144,13 @@ def run_wait_for_ui(
     eff_mon: str,
     eff_hwnd: int | None,
     eff_require_change: bool,
+    max_deadline: float | None = None,
 ) -> tuple[dict[str, Any], str | None, dict[str, Any] | None]:
     """Poll UIA until a matching control appears or timeout expires (read-only)."""
     start = time.monotonic()
     timeout = max(0.2, min(30.0, float(step.timeout_sec if step.timeout_sec is not None else 5.0)))
-    deadline = start + timeout
+    step_deadline = start + timeout
+    eff_deadline = min(step_deadline, max_deadline) if max_deadline is not None else step_deadline
     exact = False if step.exact is None else bool(step.exact)
     attempts = 0
     step_res: dict[str, Any] = {"index": idx, "op": "wait_for_ui", "ok": True, "query": step.query}
@@ -161,10 +183,11 @@ def run_wait_for_ui(
             step_res["elapsed_sec"] = round(time.monotonic() - start, 3)
             return step_res, None, None
 
-        if time.monotonic() >= deadline:
+        remaining = eff_deadline - time.monotonic()
+        if remaining <= 0:
             break
 
-        wait_res = app.state.interruptible_wait(0.2)
+        wait_res = app.state.interruptible_wait(min(0.2, remaining))
         if wait_res.get("status") != "completed":
             return step_res, None, wait_res
 
@@ -172,6 +195,10 @@ def run_wait_for_ui(
     step_res["count"] = 0
     step_res["attempts"] = attempts
     step_res["elapsed_sec"] = round(time.monotonic() - start, 3)
+    if max_deadline is not None and max_deadline < step_deadline and time.monotonic() >= max_deadline:
+        step_res["ok"] = False
+        step_res["error"] = "Sequence overall timeout reached"
+        return step_res, "sequence_timeout", None
     if eff_require_change:
         step_res["ok"] = False
         return step_res, "target_not_found", None
@@ -207,11 +234,13 @@ def run_wait_for_text(
     eff_require_change: bool,
     resolve_rect_fn: Callable[..., Any],
     grab_thumb_fn: Callable[..., Any],
+    max_deadline: float | None = None,
 ) -> tuple[dict[str, Any], str | None, dict[str, Any] | None]:
     """Wait until OCR detects `query` text using change-gated re-scans (read-only)."""
     start = time.monotonic()
     timeout = max(0.2, min(30.0, float(step.timeout_sec if step.timeout_sec is not None else 5.0)))
-    deadline = start + timeout
+    step_deadline = start + timeout
+    eff_deadline = min(step_deadline, max_deadline) if max_deadline is not None else step_deadline
     exact = False if step.exact is None else bool(step.exact)
     win_only = True if (step.window_only is None and step.region is None) else eff_win_only
     step_res: dict[str, Any] = {"index": idx, "op": "wait_for_text", "ok": True, "query": step.query}
@@ -260,8 +289,11 @@ def run_wait_for_text(
         region=step.region,
     )
 
-    while time.monotonic() < deadline:
-        wait_res = app.state.interruptible_wait(0.15)
+    while True:
+        remaining = eff_deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        wait_res = app.state.interruptible_wait(min(0.15, remaining))
         if wait_res.get("status") != "completed":
             return step_res, None, wait_res
 
@@ -306,6 +338,10 @@ def run_wait_for_text(
     step_res["count"] = 0
     step_res["ocr_runs"] = ocr_runs
     step_res["elapsed_sec"] = round(time.monotonic() - start, 3)
+    if max_deadline is not None and max_deadline < step_deadline and time.monotonic() >= max_deadline:
+        step_res["ok"] = False
+        step_res["error"] = "Sequence overall timeout reached"
+        return step_res, "sequence_timeout", None
     if eff_require_change:
         step_res["ok"] = False
         return step_res, "target_not_found", None

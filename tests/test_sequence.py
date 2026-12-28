@@ -122,6 +122,7 @@ def _patch_io(monkeypatch: Any, calls: list[tuple[str, Any]]) -> None:
             {"ok": True, "window": {"hwnd": 4242, "title": title or "Firefox", "process_name": process}},
         )[1],
     )
+    monkeypatch.setattr(seq_mod, "is_window_uipi_blocked", lambda _hwnd: False)
 
 
 def _patch_screenshot(monkeypatch: Any, captured_hwnds: list[int | None]) -> None:
@@ -623,8 +624,9 @@ def test_op_aware_default_delays(tmp_path: Path, monkeypatch: Any) -> None:
         ("wait_for_change", None),
     ):
         waited.clear()
-        res = seq_mod._sleep_between_steps(app, ActionStep(op=op, text="x", keys="a"), default_delay_ms=120)
+        res, timed_out = seq_mod._sleep_between_steps(app, ActionStep(op=op, text="x", keys="a"), default_delay_ms=120)
         assert res is None
+        assert timed_out is False
         if expected is None:
             assert waited == []
         else:

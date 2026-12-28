@@ -15,7 +15,7 @@ from typing import Any
 
 from ..config import ComputerUseConfig
 from ..state import SessionState
-from ..win32 import parse_key_token
+from ..win32 import parse_key_token, release_all_held_inputs
 from ..win32._gdi_window import post_thread_quit
 from .beeps import play_beep
 from .ffmpeg import delete_recording_files
@@ -29,6 +29,9 @@ WM_KEYUP = 0x0101
 WM_SYSKEYDOWN = 0x0104
 WM_SYSKEYUP = 0x0105
 PM_NOREMOVE = 0x0000
+LLKHF_LOWER_IL_INJECTED = 0x00000002
+LLKHF_INJECTED = 0x00000010
+LLKHF_INJECTED_MASK = LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED
 
 ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
 LRESULT = ctypes.c_longlong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_long
@@ -231,6 +234,7 @@ class HotkeyManager:
             if current is None:
                 if not self.state.can_record_guidance():
                     return
+                release_all_held_inputs()
                 if self._on_record_start is not None:
                     try:
                         self._on_record_start()
@@ -247,6 +251,7 @@ class HotkeyManager:
             if event == "down":
                 if not self.state.can_record_guidance():
                     return
+                release_all_held_inputs()
                 if self._on_record_start is not None:
                     try:
                         self._on_record_start()
@@ -257,9 +262,12 @@ class HotkeyManager:
                 self.recorder.stop()
         elif action == "pause" and event == "down":
             paused = self.state.toggle_pause()
+            if paused:
+                release_all_held_inputs()
             play_beep("paused" if paused else "resumed", self.config.beeps_enabled)
             logger.info("WinComputerUse paused=%s (%s)", paused, self.config.key_pause.upper())
         elif action == "stop" and event == "down":
+            release_all_held_inputs()
             self.recorder.abort()
             dropped = self.state.cancel_current_task()
             if dropped:
@@ -275,6 +283,7 @@ class HotkeyManager:
             if self._on_stop is not None:
                 self._on_stop()
         elif action == "exit" and event == "down":
+            release_all_held_inputs()
             play_beep("exited", self.config.beeps_enabled)
             logger.info("WinComputerUse ended session (%s)", self.config.key_exit.upper())
             if self._on_exit is not None:
@@ -282,6 +291,49 @@ class HotkeyManager:
             else:
                 self.state.deactivate_session(ended_by_user=True)
                 self.recorder.abort()
+
+    def _handle_hook_key(
+        self,
+        w_param: int,
+        vk: int,
+        flags: int,
+        get_mods: Callable[[], frozenset[str]],
+    ) -> bool:
+        """Process one low-level keyboard hook event; return True to swallow it."""
+        if flags & LLKHF_INJECTED_MASK:
+            return False
+        is_toggle = self.config.recording_mode == "toggle"
+        is_down = w_param in (WM_KEYDOWN, WM_SYSKEYDOWN)
+        is_up = w_param in (WM_KEYUP, WM_SYSKEYUP)
+        if is_down:
+            if vk in self._active_down:
+                return bool(self.config.swallow_hotkeys)
+            action = self._match_binding(vk, get_mods())
+            if action is not None and self.should_intercept_action(action):
+                self._active_down[vk] = action
+                if action in ("audio", "video"):
+                    if is_toggle:
+                        self._cmd_queue.put_nowait(("toggle", action))
+                    elif self._held_ptt is None:
+                        self._held_ptt = action
+                        self._cmd_queue.put_nowait(("down", action))
+                elif action in ("stop", "exit"):
+                    self._held_ptt = None
+                    self._cmd_queue.put_nowait(("down", action))
+                else:
+                    self._cmd_queue.put_nowait(("down", action))
+                return bool(self.config.swallow_hotkeys)
+        elif is_up and vk in self._active_down:
+            action = self._active_down.pop(vk)
+            if (
+                not is_toggle
+                and action in ("audio", "video")
+                and self._held_ptt == action
+            ):
+                self._held_ptt = None
+                self._cmd_queue.put_nowait(("up", action))
+            return bool(self.config.swallow_hotkeys)
+        return False
 
     def _command_worker(
         self,
@@ -322,46 +374,16 @@ class HotkeyManager:
         msg = wintypes.MSG()
         user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_NOREMOVE)
 
-        is_toggle = self.config.recording_mode == "toggle"
-
         def _proc(n_code: int, w_param: int, l_param: int) -> int:
             if n_code >= 0:
-                vk = int(ctypes.cast(l_param, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents.vkCode)
-                is_down = w_param in (WM_KEYDOWN, WM_SYSKEYDOWN)
-                is_up = w_param in (WM_KEYUP, WM_SYSKEYUP)
-                if is_down:
-                    if vk in self._active_down:
-                        if self.config.swallow_hotkeys:
-                            return 1
-                    else:
-                        active_mods = _get_active_modifiers(user32)
-                        action = self._match_binding(vk, active_mods)
-                        if action is not None and self.should_intercept_action(action):
-                            self._active_down[vk] = action
-                            if action in ("audio", "video"):
-                                if is_toggle:
-                                    self._cmd_queue.put_nowait(("toggle", action))
-                                elif self._held_ptt is None:
-                                    self._held_ptt = action
-                                    self._cmd_queue.put_nowait(("down", action))
-                            elif action in ("stop", "exit"):
-                                self._held_ptt = None
-                                self._cmd_queue.put_nowait(("down", action))
-                            else:
-                                self._cmd_queue.put_nowait(("down", action))
-                            if self.config.swallow_hotkeys:
-                                return 1
-                elif is_up and vk in self._active_down:
-                    action = self._active_down.pop(vk)
-                    if (
-                        not is_toggle
-                        and action in ("audio", "video")
-                        and self._held_ptt == action
-                    ):
-                        self._held_ptt = None
-                        self._cmd_queue.put_nowait(("up", action))
-                    if self.config.swallow_hotkeys:
-                        return 1
+                kb = ctypes.cast(l_param, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                if self._handle_hook_key(
+                    int(w_param),
+                    int(kb.vkCode),
+                    int(kb.flags),
+                    lambda: _get_active_modifiers(user32),
+                ):
+                    return 1
             return int(user32.CallNextHookEx(self._hook_handle, n_code, w_param, l_param))
 
         self._hook_proc = HOOKPROC(_proc)

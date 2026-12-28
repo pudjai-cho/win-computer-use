@@ -16,6 +16,7 @@ from ..app import (
     json_response,
 )
 from ..media import capture_screenshot, grab_thumbnail, resolve_capture_rect, thumbnail_diff
+from ..win32 import SendInputError
 from ._mouse_exec import MouseOps, PathSpec, execute_mouse_op, validate_path_params
 
 __all__ = [
@@ -25,6 +26,8 @@ __all__ = [
     "PathSpec",
     "READ_ONLY_ANNOTATIONS",
     "SESSION_CONTROL_ANNOTATIONS",
+    "build_send_input_error",
+    "build_uipi_error",
     "execute_mouse_op",
     "format_maybe_screenshot",
     "guard_tool_call",
@@ -32,6 +35,44 @@ __all__ = [
     "text_result",
     "validate_path_params",
 ]
+
+
+def build_uipi_error(
+    hwnd: int,
+    *,
+    title: str = "",
+    process_name: str = "",
+) -> dict[str, Any]:
+    """Build a consistent structured error payload for UIPI-protected elevated windows."""
+    label = title or process_name or f"hwnd={hwnd}"
+    return {
+        "ok": False,
+        "blocked": True,
+        "reason": "elevated_window_uipi",
+        "uipi_blocked": True,
+        "hwnd": int(hwnd),
+        "title": title,
+        "process_name": process_name,
+        "error": (
+            f"Target window {label!r} is running elevated (Administrator); "
+            "Windows UIPI blocks input from this non-elevated MCP server. "
+            "Ask the user to interact with it or restart the host elevated."
+        ),
+    }
+
+
+def build_send_input_error(exc: SendInputError) -> dict[str, Any]:
+    """Build a structured error payload from a Win32 SendInputError."""
+    payload: dict[str, Any] = {
+        "ok": False,
+        "error": str(exc),
+        "reason": "elevated_window_uipi" if exc.uipi_blocked else "send_input_failed",
+        "uipi_blocked": exc.uipi_blocked,
+        "winerror": exc.winerror,
+    }
+    if exc.uipi_blocked:
+        payload["blocked"] = True
+    return payload
 
 READ_ONLY_ANNOTATIONS = ToolAnnotations(
     read_only_hint=True,
@@ -160,11 +201,14 @@ def poll_for_change(
     region: list[float] | None = None,
     base_thumb: Any = None,
     poll_interval_sec: float = 0.08,
+    max_deadline: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Poll for a visual change and wait until settled; return (result, interrupt_res)."""
     start = time.monotonic()
     min_timeout = 0.15 if base_thumb is not None else 0.2
     deadline = start + max(min_timeout, min(30.0, float(timeout_sec)))
+    if max_deadline is not None:
+        deadline = min(deadline, max_deadline)
     thresh = max(0.0005, float(threshold))
     settle_sec = max(0.0, min(3.0, float(settle_ms) / 1000.0))
 
@@ -177,7 +221,7 @@ def poll_for_change(
     changed = False
     max_diff = 0.0
     last_change_at = 0.0
-    max_settle_ext = min(0.3, settle_sec)
+    max_settle_ext = 0.0 if max_deadline is not None else min(0.3, settle_sec)
 
     while True:
         now = time.monotonic()
@@ -188,7 +232,13 @@ def poll_for_change(
             and now < (deadline + max_settle_ext)
         ):
             break
-        wait_res = app.state.interruptible_wait(poll_interval_sec)
+        wait_slice = poll_interval_sec
+        if max_deadline is not None:
+            remaining = deadline - now
+            if remaining <= 0:
+                break
+            wait_slice = min(wait_slice, remaining)
+        wait_res = app.state.interruptible_wait(wait_slice)
         if wait_res.get("status") != "completed":
             wait_res["changed"] = changed
             wait_res["diff_pct"] = round(max_diff * 100.0, 2)

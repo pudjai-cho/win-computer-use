@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+from collections.abc import Callable
+from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult
+from pydantic import Field
 
 from ..app import (
     AppContext,
@@ -17,9 +19,13 @@ from ..app import (
 )
 from ..media import grab_thumbnail, resolve_capture_rect
 from ..win32 import (
+    SendInputError,
     get_cursor_pos,
     get_foreground_hwnd,
     get_root_window_at_point,
+    get_window_process_name,
+    get_window_title,
+    is_window_uipi_blocked,
     keyboard_hotkey,
     keyboard_press,
     keyboard_type,
@@ -38,6 +44,7 @@ from ..win32 import (
 from ._common import (
     DESKTOP_MUTATING_ANNOTATIONS,
     MouseOps,
+    build_uipi_error,
     execute_mouse_op,
     format_maybe_screenshot,
     poll_for_change,
@@ -45,7 +52,11 @@ from ._common import (
 )
 from ._labels import label_sequence_step
 from ._sequence_schema import (
+    DEFAULT_SEQUENCE_TIMEOUT_SEC,
     MAX_SEQUENCE_STEPS,
+    MAX_SEQUENCE_TIMEOUT_SEC,
+    MAX_WAIT_STEP_SEC,
+    MIN_SEQUENCE_TIMEOUT_SEC,
     MOUSE_OPS,
     NON_MUTATING_OPS,
     REQUIRE_CHANGE_DEFAULT_OPS,
@@ -166,6 +177,17 @@ def _blocked_payload(
     return payload
 
 
+def _check_point_uipi(px: int, py: int) -> dict[str, Any] | None:
+    hwnd = int(get_root_window_at_point(px, py) or 0)
+    if hwnd and is_window_uipi_blocked(hwnd):
+        return build_uipi_error(
+            hwnd,
+            title=get_window_title(hwnd),
+            process_name=get_window_process_name(hwnd),
+        )
+    return None
+
+
 def _current_mouse_ops() -> MouseOps:
     """Bind module-level symbols at call time so monkeypatches in tests take effect."""
     return MouseOps(
@@ -178,6 +200,7 @@ def _current_mouse_ops() -> MouseOps:
         mouse_path=mouse_path,
         mouse_scroll=mouse_scroll,
         show_click_pulse=show_click_pulse,
+        check_point_uipi=_check_point_uipi,
     )
 
 
@@ -209,6 +232,8 @@ def _run_step(
     eff_win_only: bool,
     eff_hwnd: int | None,
     eff_require_change: bool,
+    seq_deadline: float,
+    should_stop_fn: Callable[[], bool],
 ) -> tuple[dict[str, Any], int | None, str | None, dict[str, Any] | None]:
     """Execute one sequence step. Returns `(step_res, new_hwnd, stop_reason, interrupt_res)`."""
     step_res: dict[str, Any] = {"index": idx, "op": step.op, "ok": True}
@@ -230,82 +255,157 @@ def _run_step(
             monitor=eff_mon,
             end_monitor=step.end_monitor,
             click_feedback=app.config.click_feedback,
-            should_stop=app.state.should_stop_input,
+            should_stop=should_stop_fn,
             ops=_current_mouse_ops(),
         )
         step_res.update(fields)
         if err is not None:
             step_res["ok"] = False
             step_res["error"] = err
+            if fields.get("uipi_blocked"):
+                return step_res, None, "elevated_window_uipi", None
+            if fields.get("reason") == "send_input_failed":
+                return step_res, None, "send_input_failed", None
             return step_res, None, "step_error", None
+        if (
+            step_res.get("interrupted")
+            and not app.state.should_stop_input()
+            and time.monotonic() >= seq_deadline
+        ):
+            step_res["ok"] = False
+            step_res["error"] = "Sequence overall timeout reached"
+            return step_res, None, "sequence_timeout", None
         return step_res, None, None, None
 
-    if step.op == "type":
-        typed = keyboard_type(step.text, should_stop=app.state.should_stop_input)
-        step_res["length"] = len(step.text)
-        step_res["typed"] = typed
-    elif step.op == "press":
-        sent = keyboard_press(
-            step.keys,
-            repeat=step.repeat,
-            should_stop=app.state.should_stop_input,
-        )
-        step_res["keys"] = step.keys
-        step_res["repeat_sent"] = sent
-    elif step.op == "hotkey":
-        keyboard_hotkey(step.keys)
-        step_res["keys"] = step.keys
-    elif step.op == "paste":
-        res = paste_text(step.text)
-        step_res.update(res)
-        if not res.get("ok"):
+    if step.op in ("type", "press", "hotkey", "paste"):
+        fg = int(get_foreground_hwnd() or 0)
+        if fg and is_window_uipi_blocked(fg):
+            uipi_err = build_uipi_error(
+                fg,
+                title=get_window_title(fg),
+                process_name=get_window_process_name(fg),
+            )
             step_res["ok"] = False
-            return step_res, None, "step_error", None
-    elif step.op == "clipboard_set":
-        res = set_clipboard_text(step.text)
-        step_res.update(res)
-        if not res.get("ok"):
-            step_res["ok"] = False
-            return step_res, None, "step_error", None
-    elif step.op == "focus":
-        res = window_op(
-            action="focus",
-            hwnd=step.hwnd,
-            title=step.title,
-            process=step.process,
-        )
-        step_res.update(res)
-        if not res.get("ok"):
-            step_res["ok"] = False
-            return step_res, None, "step_error", None
-        win_info = res.get("window")
-        if isinstance(win_info, dict) and win_info.get("hwnd"):
-            new_hwnd = int(win_info["hwnd"])
-    elif step.op == "wait":
-        wait_res = app.state.interruptible_wait(step.seconds)
-        if wait_res.get("status") != "completed":
-            return step_res, None, None, wait_res
-        step_res["elapsed_sec"] = wait_res.get("elapsed_sec")
-    elif step.op == "wait_for_change":
-        change_res, int_res = poll_for_change(
-            app,
-            timeout_sec=step.timeout_sec if step.timeout_sec is not None else 3.0,
-            threshold=step.threshold,
-            settle_ms=step.settle_ms,
-            monitor=eff_mon,
-            hwnd=eff_hwnd,
-            window_only=eff_win_only,
-            region=step.region,
-        )
-        if int_res is not None:
-            return step_res, None, None, int_res
-        step_res["status"] = change_res["status"]
-        step_res["changed"] = change_res["changed"]
-        step_res["diff_pct"] = change_res["diff_pct"]
-        step_res["elapsed_sec"] = change_res["elapsed_sec"]
-        if eff_require_change and not change_res["changed"]:
-            step_res["ok"] = False
-            return step_res, None, "no_change", None
+            step_res["uipi_blocked"] = True
+            step_res["hwnd"] = fg
+            step_res["error"] = uipi_err["error"]
+            return step_res, None, "elevated_window_uipi", None
+
+    try:
+        if step.op == "type":
+            typed = keyboard_type(step.text, should_stop=should_stop_fn)
+            step_res["length"] = len(step.text)
+            step_res["typed"] = typed
+            expected_chars = len([ch for ch in step.text if ch != "\r"])
+            if (
+                typed < expected_chars
+                and not app.state.should_stop_input()
+                and time.monotonic() >= seq_deadline
+            ):
+                step_res["ok"] = False
+                step_res["error"] = "Sequence overall timeout reached"
+                return step_res, None, "sequence_timeout", None
+        elif step.op == "press":
+            sent = keyboard_press(
+                step.keys,
+                repeat=step.repeat,
+                should_stop=should_stop_fn,
+            )
+            step_res["keys"] = step.keys
+            step_res["repeat_sent"] = sent
+            expected_repeat = max(1, min(50, int(step.repeat)))
+            if (
+                sent < expected_repeat
+                and not app.state.should_stop_input()
+                and time.monotonic() >= seq_deadline
+            ):
+                step_res["ok"] = False
+                step_res["error"] = "Sequence overall timeout reached"
+                return step_res, None, "sequence_timeout", None
+        elif step.op == "hotkey":
+            keyboard_hotkey(step.keys)
+            step_res["keys"] = step.keys
+        elif step.op == "paste":
+            res = paste_text(step.text)
+            step_res.update(res)
+            if not res.get("ok"):
+                step_res["ok"] = False
+                if res.get("uipi_blocked"):
+                    return step_res, None, "elevated_window_uipi", None
+                if res.get("reason") == "send_input_failed":
+                    return step_res, None, "send_input_failed", None
+                return step_res, None, "step_error", None
+        elif step.op == "clipboard_set":
+            res = set_clipboard_text(step.text)
+            step_res.update(res)
+            if not res.get("ok"):
+                step_res["ok"] = False
+                return step_res, None, "step_error", None
+        elif step.op == "focus":
+            res = window_op(
+                action="focus",
+                hwnd=step.hwnd,
+                title=step.title,
+                process=step.process,
+            )
+            step_res.update(res)
+            if not res.get("ok"):
+                step_res["ok"] = False
+                if res.get("uipi_blocked"):
+                    return step_res, None, "elevated_window_uipi", None
+                return step_res, None, "step_error", None
+            win_info = res.get("window")
+            if isinstance(win_info, dict) and win_info.get("hwnd"):
+                new_hwnd = int(win_info["hwnd"])
+        elif step.op == "wait":
+            req_sec = min(MAX_WAIT_STEP_SEC, max(0.0, float(step.seconds)))
+            rem = max(0.0, seq_deadline - time.monotonic())
+            wait_sec = min(req_sec, rem)
+            wait_res = app.state.interruptible_wait(wait_sec)
+            if wait_res.get("status") != "completed":
+                return step_res, None, None, wait_res
+            step_res["elapsed_sec"] = wait_res.get("elapsed_sec")
+            if rem < req_sec:
+                step_res["ok"] = False
+                step_res["error"] = "Sequence overall timeout reached"
+                return step_res, None, "sequence_timeout", None
+        elif step.op == "wait_for_change":
+            step_timeout = step.timeout_sec if step.timeout_sec is not None else 3.0
+            step_start = time.monotonic()
+            change_res, int_res = poll_for_change(
+                app,
+                timeout_sec=step_timeout,
+                threshold=step.threshold,
+                settle_ms=step.settle_ms,
+                monitor=eff_mon,
+                hwnd=eff_hwnd,
+                window_only=eff_win_only,
+                region=step.region,
+                max_deadline=seq_deadline,
+            )
+            if int_res is not None:
+                return step_res, None, None, int_res
+            step_res["status"] = change_res["status"]
+            step_res["changed"] = change_res["changed"]
+            step_res["diff_pct"] = change_res["diff_pct"]
+            step_res["elapsed_sec"] = change_res["elapsed_sec"]
+            if (
+                not change_res["changed"]
+                and seq_deadline < (step_start + max(0.2, min(30.0, float(step_timeout))))
+                and time.monotonic() >= seq_deadline
+            ):
+                step_res["ok"] = False
+                step_res["error"] = "Sequence overall timeout reached"
+                return step_res, None, "sequence_timeout", None
+            if eff_require_change and not change_res["changed"]:
+                step_res["ok"] = False
+                return step_res, None, "no_change", None
+    except SendInputError as exc:
+        step_res["ok"] = False
+        step_res["error"] = str(exc)
+        step_res["uipi_blocked"] = exc.uipi_blocked
+        step_res["winerror"] = exc.winerror
+        return step_res, None, ("elevated_window_uipi" if exc.uipi_blocked else "send_input_failed"), None
 
     return step_res, new_hwnd, None, None
 
@@ -319,10 +419,13 @@ def _verify_step_change(
     eff_mon: str,
     eff_hwnd: int | None,
     eff_win_only: bool,
+    max_deadline: float | None = None,
 ) -> tuple[str | None, dict[str, Any] | None]:
+    step_timeout = step.timeout_sec if step.timeout_sec is not None else 0.8
+    step_start = time.monotonic()
     change_res, int_res = poll_for_change(
         app,
-        timeout_sec=step.timeout_sec if step.timeout_sec is not None else 0.8,
+        timeout_sec=step_timeout,
         threshold=step.threshold,
         settle_ms=0,
         monitor=eff_mon,
@@ -330,6 +433,7 @@ def _verify_step_change(
         window_only=eff_win_only,
         region=step.region,
         base_thumb=before_thumb,
+        max_deadline=max_deadline,
     )
     if int_res is not None:
         return None, int_res
@@ -337,6 +441,13 @@ def _verify_step_change(
     step_res["diff_pct"] = change_res["diff_pct"]
     if not change_res["changed"]:
         step_res["ok"] = False
+        if (
+            max_deadline is not None
+            and max_deadline < (step_start + max(0.15, min(30.0, float(step_timeout))))
+            and time.monotonic() >= max_deadline
+        ):
+            step_res["error"] = "Sequence overall timeout reached"
+            return "sequence_timeout", None
         return "no_change", None
     return None, None
 
@@ -345,7 +456,13 @@ def _sleep_between_steps(
     app: AppContext,
     step: ActionStep,
     default_delay_ms: int,
-) -> dict[str, Any] | None:
+    *,
+    max_deadline: float | None = None,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Sleep between steps respecting optional overall sequence deadline.
+
+    Returns `(interrupt_res, timed_out)`.
+    """
     if step.delay_after_ms is not None:
         delay_ms = max(0, min(5000, int(step.delay_after_ms)))
     elif step.op in WAIT_OPS:
@@ -355,13 +472,29 @@ def _sleep_between_steps(
     else:
         delay_ms = max(0, min(5000, int(default_delay_ms)))
 
+    if delay_ms <= 0:
+        if max_deadline is not None and time.monotonic() >= max_deadline:
+            return None, True
+        return None, False
+
+    delay_sec = delay_ms / 1000.0
+    if max_deadline is not None:
+        remaining = max_deadline - time.monotonic()
+        if remaining <= 0:
+            return None, True
+        if remaining < delay_sec:
+            wait_res = app.state.interruptible_wait(remaining)
+            if wait_res.get("status") != "completed":
+                return wait_res, False
+            return None, True
+
     if delay_ms >= 50:
-        wait_res = app.state.interruptible_wait(delay_ms / 1000.0)
+        wait_res = app.state.interruptible_wait(delay_sec)
         if wait_res.get("status") != "completed":
-            return wait_res
-    elif delay_ms > 0:
-        time.sleep(delay_ms / 1000.0)
-    return None
+            return wait_res, False
+    else:
+        time.sleep(delay_sec)
+    return None, False
 
 
 def execute_action_sequence(
@@ -369,6 +502,7 @@ def execute_action_sequence(
     steps: list[ActionStep],
     *,
     default_delay_ms: int = 120,
+    timeout_sec: float = DEFAULT_SEQUENCE_TIMEOUT_SEC,
     monitor: str = "active",
     window_only: bool = False,
     hwnd: int | None = None,
@@ -395,6 +529,16 @@ def execute_action_sequence(
     ensure_session_active(app)
     cleanup_read_clips(app)
 
+    eff_timeout = max(
+        MIN_SEQUENCE_TIMEOUT_SEC,
+        min(MAX_SEQUENCE_TIMEOUT_SEC, float(timeout_sec)),
+    )
+    seq_start = time.monotonic()
+    seq_deadline = seq_start + eff_timeout
+
+    def _should_stop() -> bool:
+        return app.state.should_stop_input() or time.monotonic() >= seq_deadline
+
     total = len(steps)
     results: list[dict[str, Any]] = []
     active_hwnd = hwnd
@@ -414,6 +558,10 @@ def execute_action_sequence(
                 return text_result(
                     _blocked_payload(blocked, results=results, total=total, stopped_at=idx)
                 )
+            if time.monotonic() >= seq_deadline:
+                stop_reason = "sequence_timeout"
+                stopped_at = idx
+                break
 
             with app.state.track_working(
                 label_sequence_step(idx, total, step),
@@ -458,6 +606,7 @@ def execute_action_sequence(
                         ops=_current_mouse_ops(),
                         get_fg_hwnd=get_foreground_hwnd,
                         get_root_at_point=get_root_window_at_point,
+                        is_uipi_blocked_fn=is_window_uipi_blocked,
                     )
                     if post_blocked is not None:
                         return text_result(
@@ -474,6 +623,7 @@ def execute_action_sequence(
                         eff_mon=eff_mon,
                         eff_hwnd=eff_hwnd,
                         eff_require_change=eff_require_change,
+                        max_deadline=seq_deadline,
                     )
                     new_hwnd = None
                 elif step.op == "wait_for_text":
@@ -487,6 +637,7 @@ def execute_action_sequence(
                         eff_require_change=eff_require_change,
                         resolve_rect_fn=resolve_capture_rect,
                         grab_thumb_fn=grab_thumbnail,
+                        max_deadline=seq_deadline,
                     )
                     new_hwnd = None
                 else:
@@ -498,6 +649,8 @@ def execute_action_sequence(
                         eff_win_only=eff_win_only,
                         eff_hwnd=eff_hwnd,
                         eff_require_change=eff_require_change,
+                        seq_deadline=seq_deadline,
+                        should_stop_fn=_should_stop,
                     )
 
                 if int_res is not None:
@@ -522,6 +675,7 @@ def execute_action_sequence(
                         eff_mon=eff_mon,
                         eff_hwnd=eff_hwnd,
                         eff_win_only=eff_win_only,
+                        max_deadline=seq_deadline,
                     )
                     if int_res is not None:
                         return text_result(
@@ -537,11 +691,17 @@ def execute_action_sequence(
                 last_op = step.op
 
             if idx < total - 1 and stop_reason is None:
-                int_res = _sleep_between_steps(app, step, default_delay_ms)
+                int_res, timed_out = _sleep_between_steps(
+                    app, step, default_delay_ms, max_deadline=seq_deadline
+                )
                 if int_res is not None:
                     return text_result(
                         _interrupt_payload(int_res, results=results, total=total, stopped_at=idx + 1)
                     )
+                if timed_out:
+                    stop_reason = "sequence_timeout"
+                    stopped_at = idx + 1
+                    break
 
     completed_count = sum(1 for r in results if r.get("ok"))
     final_payload: dict[str, Any] = {
@@ -553,6 +713,12 @@ def execute_action_sequence(
     if stop_reason is not None:
         final_payload["stopped_at"] = stopped_at
         final_payload["stop_reason"] = stop_reason
+        if stop_reason == "sequence_timeout":
+            final_payload["timeout_sec"] = round(eff_timeout, 3)
+            final_payload["elapsed_sec"] = round(time.monotonic() - seq_start, 3)
+        elif stop_reason == "elevated_window_uipi":
+            final_payload["uipi_blocked"] = True
+            final_payload["blocked"] = True
 
     final_delay_ms = (
         0 if (stop_reason is not None or last_op in WAIT_OPS) else after_delay_ms
@@ -576,6 +742,15 @@ def register_sequence_tools(mcp: MCPServer) -> None:
         ctx: Context,
         steps: list[ActionStep],
         default_delay_ms: int = 120,
+        timeout_sec: Annotated[
+            float,
+            Field(
+                description=(
+                    f"Overall cooperative wall-clock timeout for the entire sequence in seconds "
+                    f"(default {DEFAULT_SEQUENCE_TIMEOUT_SEC:.0f}s, clamped {MIN_SEQUENCE_TIMEOUT_SEC}..{MAX_SEQUENCE_TIMEOUT_SEC:.0f}s)."
+                )
+            ),
+        ] = DEFAULT_SEQUENCE_TIMEOUT_SEC,
         monitor: str = "active",
         window_only: bool = False,
         hwnd: int | None = None,
@@ -583,12 +758,13 @@ def register_sequence_tools(mcp: MCPServer) -> None:
         after_delay_ms: int = 350,
         grid: bool = False,
     ) -> CallToolResult:
-        """Run a short deterministic batch (1..15 steps) with a flat `op` schema, curved `drag_path`/`move_path` (`spline`, `polyline`, `bezier`, `arc`), guarded `click_ui` (exact, single-match, enabled, focus+occlusion+post-scan checks), read-only `wait_for_ui`/`wait_for_text`, per-step F8/F9/F10/Shift+F10/guide-only guards, op-aware delays, and smart-settle `screenshot_after`."""
+        """Run a short deterministic batch (1..15 steps) with a flat `op` schema, overall `timeout_sec` deadline, curved `drag_path`/`move_path` (`spline`, `polyline`, `bezier`, `arc`), guarded `click_ui` (exact, single-match, enabled, focus+occlusion+UIPI+post-scan checks), read-only `wait_for_ui`/`wait_for_text`, per-step F8/F9/F10/Shift+F10/guide-only/UIPI guards, op-aware delays, and smart-settle `screenshot_after`."""
         app = get_app(ctx)
         return execute_action_sequence(
             app,
             steps,
             default_delay_ms=default_delay_ms,
+            timeout_sec=timeout_sec,
             monitor=monitor,
             window_only=window_only,
             hwnd=hwnd,

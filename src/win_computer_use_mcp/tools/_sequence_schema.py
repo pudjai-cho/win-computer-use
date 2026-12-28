@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -9,6 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from ._mouse_exec import PathSpec, validate_path_params
 
 MAX_SEQUENCE_STEPS = 15
+DEFAULT_SEQUENCE_TIMEOUT_SEC = 30.0
+MIN_SEQUENCE_TIMEOUT_SEC = 0.1
+MAX_SEQUENCE_TIMEOUT_SEC = 120.0
+MAX_WAIT_STEP_SEC = 30.0
 NON_MUTATING_OPS = frozenset({"focus", "wait", "wait_for_change", "wait_for_ui", "wait_for_text"})
 WAIT_OPS = frozenset({"wait", "wait_for_change", "wait_for_ui", "wait_for_text"})
 REQUIRE_CHANGE_DEFAULT_OPS = frozenset({"wait_for_change", "wait_for_ui", "wait_for_text"})
@@ -156,6 +161,9 @@ def validate_steps(steps: list[ActionStep]) -> str | None:
         elif step.op in ("type", "paste"):
             if not step.text:
                 return f"step {idx} ({step.op}): text is required"
+        elif step.op == "wait":
+            if not math.isfinite(float(step.seconds)) or float(step.seconds) < 0:
+                return f"step {idx} (wait): seconds must be a finite non-negative number"
         elif step.op == "focus" and not step.title and not step.process and step.hwnd is None:
             return f"step {idx} (focus): one of title, process, or hwnd is required"
     return None

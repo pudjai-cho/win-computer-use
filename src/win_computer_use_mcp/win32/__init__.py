@@ -24,6 +24,7 @@ from .dpi import (
     screen_to_normalized,
     screen_to_virtual_absolute_from_bounds,
 )
+from .input_state import release_all_held_inputs
 from .keyboard import keyboard_hotkey, keyboard_press, keyboard_type, parse_hotkey_combo, parse_key_token
 from .launcher import open_target
 from .meter_bar import MeterBarLayout, MeterSegment, compute_meter_bar_layout
@@ -40,7 +41,7 @@ from .mouse import (
 )
 from .ocr import WindowsOCR
 from .overlay import HighlightManager, show_click_pulse, show_highlight
-from .send_input import INPUT
+from .send_input import INPUT, SendInputError
 from .status_border import BorderAppearance, StatusBorderOverlay, resolve_border_appearance
 from .subtitle_bar import SubtitleBarLayout, compute_subtitle_bar_layout
 from .task_card import TaskCardLayout, TaskCardRowLayout, compute_task_card_layout
@@ -49,7 +50,13 @@ from .windows import (
     get_foreground_hwnd,
     get_foreground_window_info,
     get_root_window_at_point,
+    get_window_process_name,
     get_window_rect,
+    get_window_title,
+    is_current_process_elevated,
+    is_process_elevated,
+    is_window_elevated,
+    is_window_uipi_blocked,
     list_windows,
     window_op,
 )
@@ -59,6 +66,7 @@ __all__ = [
     "CURVE_TYPES",
     "HighlightManager",
     "INPUT",
+    "SendInputError",
     "MAX_CONTROL_POINTS",
     "MeterBarLayout",
     "MeterSegment",
@@ -84,8 +92,14 @@ __all__ = [
     "get_monitor_work_area",
     "get_root_window_at_point",
     "get_virtual_desktop_bounds",
+    "get_window_process_name",
     "get_window_rect",
+    "get_window_title",
+    "is_current_process_elevated",
     "is_mouse_button_down",
+    "is_process_elevated",
+    "is_window_elevated",
+    "is_window_uipi_blocked",
     "keyboard_hotkey",
     "keyboard_press",
     "keyboard_type",
@@ -102,6 +116,7 @@ __all__ = [
     "parse_key_token",
     "paste_text",
     "region_normalized_to_screen",
+    "release_all_held_inputs",
     "resolve_border_appearance",
     "resolve_monitor",
     "resolve_monitor_for_rect",

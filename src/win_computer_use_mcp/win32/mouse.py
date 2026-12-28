@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import ctypes
+import logging
+import sys
 import time
 from collections.abc import Callable, Sequence
 from ctypes import wintypes
 from typing import Any
 
 from .dpi import screen_to_virtual_absolute
+from .input_state import track_mouse_down, untrack_mouse_up
 from .keyboard import hold_modifiers
 from .send_input import (
     MOUSEEVENTF_ABSOLUTE,
@@ -23,23 +26,44 @@ from .send_input import (
     MOUSEEVENTF_VIRTUALDESK,
     MOUSEEVENTF_WHEEL,
     WHEEL_DELTA,
+    SendInputError,
     make_mouse_input,
     send_inputs,
 )
 
+logger = logging.getLogger(__name__)
+
 VK_LBUTTON = 0x01
 VK_RBUTTON = 0x02
 
+_USER32: ctypes.WinDLL | None = None
+
+
+def _get_user32() -> ctypes.WinDLL:
+    global _USER32
+    if _USER32 is None:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        u32.GetCursorPos.restype = wintypes.BOOL
+        u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        u32.GetAsyncKeyState.restype = wintypes.SHORT
+        _USER32 = u32
+    return _USER32
+
 
 def get_cursor_pos() -> tuple[int, int]:
+    if sys.platform != "win32":
+        return 0, 0
     pt = wintypes.POINT()
-    if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+    if _get_user32().GetCursorPos(ctypes.byref(pt)):
         return int(pt.x), int(pt.y)
     return 0, 0
 
 
 def is_mouse_button_down(vk_button: int) -> bool:
-    return bool(ctypes.windll.user32.GetAsyncKeyState(vk_button) & 0x8000)
+    if sys.platform != "win32":
+        return False
+    return bool(_get_user32().GetAsyncKeyState(vk_button) & 0x8000)
 
 
 def mouse_move(px: int, py: int) -> None:
@@ -89,11 +113,13 @@ def mouse_drag(
         mouse_move(px1, py1)
         time.sleep(0.025)
         send_inputs([make_mouse_input(down)])
+        track_mouse_down(up)
         # Give DWM / WinUI 3 title bars and drag handlers time to capture the pointer.
-        time.sleep(0.035)
-        steps = max(4, min(30, duration_ms // 12))
-        step_sleep = max(0.005, (duration_ms / 1000.0) / steps)
+        had_error = False
         try:
+            time.sleep(0.035)
+            steps = max(4, min(30, duration_ms // 12))
+            step_sleep = max(0.005, (duration_ms / 1000.0) / steps)
             for i in range(1, steps + 1):
                 if should_stop is not None and should_stop():
                     break
@@ -101,8 +127,17 @@ def mouse_drag(
                 mouse_move(round(px1 + (px2 - px1) * t), round(py1 + (py2 - py1) * t))
                 time.sleep(step_sleep)
             time.sleep(0.025)
+        except BaseException:
+            had_error = True
+            raise
         finally:
-            send_inputs([make_mouse_input(up)])
+            if untrack_mouse_up(up):
+                try:
+                    send_inputs([make_mouse_input(up)])
+                except SendInputError as exc:
+                    if not had_error:
+                        raise
+                    logger.warning("Failed to release mouse button after error: %s", exc)
 
 
 def mouse_path(
@@ -127,12 +162,17 @@ def mouse_path(
     with hold_modifiers(modifiers):
         mouse_move(points[0][0], points[0][1])
         sent = 1
+        button_held = False
+        had_error = False
         if down_up is not None:
             down, up = down_up
             time.sleep(0.025)
             send_inputs([make_mouse_input(down)])
-            time.sleep(0.035)
+            track_mouse_down(up)
+            button_held = True
         try:
+            if button_held:
+                time.sleep(0.035)
             start_t = time.monotonic()
             seg_count = len(points) - 1
             for idx, (px, py) in enumerate(points[1:], start=1):
@@ -145,11 +185,19 @@ def mouse_path(
                     remaining = (start_t + total_sec * (idx / seg_count)) - time.monotonic()
                     if remaining > 0.001:
                         time.sleep(remaining)
-            if down_up is not None and not interrupted:
+            if button_held and not interrupted:
                 time.sleep(0.025)
+        except BaseException:
+            had_error = True
+            raise
         finally:
-            if down_up is not None:
-                send_inputs([make_mouse_input(down_up[1])])
+            if down_up is not None and button_held and untrack_mouse_up(down_up[1]):
+                try:
+                    send_inputs([make_mouse_input(down_up[1])])
+                except SendInputError as exc:
+                    if not had_error:
+                        raise
+                    logger.warning("Failed to release mouse button after error: %s", exc)
 
     return {
         "points_sent": sent,

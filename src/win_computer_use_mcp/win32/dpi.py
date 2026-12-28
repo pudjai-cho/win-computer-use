@@ -17,6 +17,45 @@ SM_CYVIRTUALSCREEN = 79
 SM_CMONITORS = 80
 
 _DPI_AWARENESS_MODE = "unknown"
+_USER32: ctypes.WinDLL | None = None
+_SHCORE: ctypes.WinDLL | None = None
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def _get_user32() -> ctypes.WinDLL:
+    global _USER32
+    if _USER32 is None:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        u32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+        u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u32.GetSystemMetrics.restype = ctypes.c_int
+        u32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        u32.MonitorFromPoint.restype = wintypes.HMONITOR
+        u32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+        u32.GetMonitorInfoW.restype = wintypes.BOOL
+        u32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        u32.GetCursorPos.restype = wintypes.BOOL
+        _USER32 = u32
+    return _USER32
+
+
+def _get_shcore() -> ctypes.WinDLL:
+    global _SHCORE
+    if _SHCORE is None:
+        sh = ctypes.WinDLL("shcore", use_last_error=True)
+        sh.SetProcessDpiAwareness.argtypes = [ctypes.c_int]
+        sh.SetProcessDpiAwareness.restype = ctypes.c_long
+        _SHCORE = sh
+    return _SHCORE
 
 
 def ensure_dpi_awareness() -> str:
@@ -26,9 +65,8 @@ def ensure_dpi_awareness() -> str:
         _DPI_AWARENESS_MODE = "non-windows"
         return _DPI_AWARENESS_MODE
     try:
-        user32 = ctypes.windll.user32
-        user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
-        user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+        user32 = _get_user32()
+        ctypes.set_last_error(0)
         if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
             _DPI_AWARENESS_MODE = "per_monitor_v2"
             return _DPI_AWARENESS_MODE
@@ -38,7 +76,7 @@ def ensure_dpi_awareness() -> str:
     except Exception:
         pass
     try:
-        hr = ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        hr = int(_get_shcore().SetProcessDpiAwareness(2))
         if hr == 0:
             _DPI_AWARENESS_MODE = "per_monitor_v1"
         elif hr == -2147024891:  # E_ACCESSDENIED
@@ -122,22 +160,13 @@ def screen_to_virtual_absolute_from_bounds(
 
 
 def get_virtual_desktop_bounds() -> tuple[int, int, int, int]:
-    user32 = ctypes.windll.user32
+    user32 = _get_user32()
     return (
         int(user32.GetSystemMetrics(SM_XVIRTUALSCREEN)),
         int(user32.GetSystemMetrics(SM_YVIRTUALSCREEN)),
         int(user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)),
         int(user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)),
     )
-
-
-class _MONITORINFO(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD),
-        ("rcMonitor", wintypes.RECT),
-        ("rcWork", wintypes.RECT),
-        ("dwFlags", wintypes.DWORD),
-    ]
 
 
 def get_monitor_work_area(mon: dict[str, Any]) -> dict[str, int]:
@@ -151,11 +180,7 @@ def get_monitor_work_area(mon: dict[str, Any]) -> dict[str, int]:
     if sys.platform != "win32":
         return fallback
     try:
-        user32 = ctypes.windll.user32
-        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
-        user32.MonitorFromPoint.restype = wintypes.HMONITOR
-        user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
-        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        user32 = _get_user32()
         cx = int(mon["left"]) + int(mon["width"]) // 2
         cy = int(mon["top"]) + int(mon["height"]) // 2
         hmon = user32.MonitorFromPoint(wintypes.POINT(cx, cy), 2)  # MONITOR_DEFAULTTONEAREST
@@ -185,7 +210,7 @@ def get_display_topology_key() -> tuple[int, int, int, int, int]:
     if sys.platform != "win32":
         return (0, 0, 0, 0, 0)
     try:
-        user32 = ctypes.windll.user32
+        user32 = _get_user32()
         return (
             int(user32.GetSystemMetrics(SM_XVIRTUALSCREEN)),
             int(user32.GetSystemMetrics(SM_YVIRTUALSCREEN)),
@@ -204,7 +229,7 @@ def screen_to_virtual_absolute(px: int, py: int) -> tuple[int, int]:
 
 def _cursor_xy() -> tuple[int, int]:
     pt = wintypes.POINT()
-    if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+    if _get_user32().GetCursorPos(ctypes.byref(pt)):
         return int(pt.x), int(pt.y)
     return 0, 0
 

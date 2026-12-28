@@ -1,10 +1,11 @@
-"""Windows app enumeration (process/class metadata, noise filtering), focus, and window operations."""
+"""Windows app enumeration (process/class/elevation metadata), focus verification, and window ops."""
 
 from __future__ import annotations
 
 import ctypes
 import os
 import sys
+import time
 from ctypes import wintypes
 from typing import Any
 
@@ -14,6 +15,12 @@ SW_RESTORE = 9
 WM_CLOSE = 0x0010
 DWMWA_CLOAKED = 14
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TOKEN_QUERY = 0x0008
+TOKEN_ELEVATION_CLASS = 20
+ERROR_ACCESS_DENIED = 5
+GA_ROOT = 2
+GA_ROOTOWNER = 3
+GW_OWNER = 4
 
 _IGNORED_TITLES = {
     "Program Manager",
@@ -28,9 +35,15 @@ _IGNORED_CLASSES = {
 }
 
 _EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-_KERNEL32: ctypes.WinDLL | None = None
 _USER32: ctypes.WinDLL | None = None
-GA_ROOT = 2
+_KERNEL32: ctypes.WinDLL | None = None
+_ADVAPI32: ctypes.WinDLL | None = None
+_DWMAPI: ctypes.WinDLL | None = None
+_SELF_ELEVATED: bool | None = None
+
+
+class _TOKEN_ELEVATION(ctypes.Structure):
+    _fields_ = [("TokenIsElevated", wintypes.DWORD)]
 
 
 def _get_user32() -> ctypes.WinDLL:
@@ -41,10 +54,206 @@ def _get_user32() -> ctypes.WinDLL:
         u32.WindowFromPoint.restype = wintypes.HWND
         u32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
         u32.GetAncestor.restype = wintypes.HWND
+        u32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+        u32.GetWindow.restype = wintypes.HWND
         u32.GetForegroundWindow.argtypes = []
         u32.GetForegroundWindow.restype = wintypes.HWND
+        u32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        u32.GetWindowTextLengthW.restype = ctypes.c_int
+        u32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u32.GetWindowTextW.restype = ctypes.c_int
+        u32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u32.GetClassNameW.restype = ctypes.c_int
+        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        u32.IsWindow.argtypes = [wintypes.HWND]
+        u32.IsWindow.restype = wintypes.BOOL
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.IsIconic.argtypes = [wintypes.HWND]
+        u32.IsIconic.restype = wintypes.BOOL
+        u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u32.GetWindowRect.restype = wintypes.BOOL
+        u32.EnumWindows.argtypes = [_EnumWindowsProc, wintypes.LPARAM]
+        u32.EnumWindows.restype = wintypes.BOOL
+        u32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        u32.ShowWindow.restype = wintypes.BOOL
+        u32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        u32.SetForegroundWindow.restype = wintypes.BOOL
+        u32.BringWindowToTop.argtypes = [wintypes.HWND]
+        u32.BringWindowToTop.restype = wintypes.BOOL
+        u32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+        u32.AttachThreadInput.restype = wintypes.BOOL
+        u32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        u32.PostMessageW.restype = wintypes.BOOL
         _USER32 = u32
     return _USER32
+
+
+def _get_kernel32() -> ctypes.WinDLL:
+    global _KERNEL32
+    if _KERNEL32 is None:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        k32.GetCurrentThreadId.argtypes = []
+        k32.GetCurrentThreadId.restype = wintypes.DWORD
+        k32.GetCurrentProcess.argtypes = []
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        _KERNEL32 = k32
+    return _KERNEL32
+
+
+def _get_advapi32() -> ctypes.WinDLL:
+    global _ADVAPI32
+    if _ADVAPI32 is None:
+        a32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        a32.OpenProcessToken.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.HANDLE),
+        ]
+        a32.OpenProcessToken.restype = wintypes.BOOL
+        a32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        a32.GetTokenInformation.restype = wintypes.BOOL
+        _ADVAPI32 = a32
+    return _ADVAPI32
+
+
+def _get_dwmapi() -> ctypes.WinDLL:
+    global _DWMAPI
+    if _DWMAPI is None:
+        dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
+        dwm.DwmGetWindowAttribute.argtypes = [
+            wintypes.HWND,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        dwm.DwmGetWindowAttribute.restype = ctypes.c_long
+        _DWMAPI = dwm
+    return _DWMAPI
+
+
+def is_current_process_elevated() -> bool:
+    """Return True when the current process runs with an elevated (admin) token."""
+    global _SELF_ELEVATED
+    if _SELF_ELEVATED is not None:
+        return _SELF_ELEVATED
+    if sys.platform != "win32":
+        _SELF_ELEVATED = False
+        return False
+    elevated = False
+    try:
+        k32 = _get_kernel32()
+        a32 = _get_advapi32()
+        token = wintypes.HANDLE()
+        if a32.OpenProcessToken(k32.GetCurrentProcess(), TOKEN_QUERY, ctypes.byref(token)):
+            try:
+                info = _TOKEN_ELEVATION()
+                ret_len = wintypes.DWORD(0)
+                if a32.GetTokenInformation(
+                    token,
+                    TOKEN_ELEVATION_CLASS,
+                    ctypes.byref(info),
+                    ctypes.sizeof(info),
+                    ctypes.byref(ret_len),
+                ):
+                    elevated = bool(info.TokenIsElevated)
+            finally:
+                k32.CloseHandle(token)
+    except Exception:
+        elevated = False
+    _SELF_ELEVATED = elevated
+    return elevated
+
+
+def is_process_elevated(pid: int) -> bool | None:
+    """Return True/False for target process elevation, or None if unavailable.
+
+    From a non-elevated (medium-IL) process, OpenProcess or OpenProcessToken on an
+    elevated process fails with ERROR_ACCESS_DENIED (5), which is treated as elevated.
+    """
+    if sys.platform != "win32" or pid <= 0:
+        return None
+    if pid == os.getpid():
+        return is_current_process_elevated()
+    try:
+        k32 = _get_kernel32()
+        a32 = _get_advapi32()
+        self_elev = is_current_process_elevated()
+        ctypes.set_last_error(0)
+        handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            err = int(ctypes.get_last_error())
+            if err == ERROR_ACCESS_DENIED and not self_elev:
+                return True
+            return None
+        try:
+            token = wintypes.HANDLE()
+            ctypes.set_last_error(0)
+            if not a32.OpenProcessToken(handle, TOKEN_QUERY, ctypes.byref(token)):
+                err = int(ctypes.get_last_error())
+                if err == ERROR_ACCESS_DENIED and not self_elev:
+                    return True
+                return None
+            try:
+                info = _TOKEN_ELEVATION()
+                ret_len = wintypes.DWORD(0)
+                if a32.GetTokenInformation(
+                    token,
+                    TOKEN_ELEVATION_CLASS,
+                    ctypes.byref(info),
+                    ctypes.sizeof(info),
+                    ctypes.byref(ret_len),
+                ):
+                    return bool(info.TokenIsElevated)
+                return None
+            finally:
+                k32.CloseHandle(token)
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:
+        return None
+
+
+def _get_window_pid(hwnd: int) -> int:
+    if sys.platform != "win32" or not hwnd:
+        return 0
+    try:
+        pid = wintypes.DWORD(0)
+        _get_user32().GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+        return int(pid.value)
+    except Exception:
+        return 0
+
+
+def is_window_elevated(hwnd: int) -> bool:
+    """Return True if the owning process of `hwnd` is elevated (or UIPI-inaccessible)."""
+    pid = _get_window_pid(hwnd)
+    return bool(is_process_elevated(pid))
+
+
+def is_window_uipi_blocked(hwnd: int) -> bool:
+    """Return True when sending input to `hwnd` is likely blocked by Windows UIPI."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    return (not is_current_process_elevated()) and is_window_elevated(hwnd)
 
 
 def get_foreground_hwnd() -> int:
@@ -73,33 +282,16 @@ def get_root_window_at_point(px: int, py: int) -> int:
         return 0
 
 
-def _get_kernel32() -> ctypes.WinDLL:
-    global _KERNEL32
-    if _KERNEL32 is None:
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        k32.OpenProcess.restype = wintypes.HANDLE
-        k32.QueryFullProcessImageNameW.argtypes = [
-            wintypes.HANDLE,
-            wintypes.DWORD,
-            wintypes.LPWSTR,
-            ctypes.POINTER(wintypes.DWORD),
-        ]
-        k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
-        k32.CloseHandle.argtypes = [wintypes.HANDLE]
-        k32.CloseHandle.restype = wintypes.BOOL
-        _KERNEL32 = k32
-    return _KERNEL32
-
-
 def _is_window_cloaked(hwnd: int) -> bool:
     try:
         cloaked = ctypes.c_int(0)
-        hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(
-            wintypes.HWND(hwnd),
-            DWMWA_CLOAKED,
-            ctypes.byref(cloaked),
-            ctypes.sizeof(cloaked),
+        hr = int(
+            _get_dwmapi().DwmGetWindowAttribute(
+                wintypes.HWND(hwnd),
+                DWMWA_CLOAKED,
+                ctypes.byref(cloaked),
+                ctypes.sizeof(cloaked),
+            )
         )
         return hr == 0 and cloaked.value != 0
     except Exception:
@@ -107,35 +299,38 @@ def _is_window_cloaked(hwnd: int) -> bool:
 
 
 def get_window_title(hwnd: int) -> str:
-    user32 = ctypes.windll.user32
-    length = user32.GetWindowTextLengthW(wintypes.HWND(hwnd))
+    if sys.platform != "win32" or not hwnd:
+        return ""
+    user32 = _get_user32()
+    h = wintypes.HWND(hwnd)
+    length = int(user32.GetWindowTextLengthW(h))
     if length <= 0:
         return ""
     buf = ctypes.create_unicode_buffer(length + 1)
-    user32.GetWindowTextW(wintypes.HWND(hwnd), buf, length + 1)
+    user32.GetWindowTextW(h, buf, length + 1)
     return buf.value
 
 
 def get_window_class_name(hwnd: int) -> str:
+    if sys.platform != "win32" or not hwnd:
+        return ""
     try:
         buf = ctypes.create_unicode_buffer(256)
-        copied = ctypes.windll.user32.GetClassNameW(wintypes.HWND(hwnd), buf, 256)
+        copied = int(_get_user32().GetClassNameW(wintypes.HWND(hwnd), buf, 256))
         return buf.value if copied > 0 else ""
     except Exception:
         return ""
 
 
 def get_window_process_name(hwnd: int) -> str:
-    if sys.platform != "win32":
+    if sys.platform != "win32" or not hwnd:
         return ""
     try:
-        user32 = ctypes.windll.user32
-        kernel32 = _get_kernel32()
-        pid = wintypes.DWORD(0)
-        user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
-        if not pid.value:
+        pid = _get_window_pid(hwnd)
+        if not pid:
             return ""
-        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        kernel32 = _get_kernel32()
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return ""
         try:
@@ -154,7 +349,7 @@ def get_window_rect(hwnd: int) -> dict[str, int] | None:
     """Return `{left, top, width, height}` for a valid visible non-minimized window."""
     if sys.platform != "win32" or not hwnd:
         return None
-    user32 = ctypes.windll.user32
+    user32 = _get_user32()
     h = wintypes.HWND(hwnd)
     if not user32.IsWindow(h) or not user32.IsWindowVisible(h) or user32.IsIconic(h):
         return None
@@ -169,7 +364,9 @@ def get_window_rect(hwnd: int) -> dict[str, int] | None:
 
 
 def get_foreground_window_info() -> dict[str, Any] | None:
-    user32 = ctypes.windll.user32
+    if sys.platform != "win32":
+        return None
+    user32 = _get_user32()
     hwnd = int(user32.GetForegroundWindow() or 0)
     if not hwnd:
         return None
@@ -180,6 +377,7 @@ def get_foreground_window_info() -> dict[str, Any] | None:
         "title": get_window_title(hwnd),
         "process_name": get_window_process_name(hwnd),
         "class_name": get_window_class_name(hwnd),
+        "is_elevated": is_window_elevated(hwnd),
         "rect": {
             "left": int(rect.left),
             "top": int(rect.top),
@@ -190,14 +388,19 @@ def get_foreground_window_info() -> dict[str, Any] | None:
 
 
 def list_windows(include_system: bool = False) -> list[dict[str, Any]]:
-    """List visible top-level windows with process/class metadata, skipping shell/overlay noise."""
-    user32 = ctypes.windll.user32
+    """List visible top-level windows with process/class/elevation metadata."""
+    if sys.platform != "win32":
+        return []
+    user32 = _get_user32()
     fg = int(user32.GetForegroundWindow() or 0)
     windows: list[dict[str, Any]] = []
 
     def _cb(hwnd: int, _lparam: int) -> bool:
-        h_int = int(hwnd)
-        if not user32.IsWindowVisible(hwnd) or _is_window_cloaked(h_int):
+        h_int = int(hwnd or 0)
+        if not h_int:
+            return True
+        h = wintypes.HWND(h_int)
+        if not user32.IsWindowVisible(h) or _is_window_cloaked(h_int):
             return True
         title = get_window_title(h_int).strip()
         if not title:
@@ -208,10 +411,10 @@ def list_windows(include_system: bool = False) -> list[dict[str, Any]]:
         ):
             return True
         rect = wintypes.RECT()
-        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        user32.GetWindowRect(h, ctypes.byref(rect))
         w = int(rect.right - rect.left)
-        h = int(rect.bottom - rect.top)
-        if w <= 0 or h <= 0:
+        h_px = int(rect.bottom - rect.top)
+        if w <= 0 or h_px <= 0:
             return True
         windows.append(
             {
@@ -220,12 +423,13 @@ def list_windows(include_system: bool = False) -> list[dict[str, Any]]:
                 "process_name": get_window_process_name(h_int),
                 "class_name": cls_name,
                 "is_foreground": h_int == fg,
-                "minimized": bool(user32.IsIconic(hwnd)),
+                "minimized": bool(user32.IsIconic(h)),
+                "is_elevated": is_window_elevated(h_int),
                 "rect": {
                     "left": int(rect.left),
                     "top": int(rect.top),
                     "width": w,
-                    "height": h,
+                    "height": h_px,
                 },
             }
         )
@@ -241,7 +445,7 @@ def _find_window(
     process: str = "",
 ) -> dict[str, Any] | None:
     if hwnd:
-        if ctypes.windll.user32.IsWindow(wintypes.HWND(hwnd)):
+        if _get_user32().IsWindow(wintypes.HWND(hwnd)):
             return {
                 "hwnd": int(hwnd),
                 "title": get_window_title(int(hwnd)),
@@ -271,27 +475,45 @@ def _find_window(
     return None
 
 
+def _matches_foreground(user32: ctypes.WinDLL, target_hwnd: int, fg_hwnd: int) -> bool:
+    """Return True if `fg_hwnd` is `target_hwnd` or an owned popup/dialog belonging to it."""
+    if not fg_hwnd or not target_hwnd:
+        return False
+    if fg_hwnd == target_hwnd:
+        return True
+    fg_h = wintypes.HWND(fg_hwnd)
+    root_owner = int(user32.GetAncestor(fg_h, GA_ROOTOWNER) or 0)
+    if root_owner == target_hwnd:
+        return True
+    owner = int(user32.GetWindow(fg_h, GW_OWNER) or 0)
+    return owner == target_hwnd
+
+
 def focus_window(
     hwnd: int | None = None,
     title: str = "",
     process: str = "",
+    *,
+    verify_timeout_ms: int = 250,
 ) -> dict[str, Any]:
+    """Focus a window and poll GetForegroundWindow() to report truthful post-focus state."""
     target = _find_window(hwnd=hwnd, title=title, process=process)
     if not target:
         return {
             "ok": False,
             "error": f"Window not found (hwnd={hwnd}, title={title!r}, process={process!r})",
         }
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
-    h = wintypes.HWND(target["hwnd"])
+    user32 = _get_user32()
+    kernel32 = _get_kernel32()
+    target_hwnd = int(target["hwnd"])
+    h = wintypes.HWND(target_hwnd)
     if user32.IsIconic(h):
         user32.ShowWindow(h, SW_RESTORE)
     fg = user32.GetForegroundWindow()
     if not user32.SetForegroundWindow(h):
-        cur_tid = kernel32.GetCurrentThreadId()
-        fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
-        tgt_tid = user32.GetWindowThreadProcessId(h, None)
+        cur_tid = int(kernel32.GetCurrentThreadId())
+        fg_tid = int(user32.GetWindowThreadProcessId(fg, None)) if fg else 0
+        tgt_tid = int(user32.GetWindowThreadProcessId(h, None))
         attached_fg = False
         attached_tgt = False
         try:
@@ -306,7 +528,52 @@ def focus_window(
                 user32.AttachThreadInput(cur_tid, tgt_tid, False)
             if attached_fg:
                 user32.AttachThreadInput(cur_tid, fg_tid, False)
-    return {"ok": True, "window": target}
+
+    timeout_sec = max(0.0, float(verify_timeout_ms) / 1000.0)
+    deadline = time.monotonic() + timeout_sec
+    while True:
+        fg_hwnd = int(user32.GetForegroundWindow() or 0)
+        is_minimized = bool(user32.IsIconic(h))
+        is_fg = _matches_foreground(user32, target_hwnd, fg_hwnd)
+        if is_fg and not is_minimized:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.01, remaining))
+
+    elevated = is_window_elevated(target_hwnd)
+    uipi_blocked = is_window_uipi_blocked(target_hwnd)
+    window_info = {
+        **target,
+        "is_foreground": is_fg,
+        "minimized": is_minimized,
+        "is_elevated": elevated,
+    }
+    if is_fg and not is_minimized:
+        return {"ok": True, "window": window_info, "foreground_hwnd": fg_hwnd}
+
+    if uipi_blocked:
+        err_msg = (
+            f"Could not focus elevated window {target.get('title')!r} "
+            "(likely blocked by Windows UIPI)"
+        )
+    elif is_minimized:
+        err_msg = f"Window {target.get('title')!r} remained minimized after restore attempt"
+    else:
+        err_msg = (
+            f"Failed to bring window {target.get('title')!r} to the foreground "
+            f"(foreground_hwnd={fg_hwnd})"
+        )
+    return {
+        "ok": False,
+        "error": err_msg,
+        "reason": "elevated_window_uipi" if uipi_blocked else "focus_failed",
+        "uipi_blocked": uipi_blocked,
+        "window": window_info,
+        "foreground_hwnd": fg_hwnd,
+        "foreground_title": get_window_title(fg_hwnd) if fg_hwnd else "",
+    }
 
 
 def window_op(
@@ -327,7 +594,7 @@ def window_op(
             "ok": False,
             "error": f"Window not found (hwnd={hwnd}, title={title!r}, process={process!r})",
         }
-    user32 = ctypes.windll.user32
+    user32 = _get_user32()
     h = wintypes.HWND(target["hwnd"])
     if act == "minimize":
         user32.ShowWindow(h, SW_MINIMIZE)
