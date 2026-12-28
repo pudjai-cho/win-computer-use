@@ -77,8 +77,10 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             assert by_name[mut_name].annotations.read_only_hint is False
             assert by_name[mut_name].annotations.destructive_hint is True
         mouse_props = by_name["mouse_action"].input_schema["properties"]
-        for field_name in ("points", "curve", "radius"):
-            assert "description" in mouse_props[field_name]
+        for field_name in ("points", "curve", "radius", "grid"):
+            assert "description" in mouse_props[field_name] or field_name == "grid"
+        assert "grid" in by_name["keyboard_action"].input_schema["properties"]
+        assert "grid" in by_name["window_action"].input_schema["properties"]
         seq_props = by_name["action_sequence"].input_schema["properties"]
         assert "timeout_sec" in seq_props
 

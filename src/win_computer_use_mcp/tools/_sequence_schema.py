@@ -32,6 +32,7 @@ StepOp = Literal[
     "move_path",
     "scroll",
     "click_ui",
+    "click_text",
     "type",
     "press",
     "hotkey",
@@ -78,10 +79,10 @@ class ActionStep(BaseModel):
     modifiers: list[str] | None = None
     duration_ms: int | None = Field(default=None, description="Stroke duration in ms (defaults: 180 drag, 400 drag_path/move_path).")
     # UIA / OCR target fields
-    query: str = Field(default="", description="Text or control name query for click_ui, wait_for_ui, or wait_for_text.")
+    query: str = Field(default="", description="Text or control name query for click_ui, click_text, wait_for_ui, or wait_for_text.")
     control_type: str = ""
     exact: bool | None = None
-    button: Literal["left", "right", "middle"] = Field(default="left", description="Mouse button for drag, drag_path, or click_ui.")
+    button: Literal["left", "right", "middle"] = Field(default="left", description="Mouse button for drag, drag_path, click_ui, or click_text.")
     clicks: int = 1
     # Keyboard / clipboard fields
     text: str = ""
@@ -147,20 +148,20 @@ def validate_steps(steps: list[ActionStep]) -> str | None:
         elif step.op in ("click", "double_click", "right_click", "middle_click"):
             if (step.x is None) != (step.y is None):
                 return f"step {idx} ({step.op}): both x and y must be provided together"
-        elif step.op == "click_ui":
+        elif step.op in ("click_ui", "click_text"):
             if not step.query.strip():
-                return f"step {idx} (click_ui): query is required"
+                return f"step {idx} ({step.op}): query is required"
             if step.clicks not in (1, 2):
-                return f"step {idx} (click_ui): clicks must be 1 or 2"
+                return f"step {idx} ({step.op}): clicks must be 1 or 2"
         elif step.op in ("wait_for_ui", "wait_for_text"):
             if not step.query.strip():
                 return f"step {idx} ({step.op}): query is required"
         elif step.op in ("press", "hotkey"):
             if not step.keys:
                 return f"step {idx} ({step.op}): keys is required"
-        elif step.op in ("type", "paste"):
+        elif step.op == "type":
             if not step.text:
-                return f"step {idx} ({step.op}): text is required"
+                return f"step {idx} (type): text is required"
         elif step.op == "wait":
             if not math.isfinite(float(step.seconds)) or float(step.seconds) < 0:
                 return f"step {idx} (wait): seconds must be a finite non-negative number"

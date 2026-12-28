@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from ..win32 import (
+    CLICK_MOVE_SETTLE_SEC,
     CURVE_TYPES,
     MAX_CONTROL_POINTS,
     SendInputError,
@@ -230,6 +232,22 @@ def _apply_send_input_error(fields: dict[str, Any], exc: SendInputError) -> str:
     return str(exc)
 
 
+def move_and_settle(
+    m: MouseOps,
+    px: int,
+    py: int,
+    *,
+    settle_sec: float = CLICK_MOVE_SETTLE_SEC,
+) -> bool:
+    """Move cursor to `(px, py)` and sleep briefly when it moved so hover handlers settle."""
+    cur_x, cur_y = m.get_cursor_pos()
+    m.mouse_move(px, py)
+    if (cur_x, cur_y) != (px, py) and settle_sec > 0:
+        time.sleep(settle_sec)
+        return True
+    return False
+
+
 def execute_mouse_op(
     action: str,
     *,
@@ -285,7 +303,10 @@ def execute_mouse_op(
 
         if x is not None and y is not None and action != "drag":
             try:
-                m.mouse_move(px, py)
+                if action in _CLICK_SPEC:
+                    move_and_settle(m, px, py)
+                else:
+                    m.mouse_move(px, py)
             except SendInputError as exc:
                 return fields, mon, _apply_send_input_error(fields, exc)
 

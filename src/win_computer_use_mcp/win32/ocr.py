@@ -212,9 +212,10 @@ class WindowsOCR:
         query: str = "",
         exact: bool = False,
         max_results: int = 100,
+        include_screen_center: bool = False,
     ) -> dict[str, Any]:
         """Capture screen/window/region and return OCR lines (and exact query matches) in 0..1000 coords."""
-        mon, capture_rect, _ = resolve_capture_rect(
+        mon, capture_rect, win_info = resolve_capture_rect(
             monitor=monitor, hwnd=hwnd, window_only=window_only, region=region
         )
         with tempfile.TemporaryDirectory(prefix="wcu_ocr_") as td:
@@ -240,18 +241,28 @@ class WindowsOCR:
                 continue
             lx, ly, lw, lh = _union_rect(words)
             norm_box = rect_to_normalized_box(lx, ly, lw, lh, mon, origin_x=origin_x, origin_y=origin_y)
-            lines_out.append({"text": str(line.get("text") or ""), **norm_box})
+            line_item: dict[str, Any] = {"text": str(line.get("text") or ""), **norm_box}
+            if include_screen_center:
+                line_item["screen_center"] = [
+                    int(round(origin_x + lx + lw / 2.0)),
+                    int(round(origin_y + ly + lh / 2.0)),
+                ]
+            lines_out.append(line_item)
             if needle:
                 for span in _find_matching_spans(line, needle, exact=exact):
                     sx, sy, sw, sh = span["rect"]
                     sbox = rect_to_normalized_box(sx, sy, sw, sh, mon, origin_x=origin_x, origin_y=origin_y)
-                    matches_out.append(
-                        {
-                            "text": span["text"],
-                            "line": str(line.get("text") or ""),
-                            **sbox,
-                        }
-                    )
+                    match_item: dict[str, Any] = {
+                        "text": span["text"],
+                        "line": str(line.get("text") or ""),
+                        **sbox,
+                    }
+                    if include_screen_center:
+                        match_item["screen_center"] = [
+                            int(round(origin_x + sx + sw / 2.0)),
+                            int(round(origin_y + sy + sh / 2.0)),
+                        ]
+                    matches_out.append(match_item)
 
         lines_out.sort(key=lambda it: (it["rect_normalized"]["y"], it["rect_normalized"]["x"]))
         matches_out.sort(key=lambda it: (it["rect_normalized"]["y"], it["rect_normalized"]["x"]))
@@ -263,6 +274,8 @@ class WindowsOCR:
             "monitor_index": mon["index"],
             "capture_rect": capture_rect,
         }
+        if isinstance(win_info, dict) and win_info.get("hwnd"):
+            result["hwnd"] = int(win_info["hwnd"])
         if needle:
             result["query"] = clean_query
             result["count"] = min(len(matches_out), cap_limit)

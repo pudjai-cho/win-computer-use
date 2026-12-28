@@ -34,5 +34,8 @@ def test_uia_inspect_smoke() -> None:
         )
         assert filtered["ok"] is True
         assert filtered["count"] == 0
+        assert "hint" in filtered
+        assert "ocr_screen" in filtered["hint"]
+        assert "click_text" in filtered["hint"]
     finally:
         uia.close()

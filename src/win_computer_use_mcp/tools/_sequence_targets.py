@@ -10,6 +10,7 @@ from ..app import AppContext
 from ..media import thumbnail_diff
 from ..win32 import SendInputError
 from ._common import MouseOps
+from ._mouse_exec import move_and_settle
 
 
 def _candidate_summary(elements: list[dict[str, Any]], limit: int = 8) -> list[dict[str, Any]]:
@@ -21,6 +22,18 @@ def _candidate_summary(elements: list[dict[str, Any]], limit: int = 8) -> list[d
             "rect_normalized": el.get("rect_normalized"),
         }
         for el in elements[:limit]
+    ]
+
+
+def _ocr_candidate_summary(matches: list[dict[str, Any]], limit: int = 8) -> list[dict[str, Any]]:
+    return [
+        {
+            "text": m.get("text", ""),
+            "line": m.get("line", ""),
+            "center": m.get("center"),
+            "rect_normalized": m.get("rect_normalized"),
+        }
+        for m in matches[:limit]
     ]
 
 
@@ -118,7 +131,7 @@ def run_click_ui(
         return step_res, None, blocked
 
     try:
-        ops.mouse_move(px, py)
+        move_and_settle(ops, px, py)
         if app.config.click_feedback:
             ops.show_click_pulse(px, py, button=step.button)
         ops.mouse_click(step.button, clicks=step.clicks, modifiers=step.modifiers)
@@ -131,6 +144,118 @@ def run_click_ui(
 
     step_res["matched_name"] = el.get("name", "")
     step_res["matched_type"] = el.get("type", "")
+    step_res["normalized_pos"] = {"x": cx, "y": cy}
+    step_res["screen_pos"] = {"x": px, "y": py}
+    return step_res, None, None
+
+
+def run_click_text(
+    app: AppContext,
+    step: Any,
+    idx: int,
+    *,
+    eff_mon: str,
+    eff_hwnd: int | None,
+    eff_win_only: bool,
+    expected_hwnd: int,
+    ops: MouseOps,
+    get_fg_hwnd: Callable[[], int],
+    get_root_at_point: Callable[[int, int], int],
+    is_uipi_blocked_fn: Callable[[int], bool] | None = None,
+) -> tuple[dict[str, Any], str | None, dict[str, Any] | None]:
+    """Locate a unique, unoccluded visible text match via fresh WinRT OCR and click it."""
+    step_res: dict[str, Any] = {"index": idx, "op": "click_text", "ok": True, "query": step.query}
+
+    # 1) Foreground drift guard
+    if expected_hwnd > 0:
+        cur_fg = int(get_fg_hwnd() or 0)
+        if cur_fg > 0 and cur_fg != expected_hwnd:
+            step_res["ok"] = False
+            step_res["error"] = "Foreground window changed before click_text"
+            step_res["expected_hwnd"] = expected_hwnd
+            step_res["actual_hwnd"] = cur_fg
+            return step_res, "focus_changed", None
+
+    target_hwnd = int(eff_hwnd or 0) or (expected_hwnd if expected_hwnd > 0 else 0)
+    win_only = True if (step.window_only is None and step.region is None) else eff_win_only
+    exact = True if step.exact is None else bool(step.exact)
+
+    # 2) Fresh OCR scan right before clicking
+    res = app.ocr.ocr_capture(
+        monitor=eff_mon,
+        hwnd=target_hwnd or None,
+        window_only=win_only,
+        region=step.region,
+        query=step.query,
+        exact=exact,
+        max_results=20,
+        include_screen_center=True,
+    )
+    if not res.get("ok"):
+        step_res["ok"] = False
+        step_res["error"] = res.get("error", "OCR failed")
+        return step_res, "step_error", None
+
+    matches = list(res.get("matches") or [])
+    if len(matches) == 0:
+        step_res["ok"] = False
+        step_res["error"] = f"No visible text matched {step.query!r}"
+        return step_res, "target_not_found", None
+    if len(matches) > 1:
+        step_res["ok"] = False
+        step_res["error"] = f"Ambiguous text target {step.query!r} ({len(matches)} matches)"
+        step_res["candidates"] = _ocr_candidate_summary(matches)
+        return step_res, "ambiguous_target", None
+
+    match = matches[0]
+    cx, cy = (float(match["center"][0]), float(match["center"][1]))
+    sc = match.get("screen_center")
+    if isinstance(sc, (list, tuple)) and len(sc) == 2:
+        px, py = int(sc[0]), int(sc[1])
+    else:
+        mon = ops.resolve_monitor(eff_mon)
+        px, py = ops.normalized_to_screen(cx, cy, mon)
+
+    # 3) WindowFromPoint occlusion check
+    resolved_hwnd = target_hwnd or int(res.get("hwnd") or 0)
+    top_hwnd = int(get_root_at_point(px, py) or 0)
+    if resolved_hwnd > 0 and top_hwnd > 0 and top_hwnd != resolved_hwnd:
+        step_res["ok"] = False
+        step_res["error"] = "Target text is occluded by another window"
+        step_res["target_hwnd"] = resolved_hwnd
+        step_res["occluding_hwnd"] = top_hwnd
+        return step_res, "target_occluded", None
+
+    # 4) UIPI elevation guard for target window under pointer
+    check_hwnd = top_hwnd or resolved_hwnd
+    if is_uipi_blocked_fn is not None and check_hwnd > 0 and is_uipi_blocked_fn(check_hwnd):
+        step_res["ok"] = False
+        step_res["uipi_blocked"] = True
+        step_res["hwnd"] = check_hwnd
+        step_res["error"] = (
+            "Target text belongs to an elevated window (blocked by Windows UIPI)"
+        )
+        return step_res, "elevated_window_uipi", None
+
+    # 5) Post-scan interrupt / guide-only re-check right before clicking
+    blocked = app.state.guard_action(mutating=True)
+    if blocked is not None:
+        return step_res, None, blocked
+
+    try:
+        move_and_settle(ops, px, py)
+        if app.config.click_feedback:
+            ops.show_click_pulse(px, py, button=step.button)
+        ops.mouse_click(step.button, clicks=step.clicks, modifiers=step.modifiers)
+    except SendInputError as exc:
+        step_res["ok"] = False
+        step_res["error"] = str(exc)
+        step_res["uipi_blocked"] = exc.uipi_blocked
+        step_res["winerror"] = exc.winerror
+        return step_res, ("elevated_window_uipi" if exc.uipi_blocked else "send_input_failed"), None
+
+    step_res["matched_text"] = match.get("text", "")
+    step_res["matched_line"] = match.get("line", "")
     step_res["normalized_pos"] = {"x": cx, "y": cy}
     step_res["screen_pos"] = {"x": px, "y": py}
     return step_res, None, None

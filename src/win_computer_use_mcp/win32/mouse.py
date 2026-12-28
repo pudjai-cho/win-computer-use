@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 VK_LBUTTON = 0x01
 VK_RBUTTON = 0x02
+CLICK_MOVE_SETTLE_SEC = 0.025
+CLICK_HOLD_SEC = 0.020
 
 _USER32: ctypes.WinDLL | None = None
 
@@ -87,12 +89,32 @@ def mouse_click(
     button: str = "left",
     clicks: int = 1,
     modifiers: Sequence[str] | None = None,
+    *,
+    hold_sec: float = CLICK_HOLD_SEC,
 ) -> None:
     down, up = _button_flags(button)
 
     with hold_modifiers(modifiers):
         for i in range(max(1, clicks)):
-            send_inputs([make_mouse_input(down), make_mouse_input(up)])
+            if hold_sec > 0:
+                send_inputs([make_mouse_input(down)])
+                track_mouse_down(up)
+                had_error = False
+                try:
+                    time.sleep(hold_sec)
+                except BaseException:
+                    had_error = True
+                    raise
+                finally:
+                    if untrack_mouse_up(up):
+                        try:
+                            send_inputs([make_mouse_input(up)])
+                        except SendInputError as exc:
+                            if not had_error:
+                                raise
+                            logger.warning("Failed to release mouse button after error: %s", exc)
+            else:
+                send_inputs([make_mouse_input(down), make_mouse_input(up)])
             if i + 1 < clicks:
                 time.sleep(0.05)
 

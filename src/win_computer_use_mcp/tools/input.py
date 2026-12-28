@@ -34,6 +34,7 @@ from ._common import (
     execute_mouse_op,
     format_maybe_screenshot,
     guard_tool_call,
+    poll_for_change,
     text_result,
 )
 from ._labels import (
@@ -108,8 +109,9 @@ def register_input_tools(mcp: MCPServer) -> None:
         screenshot_after: bool = False,
         after_delay_ms: int = 350,
         window_only: bool = False,
+        grid: bool = False,
     ) -> CallToolResult:
-        """Perform a DPI-aware mouse action (0..1000 coords; `drag_path`/`move_path` support `spline`, `polyline`, `bezier`, `arc`; optional `end_monitor` for cross-monitor drag) with click pulse, change diff, and `screenshot_after`."""
+        """Perform a DPI-aware mouse action (0..1000 coords; `drag_path`/`move_path` support `spline`, `polyline`, `bezier`, `arc`; optional `end_monitor` for cross-monitor drag) with hover settle, click dwell, click pulse, post-render change diff, `screenshot_after`, and optional `grid`."""
         app = get_app(ctx)
         blocked = guard_tool_call(app, mutating=True, cleanup_clips=True)
         if blocked is not None:
@@ -175,16 +177,49 @@ def register_input_tools(mcp: MCPServer) -> None:
                 **fields,
             }
 
-            if should_diff and before_thumb is not None and diff_rect is not None:
+            defer_diff_to_screenshot = bool(
+                should_diff
+                and screenshot_after
+                and after_delay_ms >= 50
+                and before_thumb is not None
+            )
+            if (
+                should_diff
+                and before_thumb is not None
+                and diff_rect is not None
+                and not defer_diff_to_screenshot
+            ):
                 if action == "scroll":
                     time.sleep(0.12)
-                try:
-                    after_thumb = grab_thumbnail(diff_rect)
-                    diff_val = thumbnail_diff(before_thumb, after_thumb)
-                    result["screen_changed"] = diff_val >= 0.004
-                    result["diff_pct"] = round(diff_val * 100.0, 2)
-                except Exception:
-                    pass
+                    try:
+                        after_thumb = grab_thumbnail(diff_rect)
+                        diff_val = thumbnail_diff(before_thumb, after_thumb)
+                        result["screen_changed"] = diff_val >= 0.004
+                        result["diff_pct"] = round(diff_val * 100.0, 2)
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        change_res, wait_res = poll_for_change(
+                            app,
+                            timeout_sec=0.35,
+                            threshold=0.004,
+                            settle_ms=80,
+                            monitor=monitor,
+                            window_only=window_only,
+                            base_thumb=before_thumb,
+                            poll_interval_sec=0.04,
+                        )
+                        if wait_res is not None:
+                            result["after_wait"] = wait_res
+                            result["pending_guidance"] = wait_res.get("pending_guidance", [])
+                            if wait_res.get("instruction"):
+                                result["instruction"] = wait_res["instruction"]
+                            return text_result(result)
+                        result["screen_changed"] = bool(change_res["changed"])
+                        result["diff_pct"] = change_res["diff_pct"]
+                    except Exception:
+                        pass
 
         return format_maybe_screenshot(
             app,
@@ -193,7 +228,9 @@ def register_input_tools(mcp: MCPServer) -> None:
             after_delay_ms=after_delay_ms,
             monitor=monitor,
             window_only=window_only,
+            grid=grid,
             before_thumb=before_thumb,
+            populate_change_fields=defer_diff_to_screenshot,
         )
 
     @mcp.tool(annotations=DESKTOP_MUTATING_ANNOTATIONS)
@@ -207,8 +244,9 @@ def register_input_tools(mcp: MCPServer) -> None:
         after_delay_ms: int = 350,
         monitor: str = "active",
         window_only: bool = False,
+        grid: bool = False,
     ) -> CallToolResult:
-        """Type Unicode text, press a key (repeat 1..50), or trigger paced hotkeys; optional `screenshot_after`."""
+        """Type Unicode text, press a key (repeat 1..50), or trigger paced hotkeys; optional `screenshot_after` and `grid`."""
         app = get_app(ctx)
         blocked = guard_tool_call(app, mutating=True, cleanup_clips=True)
         if blocked is not None:
@@ -263,6 +301,7 @@ def register_input_tools(mcp: MCPServer) -> None:
             after_delay_ms=after_delay_ms,
             monitor=monitor,
             window_only=window_only,
+            grid=grid,
             before_thumb=before_thumb,
         )
 
@@ -276,8 +315,9 @@ def register_input_tools(mcp: MCPServer) -> None:
         screenshot_after: bool = False,
         after_delay_ms: int = 350,
         window_only: bool = False,
+        grid: bool = False,
     ) -> CallToolResult:
-        """List visible apps (with `process_name`/`class_name`) or focus/manage one by `title`, `process`, or `hwnd`."""
+        """List visible apps (with `process_name`/`class_name`) or focus/manage one by `title`, `process`, or `hwnd`; optional `screenshot_after` and `grid`."""
         app = get_app(ctx)
         if action != "list":
             blocked = guard_tool_call(app, mutating=(action != "focus"), cleanup_clips=True)
@@ -306,6 +346,7 @@ def register_input_tools(mcp: MCPServer) -> None:
                 monitor="active",
                 window_only=window_only,
                 hwnd=target_hwnd if window_only else None,
+                grid=grid,
                 before_thumb=before_thumb,
             )
 
@@ -323,7 +364,7 @@ def register_input_tools(mcp: MCPServer) -> None:
         text: str = "",
         max_chars: int = 20000,
     ) -> str:
-        """Read clipboard text for exact context ('get'), write text ('set'), or set + Ctrl+V ('paste')."""
+        """Read clipboard text for exact context ('get'), write text ('set'), or 'paste' (set + Ctrl+V, or Ctrl+V existing clipboard when text is empty)."""
         app = get_app(ctx)
         if action == "get":
             blocked = guard_tool_call(app, mutating=False)
@@ -346,7 +387,16 @@ def register_input_tools(mcp: MCPServer) -> None:
                     return json_response(uipi_err)
             detail = label_clipboard_action(action)
             with app.state.track_working(detail, hold_sec=app.config.working_hold_sec):
-                result = set_clipboard_text(text) if action == "set" else paste_text(text)
+                if action == "set":
+                    result = set_clipboard_text(text)
+                elif text:
+                    result = paste_text(text)
+                else:
+                    try:
+                        keyboard_hotkey("ctrl+v")
+                        result = {"ok": True, "action": "paste", "from_clipboard": True}
+                    except SendInputError as exc:
+                        result = build_send_input_error(exc)
         else:
             result = {"ok": False, "error": f"Unknown clipboard action: {action!r}"}
         cleanup_and_attach_pending(result, app)

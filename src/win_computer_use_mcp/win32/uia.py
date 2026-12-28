@@ -58,6 +58,7 @@ public static class WcuUiaFast {
         public AutomationElement El;
         public int Sem;
         public int Raw;
+        public bool InDoc;
     }
 
     public static string Inspect(
@@ -98,8 +99,10 @@ public static class WcuUiaFast {
         string ctFilter = (controlType ?? "").Trim().ToLowerInvariant();
         int maxRawDepth = Math.Max(24, maxDepth * 2);
 
-        var queue = new Queue<Node>();
-        queue.Enqueue(new Node { El = root, Sem = 0, Raw = 0 });
+        var chromeQueue = new Queue<Node>();
+        var docQueue = new Queue<Node>();
+        chromeQueue.Enqueue(new Node { El = root, Sem = 0, Raw = 0, InDoc = false });
+        bool preferDoc = true;
         var sb = new StringBuilder(4096);
         sb.Append("{\"ok\":true,\"window_title\":\"").Append(Esc(winTitle))
           .Append("\",\"hwnd\":").Append(hwnd.ToInt64())
@@ -107,12 +110,19 @@ public static class WcuUiaFast {
 
         int count = 0;
         bool truncated = false;
-        while (queue.Count > 0) {
+        while (chromeQueue.Count > 0 || docQueue.Count > 0) {
             if (count >= maxElements || sw.ElapsedMilliseconds >= timeoutMs) {
                 truncated = true;
                 break;
             }
-            var item = queue.Dequeue();
+            Node item;
+            if (docQueue.Count > 0 && (preferDoc || chromeQueue.Count == 0)) {
+                item = docQueue.Dequeue();
+                preferDoc = false;
+            } else {
+                item = chromeQueue.Dequeue();
+                preferDoc = true;
+            }
             try {
                 var cur = item.El.Cached;
                 string ct = "";
@@ -177,7 +187,26 @@ public static class WcuUiaFast {
                                 break;
                             }
                             try {
-                                queue.Enqueue(new Node { El = children[i], Sem = nextSem, Raw = item.Raw + 1 });
+                                AutomationElement child = children[i];
+                                bool childInDoc = item.InDoc;
+                                if (!childInDoc) {
+                                    var childCtObj = child.Cached.ControlType;
+                                    if (childCtObj != null) {
+                                        string childCt = childCtObj.ProgrammaticName ?? "";
+                                        if (childCt.StartsWith("ControlType.", StringComparison.Ordinal)) {
+                                            childCt = childCt.Substring(12);
+                                        }
+                                        if (string.Equals(childCt, "Document", StringComparison.Ordinal)) {
+                                            childInDoc = true;
+                                        }
+                                    }
+                                }
+                                var nextNode = new Node { El = child, Sem = nextSem, Raw = item.Raw + 1, InDoc = childInDoc };
+                                if (childInDoc) {
+                                    docQueue.Enqueue(nextNode);
+                                } else {
+                                    chromeQueue.Enqueue(nextNode);
+                                }
                             } catch {}
                         }
                     }
@@ -312,6 +341,11 @@ class WindowsUIA:
             result["hint"] = (
                 "Few UIA controls found (common in Electron/Chromium/custom-rendered apps). "
                 "Use ocr_screen(query=...) to locate visible text and buttons."
+            )
+        elif len(normalized) == 0 and (clean_query or clean_ct):
+            result["hint"] = (
+                "No matching UIA controls found (web/Electron/custom controls are often outside UIA). "
+                "Try ocr_screen(query=...) or click_text(query=...) to locate visible text."
             )
         return result
 

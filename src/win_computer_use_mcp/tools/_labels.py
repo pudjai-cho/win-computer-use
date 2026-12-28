@@ -295,7 +295,7 @@ def label_sequence_step(idx: int, total: int, step: Any) -> str:
     """Format a concise readable label for an `action_sequence` step."""
     op = str(getattr(step, "op", "") or "").strip().lower()
     prefix = f"{idx + 1}/{total} "
-    if op == "click_ui":
+    if op in ("click_ui", "click_text"):
         query = str(getattr(step, "query", "") or "")
         desc = f"Clicking {_quote_short(query)}" if query.strip() else "Clicking element"
     elif op in ("wait_for_ui", "wait_for_text"):

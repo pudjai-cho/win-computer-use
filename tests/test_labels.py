@@ -75,6 +75,7 @@ def test_label_window_mouse_keyboard_clipboard_and_capture() -> None:
 def test_label_sequence_step_readable_and_private() -> None:
     assert label_sequence_step(0, 4, ActionStep(op="focus", process="firefox.exe")) == "1/4 Focusing Firefox"
     assert label_sequence_step(1, 4, ActionStep(op="click_ui", query="Settings")) == '2/4 Clicking "Settings"'
+    assert label_sequence_step(1, 4, ActionStep(op="click_text", query="Save")) == '2/4 Clicking "Save"'
     assert label_sequence_step(2, 4, ActionStep(op="type", text="super-secret-password")) == "3/4 Typing text"
     assert label_sequence_step(3, 4, ActionStep(op="wait_for_text", query="Saved")) == '4/4 Waiting for "Saved"'
     assert label_sequence_step(0, 1, ActionStep(op="paste", text="private-token")) == "1/1 Pasting text"

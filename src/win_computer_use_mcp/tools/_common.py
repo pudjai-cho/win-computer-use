@@ -140,13 +140,14 @@ def format_maybe_screenshot(
     grid: bool = False,
     before_thumb: Any = None,
     settle_ms: int = 120,
+    populate_change_fields: bool = False,
 ) -> CallToolResult:
     if not screenshot_after:
         cleanup_and_attach_pending(payload, app)
         return text_result(payload)
     delay_sec = max(0.0, min(5.0, float(after_delay_ms) / 1000.0))
     if delay_sec >= 0.05 and before_thumb is not None:
-        _change_res, wait_res = poll_for_change(
+        change_res, wait_res = poll_for_change(
             app,
             timeout_sec=max(0.15, min(1.5, float(after_delay_ms) / 1000.0)),
             threshold=0.004,
@@ -163,6 +164,9 @@ def format_maybe_screenshot(
             if wait_res.get("instruction"):
                 payload["instruction"] = wait_res["instruction"]
             return text_result(payload)
+        if populate_change_fields:
+            payload["screen_changed"] = bool(change_res["changed"])
+            payload["diff_pct"] = change_res["diff_pct"]
     elif delay_sec >= 0.05:
         wait_res = app.state.interruptible_wait(delay_sec)
         if wait_res.get("status") != "completed":

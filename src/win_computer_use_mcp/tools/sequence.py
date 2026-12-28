@@ -65,7 +65,7 @@ from ._sequence_schema import (
     StepOp,
     validate_steps,
 )
-from ._sequence_targets import run_click_ui, run_wait_for_text, run_wait_for_ui
+from ._sequence_targets import run_click_text, run_click_ui, run_wait_for_text, run_wait_for_ui
 
 __all__ = [
     "ActionStep",
@@ -326,15 +326,20 @@ def _run_step(
             keyboard_hotkey(step.keys)
             step_res["keys"] = step.keys
         elif step.op == "paste":
-            res = paste_text(step.text)
-            step_res.update(res)
-            if not res.get("ok"):
-                step_res["ok"] = False
-                if res.get("uipi_blocked"):
-                    return step_res, None, "elevated_window_uipi", None
-                if res.get("reason") == "send_input_failed":
-                    return step_res, None, "send_input_failed", None
-                return step_res, None, "step_error", None
+            if step.text:
+                res = paste_text(step.text)
+                step_res.update(res)
+                if not res.get("ok"):
+                    step_res["ok"] = False
+                    if res.get("uipi_blocked"):
+                        return step_res, None, "elevated_window_uipi", None
+                    if res.get("reason") == "send_input_failed":
+                        return step_res, None, "send_input_failed", None
+                    return step_res, None, "step_error", None
+            else:
+                keyboard_hotkey("ctrl+v")
+                step_res["action"] = "paste"
+                step_res["from_clipboard"] = True
         elif step.op == "clipboard_set":
             res = set_clipboard_text(step.text)
             step_res.update(res)
@@ -615,6 +620,27 @@ def execute_action_sequence(
                             )
                         )
                     new_hwnd, int_res = None, None
+                elif step.op == "click_text":
+                    step_res, step_stop, post_blocked = run_click_text(
+                        app,
+                        step,
+                        idx,
+                        eff_mon=eff_mon,
+                        eff_hwnd=eff_hwnd,
+                        eff_win_only=eff_win_only,
+                        expected_hwnd=expected_hwnd,
+                        ops=_current_mouse_ops(),
+                        get_fg_hwnd=get_foreground_hwnd,
+                        get_root_at_point=get_root_window_at_point,
+                        is_uipi_blocked_fn=is_window_uipi_blocked,
+                    )
+                    if post_blocked is not None:
+                        return text_result(
+                            _blocked_payload(
+                                post_blocked, results=results, total=total, stopped_at=idx
+                            )
+                        )
+                    new_hwnd, int_res = None, None
                 elif step.op == "wait_for_ui":
                     step_res, step_stop, int_res = run_wait_for_ui(
                         app,
@@ -758,7 +784,7 @@ def register_sequence_tools(mcp: MCPServer) -> None:
         after_delay_ms: int = 350,
         grid: bool = False,
     ) -> CallToolResult:
-        """Run a short deterministic batch (1..15 steps) with a flat `op` schema, overall `timeout_sec` deadline, curved `drag_path`/`move_path` (`spline`, `polyline`, `bezier`, `arc`), guarded `click_ui` (exact, single-match, enabled, focus+occlusion+UIPI+post-scan checks), read-only `wait_for_ui`/`wait_for_text`, per-step F8/F9/F10/Shift+F10/guide-only/UIPI guards, op-aware delays, and smart-settle `screenshot_after`."""
+        """Run a short deterministic batch (1..15 steps) with a flat `op` schema, overall `timeout_sec` deadline, curved `drag_path`/`move_path` (`spline`, `polyline`, `bezier`, `arc`), guarded `click_ui` and `click_text` (exact, single-match, focus+occlusion+UIPI+post-scan checks), read-only `wait_for_ui`/`wait_for_text`, per-step F8/F9/F10/Shift+F10/guide-only/UIPI guards, op-aware delays, and smart-settle `screenshot_after`."""
         app = get_app(ctx)
         return execute_action_sequence(
             app,

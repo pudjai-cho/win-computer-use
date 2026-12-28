@@ -196,7 +196,6 @@ def test_validation_rejects_bad_steps_without_executing(tmp_path: Path, monkeypa
         [ActionStep(op="drag", x=10, y=20, x2=30)],
         [ActionStep(op="click", x=100)],
         [ActionStep(op="type")],
-        [ActionStep(op="paste")],
         [ActionStep(op="focus")],
     ]
     for steps in bad_cases:
@@ -601,12 +600,166 @@ def test_validation_rejects_bad_target_ops(tmp_path: Path) -> None:
     for bad in (
         [ActionStep(op="click_ui", query="   ")],
         [ActionStep(op="click_ui", query="Save", clicks=3)],
+        [ActionStep(op="click_text", query="   ")],
+        [ActionStep(op="click_text", query="Save", clicks=3)],
         [ActionStep(op="wait_for_ui", query="")],
         [ActionStep(op="wait_for_text", query="")],
     ):
         assert validate_steps(bad) is not None
         data = json.loads(execute_action_sequence(app, bad, default_delay_ms=0).content[0].text)
         assert data["ok"] is False
+
+
+def test_paste_without_text_uses_existing_clipboard(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    _patch_io(monkeypatch, calls)
+
+    res = execute_action_sequence(
+        app,
+        [ActionStep(op="clipboard_set", text="hello"), ActionStep(op="paste")],
+        default_delay_ms=0,
+    )
+    data = json.loads(res.content[0].text)
+    assert data["ok"] is True
+    assert data["completed_count"] == 2
+    assert data["results"][1]["from_clipboard"] is True
+    assert calls == [("clipboard_set", "hello"), ("hotkey", "ctrl+v")]
+
+
+def test_click_text_guardrails(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    _patch_io(monkeypatch, calls)
+
+    monkeypatch.setattr(seq_mod, "get_foreground_hwnd", lambda: 1001)
+    monkeypatch.setattr(seq_mod, "get_root_window_at_point", lambda _x, _y: 1001)
+
+    ocr_queries: list[dict[str, Any]] = []
+    ocr_responses: list[dict[str, Any]] = []
+
+    class _MockOCR:
+        def ocr_capture(self, **kwargs: Any) -> dict[str, Any]:
+            ocr_queries.append(kwargs)
+            return ocr_responses.pop(0)
+
+        def close(self) -> None:
+            pass
+
+    app.ocr = _MockOCR()  # type: ignore[assignment]
+
+    # 1) Happy path: exact default, include_screen_center=True, window_only=True, click
+    ocr_responses.append({
+        "ok": True,
+        "hwnd": 1001,
+        "matches": [
+            {
+                "text": "Rename branch",
+                "line": "Rename branch",
+                "center": [891.0, 633.0],
+                "screen_center": [1710, 683],
+                "rect_normalized": {"x": 875.0, "y": 627.0, "width": 32.0, "height": 12.0},
+            }
+        ],
+    })
+    res = execute_action_sequence(
+        app,
+        [ActionStep(op="click_text", query="Rename branch")],
+        hwnd=1001,
+        default_delay_ms=0,
+    )
+    data = json.loads(res.content[0].text)
+    assert data["ok"] is True
+    assert data["results"][0]["matched_text"] == "Rename branch"
+    assert data["results"][0]["screen_pos"] == {"x": 1710, "y": 683}
+    assert ocr_queries[0]["exact"] is True
+    assert ocr_queries[0]["include_screen_center"] is True
+    assert ocr_queries[0]["window_only"] is True
+    assert calls == [("mouse_move", (1710, 683)), ("mouse_click", ("left", 1, None))]
+
+    # 2) target_not_found
+    calls.clear()
+    ocr_responses.append({"ok": True, "hwnd": 1001, "matches": []})
+    data = json.loads(
+        execute_action_sequence(app, [ActionStep(op="click_text", query="Missing")], hwnd=1001, default_delay_ms=0).content[0].text
+    )
+    assert data["ok"] is False and data["stop_reason"] == "target_not_found"
+    assert calls == []
+
+    # 3) ambiguous_target returns candidates without clicking
+    ocr_responses.append({
+        "ok": True,
+        "hwnd": 1001,
+        "matches": [
+            {"text": "Save", "line": "Save draft", "center": [100.0, 100.0], "rect_normalized": {}},
+            {"text": "Save", "line": "Save changes", "center": [500.0, 500.0], "rect_normalized": {}},
+        ],
+    })
+    data = json.loads(
+        execute_action_sequence(app, [ActionStep(op="click_text", query="Save")], hwnd=1001, default_delay_ms=0).content[0].text
+    )
+    assert data["ok"] is False and data["stop_reason"] == "ambiguous_target"
+    assert len(data["results"][0]["candidates"]) == 2
+    assert calls == []
+
+    # 4) focus_changed aborts before OCR scan
+    monkeypatch.setattr(seq_mod, "get_foreground_hwnd", lambda: 9999)
+    data = json.loads(
+        execute_action_sequence(app, [ActionStep(op="click_text", query="Save")], hwnd=1001, default_delay_ms=0).content[0].text
+    )
+    assert data["ok"] is False and data["stop_reason"] == "focus_changed"
+    assert calls == []
+
+    # 5) target_occluded aborts before clicking
+    monkeypatch.setattr(seq_mod, "get_foreground_hwnd", lambda: 1001)
+    monkeypatch.setattr(seq_mod, "get_root_window_at_point", lambda _x, _y: 7777)
+    ocr_responses.append({
+        "ok": True,
+        "hwnd": 1001,
+        "matches": [{"text": "Save", "line": "Save", "center": [300.0, 400.0], "rect_normalized": {}}],
+    })
+    data = json.loads(
+        execute_action_sequence(app, [ActionStep(op="click_text", query="Save")], hwnd=1001, default_delay_ms=0).content[0].text
+    )
+    assert data["ok"] is False and data["stop_reason"] == "target_occluded"
+    assert data["results"][0]["occluding_hwnd"] == 7777
+    assert calls == []
+
+    # 6) elevated_window_uipi blocks click
+    monkeypatch.setattr(seq_mod, "get_root_window_at_point", lambda _x, _y: 1001)
+    monkeypatch.setattr(seq_mod, "is_window_uipi_blocked", lambda h: h == 1001)
+    ocr_responses.append({
+        "ok": True,
+        "hwnd": 1001,
+        "matches": [{"text": "Save", "line": "Save", "center": [300.0, 400.0], "rect_normalized": {}}],
+    })
+    data = json.loads(
+        execute_action_sequence(app, [ActionStep(op="click_text", query="Save")], hwnd=1001, default_delay_ms=0).content[0].text
+    )
+    assert data["ok"] is False and data["stop_reason"] == "elevated_window_uipi"
+    assert calls == []
+
+    # 7) post-scan pause blocks click
+    monkeypatch.setattr(seq_mod, "is_window_uipi_blocked", lambda _h: False)
+
+    class _PausingOCR:
+        def ocr_capture(self, **_kw: Any) -> dict[str, Any]:
+            app.state.set_paused(True)
+            return {
+                "ok": True,
+                "hwnd": 1001,
+                "matches": [{"text": "Save", "line": "Save", "center": [300.0, 400.0], "rect_normalized": {}}],
+            }
+
+        def close(self) -> None:
+            pass
+
+    app.ocr = _PausingOCR()  # type: ignore[assignment]
+    data = json.loads(
+        execute_action_sequence(app, [ActionStep(op="click_text", query="Save")], hwnd=1001, default_delay_ms=0).content[0].text
+    )
+    assert data["ok"] is False and data["blocked"] is True and data["reason"] == "paused_by_user_f10"
+    assert calls == []
 
 
 def test_op_aware_default_delays(tmp_path: Path, monkeypatch: Any) -> None:

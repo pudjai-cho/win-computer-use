@@ -63,7 +63,15 @@ def test_ocr_capture_bmp_path_smoke() -> None:
     ocr = WindowsOCR()
     try:
         assert ocr.warm() is True
-        res = ocr.ocr_capture(monitor="primary", region=[0, 0, 200, 100])
+        res = ocr.ocr_capture(
+            monitor="primary",
+            region=[0, 0, 200, 100],
+            include_screen_center=True,
+        )
         assert res["ok"] is True
+        for line in res.get("lines") or []:
+            assert "screen_center" in line and len(line["screen_center"]) == 2
+        if "hwnd" in res:
+            assert isinstance(res["hwnd"], int)
     finally:
         ocr.close()

@@ -237,3 +237,205 @@ def test_mouse_drag_settles_on_down_and_up_and_no_double_move(monkeypatch: Any) 
     common_mod.execute_mouse_op("drag", x=10, y=20, x2=100, y2=200, ops=ops)
     assert moves == []
     assert drags == [(10, 20, 100, 200)]
+
+
+def test_mouse_click_dwell_and_emergency_release(monkeypatch: Any) -> None:
+    from win_computer_use_mcp.win32 import input_state as input_state_mod
+    from win_computer_use_mcp.win32 import mouse as mouse_mod
+    from win_computer_use_mcp.win32.send_input import MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
+
+    events: list[tuple[str, Any]] = []
+    monkeypatch.setattr(
+        mouse_mod,
+        "send_inputs",
+        lambda inps: events.append(("flags", [i.u.mi.dwFlags for i in inps])),
+    )
+    input_state_mod.clear_held_inputs()
+    try:
+        # Normal click splits DOWN / sleep(CLICK_HOLD_SEC) / UP and leaves nothing held.
+        slept: list[float] = []
+        monkeypatch.setattr(mouse_mod.time, "sleep", lambda s: (slept.append(s), events.append(("sleep", s))))
+        mouse_mod.mouse_click("left", clicks=1)
+        assert events == [
+            ("flags", [MOUSEEVENTF_LEFTDOWN]),
+            ("sleep", mouse_mod.CLICK_HOLD_SEC),
+            ("flags", [MOUSEEVENTF_LEFTUP]),
+        ]
+        assert input_state_mod.held_inputs_snapshot() == ([], [])
+
+        # Emergency release during hold prevents duplicate UP in finally.
+        events.clear()
+        emergency_batches: list[list[Any]] = []
+
+        def _sleep_and_release(_s: float) -> None:
+            input_state_mod.release_all_held_inputs(send_fn=emergency_batches.append)
+
+        monkeypatch.setattr(mouse_mod.time, "sleep", _sleep_and_release)
+        mouse_mod.mouse_click("left", clicks=1)
+        assert events == [("flags", [MOUSEEVENTF_LEFTDOWN])]
+        assert len(emergency_batches) == 1
+        assert emergency_batches[0][0].u.mi.dwFlags == MOUSEEVENTF_LEFTUP
+
+        # hold_sec=0 sends DOWN and UP in one batch.
+        events.clear()
+        mouse_mod.mouse_click("left", clicks=1, hold_sec=0.0)
+        assert events == [("flags", [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP])]
+    finally:
+        input_state_mod.clear_held_inputs()
+
+
+def test_execute_mouse_op_click_move_settle(monkeypatch: Any) -> None:
+    from win_computer_use_mcp.tools import _mouse_exec as mouse_exec_mod
+
+    slept: list[float] = []
+    monkeypatch.setattr(mouse_exec_mod.time, "sleep", lambda s: slept.append(s))
+
+    ops_moved = mouse_exec_mod.MouseOps(
+        resolve_monitor=lambda _m: {"index": 1, "left": 0, "top": 0, "width": 1000, "height": 1000},
+        normalized_to_screen=lambda x, y, _mon: (int(x), int(y)),
+        get_cursor_pos=lambda: (0, 0),
+        mouse_move=lambda _x, _y: None,
+        mouse_click=lambda *_a, **_k: None,
+        mouse_drag=lambda *_a, **_k: None,
+        mouse_scroll=lambda *_a, **_k: None,
+        show_click_pulse=lambda *_a, **_k: True,
+    )
+    mouse_exec_mod.execute_mouse_op("click", x=100, y=200, ops=ops_moved)
+    assert slept == [mouse_exec_mod.CLICK_MOVE_SETTLE_SEC]
+
+    # When cursor is already at target pixel, skip move-settle sleep.
+    slept.clear()
+    ops_same = mouse_exec_mod.MouseOps(
+        resolve_monitor=lambda _m: {"index": 1, "left": 0, "top": 0, "width": 1000, "height": 1000},
+        normalized_to_screen=lambda x, y, _mon: (int(x), int(y)),
+        get_cursor_pos=lambda: (100, 200),
+        mouse_move=lambda _x, _y: None,
+        mouse_click=lambda *_a, **_k: None,
+        mouse_drag=lambda *_a, **_k: None,
+        mouse_scroll=lambda *_a, **_k: None,
+        show_click_pulse=lambda *_a, **_k: True,
+    )
+    mouse_exec_mod.execute_mouse_op("click", x=100, y=200, ops=ops_same)
+    assert slept == []
+
+
+def test_input_tools_grid_deferred_diff_and_empty_paste(tmp_path: Path, monkeypatch: Any) -> None:
+    from win_computer_use_mcp.tools import _common as common_mod
+    from win_computer_use_mcp.tools import _mouse_exec as mouse_exec_mod
+
+    app = _make_app(tmp_path)
+    mcp = MCPServer("test-input-extra")
+    tools: dict[str, Any] = {}
+    orig_tool = mcp.tool
+
+    def _capture_tool(*args: Any, **kwargs: Any) -> Any:
+        dec = orig_tool(*args, **kwargs)
+
+        def _wrap(fn: Any) -> Any:
+            tools[fn.__name__] = fn
+            return dec(fn)
+
+        return _wrap
+
+    monkeypatch.setattr(mcp, "tool", _capture_tool)
+    input_mod.register_input_tools(mcp)
+
+    shot_calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        common_mod,
+        "capture_screenshot",
+        lambda **kw: (shot_calls.append(kw), (b"jpeg", {"ok": True, "grid": kw.get("grid", False)}))[1],
+    )
+    monkeypatch.setattr(
+        input_mod,
+        "resolve_capture_rect",
+        lambda **_kw: ({}, {"left": 0, "top": 0, "width": 100, "height": 100}, None),
+    )
+    monkeypatch.setattr(input_mod, "grab_thumbnail", lambda _rect: np.zeros((10, 10), dtype=np.float32))
+    monkeypatch.setattr(
+        mouse_exec_mod,
+        "_DEFAULT_MOUSE_OPS",
+        mouse_exec_mod.MouseOps(
+            resolve_monitor=lambda _m: {"index": 1, "left": 0, "top": 0, "width": 1000, "height": 1000},
+            normalized_to_screen=lambda x, y, _mon: (int(x), int(y)),
+            get_cursor_pos=lambda: (100, 100),
+            mouse_move=lambda _x, _y: None,
+            mouse_click=lambda *_a, **_k: None,
+            mouse_drag=lambda *_a, **_k: None,
+            mouse_scroll=lambda *_a, **_k: None,
+            show_click_pulse=lambda *_a, **_k: True,
+        ),
+    )
+
+    poll_calls: list[dict[str, Any]] = []
+
+    def _fake_poll(_app: AppContext, **kw: Any) -> tuple[dict[str, Any], None]:
+        poll_calls.append(kw)
+        return ({"ok": True, "status": "changed", "changed": True, "diff_pct": 14.2, "elapsed_sec": 0.1}, None)
+
+    monkeypatch.setattr(common_mod, "poll_for_change", _fake_poll)
+    monkeypatch.setattr(input_mod, "poll_for_change", _fake_poll)
+
+    # 1) mouse_action with detect_change=True + screenshot_after=True + grid=True reuses poll_for_change once
+    res = tools["mouse_action"](
+        _FakeCtx(app),
+        action="click",
+        x=100,
+        y=100,
+        detect_change=True,
+        screenshot_after=True,
+        grid=True,
+    )
+    payload = json.loads(res.content[1].text)
+    assert payload["ok"] is True
+    assert payload["screen_changed"] is True
+    assert payload["diff_pct"] == 14.2
+    assert len(poll_calls) == 1
+    assert shot_calls[-1]["grid"] is True
+
+    # 2) mouse_action click with detect_change=True and screenshot_after=False uses poll_for_change
+    poll_calls.clear()
+    res_no_shot = tools["mouse_action"](
+        _FakeCtx(app),
+        action="click",
+        x=100,
+        y=100,
+        detect_change=True,
+        screenshot_after=False,
+    )
+    payload_no_shot = json.loads(res_no_shot.content[0].text)
+    assert payload_no_shot["screen_changed"] is True
+    assert payload_no_shot["diff_pct"] == 14.2
+    assert len(poll_calls) == 1
+
+    # 3) keyboard_action and window_action forward grid=True
+    monkeypatch.setattr(input_mod, "get_foreground_hwnd", lambda: 0)
+    monkeypatch.setattr(input_mod, "keyboard_press", lambda *_a, **_k: 1)
+    monkeypatch.setattr(
+        input_mod,
+        "window_op",
+        lambda **_kw: {"ok": True, "window": {"hwnd": 321, "title": "App"}},
+    )
+    tools["keyboard_action"](_FakeCtx(app), action="press", keys="enter", screenshot_after=True, grid=True)
+    assert shot_calls[-1]["grid"] is True
+    tools["window_action"](_FakeCtx(app), action="focus", process="app.exe", screenshot_after=True, grid=True)
+    assert shot_calls[-1]["grid"] is True
+
+    # 4) clipboard_action(action="paste", text="") sends ctrl+v without calling paste_text
+    hotkeys: list[str] = []
+    paste_calls: list[str] = []
+    monkeypatch.setattr(input_mod, "keyboard_hotkey", lambda k: hotkeys.append(k))
+    monkeypatch.setattr(
+        input_mod,
+        "paste_text",
+        lambda t: (paste_calls.append(t), {"ok": True})[1],
+    )
+    empty_paste = json.loads(tools["clipboard_action"](_FakeCtx(app), action="paste", text=""))
+    assert empty_paste == {
+        "ok": True,
+        "action": "paste",
+        "from_clipboard": True,
+        "pending_guidance": [],
+    }
+    assert hotkeys == ["ctrl+v"]
+    assert paste_calls == []
