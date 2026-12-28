@@ -32,7 +32,13 @@ WM_CLOSE = 0x0010
 WM_DESTROY = 0x0002
 WM_PAINT = 0x000F
 WM_QUIT = 0x0012
+WM_DISPLAYCHANGE = 0x007E
 WM_TIMER = 0x0113
+
+HWND_TOPMOST = -1
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOACTIVATE = 0x0010
 
 PS_SOLID = 0
 NULL_BRUSH = 5
@@ -138,6 +144,12 @@ def make_gdi_dlls() -> tuple[ctypes.WinDLL, ctypes.WinDLL, ctypes.WinDLL]:
     user32.DestroyWindow.restype = wintypes.BOOL
     user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
     user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND, wintypes.HWND,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
     user32.UpdateWindow.argtypes = [wintypes.HWND]
     user32.UpdateWindow.restype = wintypes.BOOL
     user32.InvalidateRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT), wintypes.BOOL]
@@ -235,6 +247,29 @@ def hide_and_close_window(hwnd: int) -> None:
 def post_thread_quit(thread_id: int) -> None:
     if thread_id and sys.platform == "win32":
         _make_msg_user32().PostThreadMessageW(wintypes.DWORD(thread_id), WM_QUIT, 0, 0)
+
+
+def ensure_window_topmost(
+    user32: ctypes.WinDLL,
+    hwnd: int,
+    *,
+    rect: tuple[int, int, int, int] | None = None,
+) -> None:
+    """Re-assert HWND_TOPMOST without activating, optionally updating window bounds."""
+    if not hwnd:
+        return
+    flags = SWP_NOACTIVATE if rect is not None else (SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+    x, y, w, h = rect if rect is not None else (0, 0, 0, 0)
+    with contextlib.suppress(Exception):
+        user32.SetWindowPos(
+            wintypes.HWND(hwnd),
+            wintypes.HWND(HWND_TOPMOST),
+            x,
+            y,
+            w,
+            h,
+            flags,
+        )
 
 
 def create_segoe_ui_font(

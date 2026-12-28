@@ -719,3 +719,108 @@ def test_guard_action_and_interruptible_wait_return_recording_in_progress() -> N
     assert wait_res["recording_mode"] == "audio"
     assert wait_res["recording_elapsed_sec"] >= 0.0
     assert wait_res["pending_guidance"] == []
+
+
+def test_nested_subtasks_normalization_and_active_summary() -> None:
+    from win_computer_use_mcp.task_list import (
+        SubtaskItem,
+        TaskItem,
+        active_task_summary,
+        has_unfinished_tasks,
+    )
+
+    state = SessionState()
+    state.activate_session()
+
+    saved = state.set_tasks(
+        [
+            {"title": "Open browser", "status": "done"},
+            {
+                "title": "Export report",
+                "status": "in_progress",
+                "subtasks": [
+                    {"title": "  Navigate   to Reports ", "status": "done"},
+                    {"title": "   ", "status": "pending"},  # dropped
+                    {"title": "Click Export CSV", "status": "in_progress"},
+                    {"title": "Save file", "status": "invalid"},  # -> pending
+                ]
+                + [{"title": f"Extra {i}", "status": "pending"} for i in range(12)],
+            },
+        ]
+    )
+    assert "subtasks" not in saved[0]
+    assert len(saved[1]["subtasks"]) == 10
+    assert saved[1]["subtasks"][0] == {"title": "Navigate to Reports", "status": "done"}
+    assert saved[1]["subtasks"][1] == {"title": "Click Export CSV", "status": "in_progress"}
+    assert saved[1]["subtasks"][2] == {"title": "Save file", "status": "pending"}
+
+    tasks_obj = (
+        TaskItem("Open browser", "done"),
+        TaskItem(
+            "Export report",
+            "in_progress",
+            subtasks=(
+                SubtaskItem("Navigate to Reports", "done"),
+                SubtaskItem("Click Export CSV", "in_progress"),
+            ),
+        ),
+    )
+    assert active_task_summary(tasks_obj) == "2/2 Export report › Click Export CSV"
+    assert has_unfinished_tasks(tasks_obj) is True
+
+    # Even if parent task is marked done, an unfinished subtask keeps has_unfinished_tasks True.
+    assert (
+        has_unfinished_tasks(
+            (TaskItem("Parent", "done", subtasks=(SubtaskItem("Sub", "pending"),)),)
+        )
+        is True
+    )
+    assert (
+        has_unfinished_tasks(
+            (TaskItem("Parent", "done", subtasks=(SubtaskItem("Sub", "skipped"),)),)
+        )
+        is False
+    )
+
+
+def test_is_idle_expired_respects_tasks_pause_pending_and_working_cap() -> None:
+    state = SessionState()
+    state.activate_session()
+    state.last_activity_at = time.monotonic() - 10.0
+
+    # Working with no tasks uses working_idle_timeout_sec (0 disables).
+    assert state.is_idle_expired(1.0, working_idle_timeout_sec=20.0) is False
+    assert state.is_idle_expired(1.0, working_idle_timeout_sec=0.0) is False
+    assert state.is_idle_expired(1.0, working_idle_timeout_sec=5.0) is True
+
+    # Unfinished tasks block idle expiration even past both timeouts.
+    state.set_tasks([{"title": "Do work", "status": "in_progress"}])
+    state.last_activity_at = time.monotonic() - 10.0
+    assert state.is_idle_expired(1.0, working_idle_timeout_sec=1.0) is False
+
+    # Finished tasks use idle_timeout_sec.
+    state.set_tasks([{"title": "Do work", "status": "done"}])
+    state.last_activity_at = time.monotonic() - 10.0
+    assert state.is_idle_expired(1.0, working_idle_timeout_sec=100.0) is True
+    assert state.is_idle_expired(0.0, working_idle_timeout_sec=1.0) is False
+
+    # Paused (F10) blocks idle expiration.
+    state.set_paused(True)
+    state.last_activity_at = time.monotonic() - 10.0
+    assert state.is_idle_expired(1.0, working_idle_timeout_sec=1.0) is False
+    state.set_paused(False)
+
+    # Pending guidance clip blocks idle expiration.
+    state.finish_recording(_clip("pend1", "audio"))
+    state.last_activity_at = time.monotonic() - 10.0
+    assert state.is_idle_expired(1.0, working_idle_timeout_sec=1.0) is False
+    state.drain_pending()
+
+    # Ready and stopped use idle_timeout_sec.
+    state.set_visual_activity("ready")
+    state.last_activity_at = time.monotonic() - 10.0
+    assert state.is_idle_expired(1.0, working_idle_timeout_sec=100.0) is True
+
+    state.cancel_current_task()
+    state.last_activity_at = time.monotonic() - 10.0
+    assert state.is_idle_expired(1.0, working_idle_timeout_sec=100.0) is True

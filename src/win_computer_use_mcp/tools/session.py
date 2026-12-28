@@ -32,13 +32,23 @@ from ._common import (
 from ._labels import label_highlight
 
 
-class TaskStepInput(BaseModel):
-    """Single task checklist item for the top-right status card."""
+class SubtaskStepInput(BaseModel):
+    """Single nested subtask item under a task checklist entry."""
 
     model_config = ConfigDict(extra="forbid")
 
     title: str
     status: TaskStatus = "pending"
+
+
+class TaskStepInput(BaseModel):
+    """Single task checklist item (with optional nested subtasks) for the top-right status card."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str
+    status: TaskStatus = "pending"
+    subtasks: list[SubtaskStepInput] | None = None
 
 
 def register_session_tools(mcp: MCPServer) -> None:
@@ -179,7 +189,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         steps: list[TaskStepInput] | None = None,
         clear: bool = False,
     ) -> str:
-        """Show/update the top-right task checklist card (finished steps crossed out with strikethrough), or `clear=True` to hide it."""
+        """Show or revise the top-right task checklist card (with optional nested `subtasks` per task). The active task auto-expands its subtasks on screen; call again anytime to edit, add, remove, reorder, skip, or mark steps failed when plans change or the user steers with F8/F9. Pass `clear=True` to hide it."""
         app = get_app(ctx)
         if clear:
             ended = app.state.ended_blocker()
@@ -197,7 +207,14 @@ def register_session_tools(mcp: MCPServer) -> None:
         if blocked is not None:
             return json_response(blocked)
         ensure_session_active(app)
-        raw_steps = [{"title": s.title, "status": s.status} for s in (steps or [])]
+        raw_steps: list[dict[str, Any]] = []
+        for s in steps or []:
+            entry: dict[str, Any] = {"title": s.title, "status": s.status}
+            if s.subtasks:
+                entry["subtasks"] = [
+                    {"title": sub.title, "status": sub.status} for sub in s.subtasks
+                ]
+            raw_steps.append(entry)
         updated = app.state.set_tasks(raw_steps)
         payload = {
             "ok": True,
@@ -225,6 +242,7 @@ def register_session_tools(mcp: MCPServer) -> None:
             "session_active": app.state.session_active,
             "guide_only": app.state.guide_only,
             "session_idle_timeout_sec": app.config.session_idle_timeout_sec,
+            "session_working_idle_timeout_sec": app.config.session_working_idle_timeout_sec,
             "dpi_awareness": get_dpi_awareness_mode(),
             "state": app.state.snapshot(),
             "visual_status": app.state.visual_status(),

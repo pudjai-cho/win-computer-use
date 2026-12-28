@@ -243,3 +243,77 @@ def test_cleanup_read_clips_scales_ttl_by_duration(tmp_path: Path) -> None:
         app.ocr.close()
         app.tts.close()
         app.uia.close()
+
+
+def test_watchdog_keeps_active_tasks_paused_and_pending_alive(tmp_path: Path) -> None:
+    rec_dir = tmp_path / "recordings"
+    app = _make_app(
+        rec_dir,
+        auto_delete_after_read=False,
+        session_idle_timeout_sec=0.08,
+        watchdog_poll_sec=0.03,
+    )
+    try:
+        ensure_session_active(app)
+        app.state.set_tasks([{"title": "Long step", "status": "in_progress"}])
+        time.sleep(0.18)
+        assert app.state.session_active is True
+        assert app.state.tasks() == [{"title": "Long step", "status": "in_progress"}]
+
+        app.state.set_tasks([{"title": "Long step", "status": "done"}])
+        app.state.set_paused(True)
+        time.sleep(0.18)
+        assert app.state.session_active is True
+
+        app.state.set_paused(False)
+        app.state.finish_recording(_clip(rec_dir / "q.mp3", "q1", "audio"))
+        time.sleep(0.18)
+        assert app.state.session_active is True
+
+        app.state.drain_pending()
+        # After a new clip arrives and clears the previous done list, working uses the long cap.
+        time.sleep(0.15)
+        assert app.state.session_active is True
+
+        app.state.set_visual_activity("ready")
+        deadline = time.monotonic() + 1.5
+        while app.state.session_active and time.monotonic() < deadline:
+            time.sleep(0.03)
+        assert app.state.session_active is False
+    finally:
+        stop_session(app, cleanup_clips=True)
+        app.ocr.close()
+        app.tts.close()
+        app.uia.close()
+
+
+def test_ensure_session_active_retries_stopped_border(tmp_path: Path) -> None:
+    rec_dir = tmp_path / "recordings"
+    app = _make_app(rec_dir, session_idle_timeout_sec=300.0)
+    app.config = ComputerUseConfig(
+        recordings_dir=rec_dir,
+        ffmpeg_path="ffmpeg",
+        disable_hotkeys=True,
+        border_enabled=True,
+        beeps_enabled=False,
+        session_idle_timeout_sec=300.0,
+    )
+    mock_border = MagicMock()
+    mock_border.is_running = False
+    mock_border.start.return_value = True
+    mock_border.startup_error = None
+    app.border = mock_border
+    try:
+        assert ensure_session_active(app) is True
+        assert mock_border.start.call_count == 1
+        assert ensure_session_active(app) is False
+        assert mock_border.start.call_count == 2
+
+        mock_border.is_running = True
+        assert ensure_session_active(app) is False
+        assert mock_border.start.call_count == 2
+    finally:
+        stop_session(app, cleanup_clips=True)
+        app.ocr.close()
+        app.tts.close()
+        app.uia.close()

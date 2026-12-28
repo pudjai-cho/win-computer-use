@@ -103,10 +103,11 @@ def sweep_orphaned_recordings(
 
 def _start_idle_watchdog_locked(app: AppContext) -> None:
     timeout_sec = app.config.session_idle_timeout_sec
+    working_timeout_sec = app.config.session_working_idle_timeout_sec
     ttl_cleanup = (
         app.config.auto_delete_after_read and app.config.auto_delete_delivered_ttl_sec > 0
     )
-    if timeout_sec <= 0 and not ttl_cleanup:
+    if timeout_sec <= 0 and working_timeout_sec <= 0 and not ttl_cleanup:
         return
     poll_sec = max(0.02, float(app._watchdog_poll_sec))
     stop_evt = threading.Event()
@@ -121,14 +122,32 @@ def _start_idle_watchdog_locked(app: AppContext) -> None:
                 cleanup_read_clips(
                     app, min_age_sec=app.config.auto_delete_delivered_ttl_sec
                 )
-            if timeout_sec > 0 and app.state.is_idle_expired(timeout_sec):
-                logger.info("WinComputerUse idle for %.0fs; stopping session automatically", timeout_sec)
+            if (timeout_sec > 0 or working_timeout_sec > 0) and app.state.is_idle_expired(
+                timeout_sec, working_idle_timeout_sec=working_timeout_sec
+            ):
+                logger.info(
+                    "WinComputerUse idle expired (idle=%.0fs, working=%.0fs); stopping session automatically",
+                    timeout_sec,
+                    working_timeout_sec,
+                )
                 stop_session(app, cleanup_clips=True)
                 return
 
     t = threading.Thread(target=_loop, daemon=True, name="wcu-idle-watchdog")
     app._watchdog_thread = t
     t.start()
+
+
+def _ensure_runtime_components_locked(app: AppContext) -> None:
+    if not app.config.disable_hotkeys and not app.hotkeys.is_running and not app.hotkeys.start():
+        logger.warning("Hotkeys did not start: %s", app.hotkeys.startup_error)
+    if (
+        app.border is not None
+        and app.config.border_enabled
+        and not app.border.is_running
+        and not app.border.start()
+    ):
+        logger.warning("Status border did not start: %s", app.border.startup_error)
 
 
 def ensure_session_active(
@@ -150,15 +169,13 @@ def ensure_session_active(
                 app.state.set_visual_activity("working", detail=cleaned_task, hold_sec=0.0)
             if guide_only is not None:
                 app.state.set_guide_only(guide_only)
+            _ensure_runtime_components_locked(app)
             return False
         app.state.activate_session(guide_only=guide_only, task=cleaned_task or None)
         swept = sweep_orphaned_recordings(app, include_temp=True)
         if swept:
             logger.info("Swept %d orphaned recording(s) on session start", len(swept))
-        if not app.config.disable_hotkeys and not app.hotkeys.start():
-            logger.warning("Hotkeys did not start: %s", app.hotkeys.startup_error)
-        if app.border is not None and app.config.border_enabled and not app.border.start():
-            logger.warning("Status border did not start: %s", app.border.startup_error)
+        _ensure_runtime_components_locked(app)
         _start_idle_watchdog_locked(app)
         if app.config.prewarm_workers:
             def _prewarm() -> None:

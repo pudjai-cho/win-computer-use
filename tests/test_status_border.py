@@ -7,7 +7,7 @@ import time
 
 from win_computer_use_mcp.config import ComputerUseConfig
 from win_computer_use_mcp.state import SessionState
-from win_computer_use_mcp.task_list import TaskItem
+from win_computer_use_mcp.task_list import SubtaskItem, TaskItem
 from win_computer_use_mcp.tts_history import TtsHistoryEntry
 from win_computer_use_mcp.win32.meter_bar import (
     PEAK_HIGH_HEX,
@@ -164,6 +164,22 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     )
     assert working_with_tasks.badge == "WORKING · 2/3 Open YouTube tab"
     assert len(working_with_tasks.tasks) == 3
+
+    nested_steps = [
+        {"title": "Open browser", "status": "done"},
+        {
+            "title": "Export report",
+            "status": "in_progress",
+            "subtasks": [
+                {"title": "Open tab", "status": "done"},
+                {"title": "Click CSV", "status": "in_progress"},
+            ],
+        },
+    ]
+    working_with_subtask = resolve_border_appearance(
+        {"mode": "working", "tasks": nested_steps, "thinking": True}
+    )
+    assert working_with_subtask.badge == "WORKING · 2/2 Export report › Click CSV"
 
     listening_with_tasks = resolve_border_appearance(
         {"mode": "listening", "tasks": [{"title": "Pause song", "status": "done"}]}
@@ -408,6 +424,68 @@ def test_compute_task_card_layout_top_right_and_strikethrough() -> None:
     assert done_layout.progress_text == "2/2"
 
 
+def test_compute_task_card_layout_expands_active_subtasks_and_windows() -> None:
+    primary = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+    items = [
+        TaskItem(
+            "Open browser",
+            "done",
+            subtasks=(
+                SubtaskItem("Launch Edge", "done"),
+                SubtaskItem("Restore tabs", "done"),
+            ),
+        ),
+        TaskItem(
+            "Export report",
+            "in_progress",
+            subtasks=tuple(
+                SubtaskItem(
+                    f"Sub {i}",
+                    "done" if i < 4 else ("in_progress" if i == 4 else "pending"),
+                )
+                for i in range(1, 9)
+            ),
+        ),
+        TaskItem(
+            "Email team",
+            "pending",
+            subtasks=(SubtaskItem("Draft email", "pending"),),
+        ),
+    ]
+    layout = compute_task_card_layout(
+        items, accent_hex="#F97316", primary_mon=primary, vx=0, vy=0, max_visible_subtasks=6
+    )
+    assert layout is not None
+    # Parent tasks show compact done/total badges; only active task expands.
+    parent_rows = [r for r in layout.rows if not r.is_subtask]
+    assert [r.title for r in parent_rows] == ["Open browser", "Export report", "Email team"]
+    assert [r.progress_badge for r in parent_rows] == ["2/2", "3/8", "0/1"]
+    assert parent_rows[0].progress_done is True
+    assert parent_rows[1].progress_done is False
+
+    sub_rows = [r for r in layout.rows if r.is_subtask]
+    assert sub_rows[0].is_overflow and "earlier" in sub_rows[0].title
+    assert sub_rows[-1].is_overflow and "more" in sub_rows[-1].title
+    visible_sub_titles = [r.title for r in sub_rows if not r.is_overflow]
+    assert len(visible_sub_titles) == 6
+    assert "Sub 4" in visible_sub_titles
+
+    # When no task is in_progress, fall back to expanding the first failed task with subtasks.
+    failed_items = [
+        TaskItem("Step 1", "done", subtasks=(SubtaskItem("Ok", "done"),)),
+        TaskItem(
+            "Step 2",
+            "failed",
+            subtasks=(SubtaskItem("Try click", "failed"), SubtaskItem("Retry", "pending")),
+        ),
+    ]
+    failed_layout = compute_task_card_layout(
+        failed_items, accent_hex="#F97316", primary_mon=primary, vx=0, vy=0
+    )
+    assert failed_layout is not None
+    assert [r.title for r in failed_layout.rows if r.is_subtask] == ["Try click", "Retry"]
+
+
 def test_status_border_overlay_restart_cycle_smoke() -> None:
     from win_computer_use_mcp.state import GuidanceClip
 
@@ -422,7 +500,15 @@ def test_status_border_overlay_restart_cycle_smoke() -> None:
             assert border.is_running is True
             state.set_tasks([
                 {"title": "Pause Final Countdown", "status": "done"},
-                {"title": "Open YouTube tab", "status": "in_progress"},
+                {
+                    "title": "Open YouTube tab",
+                    "status": "in_progress",
+                    "subtasks": [
+                        {"title": "Focus browser", "status": "done"},
+                        {"title": "Open new tab", "status": "in_progress"},
+                        {"title": "Navigate to URL", "status": "pending"},
+                    ],
+                },
                 {"title": "Play Star Wars theme", "status": "pending"},
             ])
             state.set_subtitle("Opening YouTube and preparing your playlist.", token=1, speaking=True)

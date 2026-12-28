@@ -29,10 +29,23 @@ from ._state_payloads import (
     wait_recording_in_progress_payload,
 )
 from .guidance_queue import GuidanceClip, GuidanceQueue
-from .task_list import TaskItem, all_tasks_finished, normalize_task_items
+from .task_list import (
+    SubtaskItem,
+    TaskItem,
+    all_tasks_finished,
+    has_unfinished_tasks,
+    normalize_task_items,
+)
 from .tts_history import MAX_TTS_HISTORY, TtsHistoryEntry
 
-__all__ = ["GuidanceClip", "SessionState", "TaskItem", "TtsHistoryEntry", "utc_now_iso"]
+__all__ = [
+    "GuidanceClip",
+    "SessionState",
+    "SubtaskItem",
+    "TaskItem",
+    "TtsHistoryEntry",
+    "utc_now_iso",
+]
 
 
 def utc_now_iso() -> str:
@@ -256,9 +269,11 @@ class SessionState:
         with self._cond:
             self.last_activity_at = time.monotonic()
 
-    def is_idle_expired(self, idle_timeout_sec: float) -> bool:
-        if idle_timeout_sec <= 0:
-            return False
+    def is_idle_expired(
+        self,
+        idle_timeout_sec: float,
+        working_idle_timeout_sec: float | None = None,
+    ) -> bool:
         with self._cond:
             if not self.session_active:
                 return False
@@ -267,9 +282,24 @@ class SessionState:
                 or self.recording_mode is not None
                 or self.encoding_in_progress
                 or self._working_depth > 0
+                or self.paused
+                or self._clips.has_pending
+                or has_unfinished_tasks(self._tasks)
             ):
                 return False
-            return (time.monotonic() - self.last_activity_at) >= idle_timeout_sec
+            is_idle_state = (
+                self.cancelled_by_user
+                or self._explicit_ready
+                or all_tasks_finished(self._tasks)
+            )
+            eff_timeout = (
+                idle_timeout_sec
+                if is_idle_state or working_idle_timeout_sec is None
+                else working_idle_timeout_sec
+            )
+            if eff_timeout <= 0:
+                return False
+            return (time.monotonic() - self.last_activity_at) >= eff_timeout
 
     def add_listener(self, callback: Callable[[], None]) -> None:
         with self._cond:
@@ -419,7 +449,7 @@ class SessionState:
     def set_tasks(
         self,
         steps: Sequence[TaskItem | dict[str, Any]] | None,
-    ) -> list[dict[str, str]]:
+    ) -> list[dict[str, Any]]:
         """Replace or clear the structured task checklist displayed on the top-right card."""
         new_tasks = normalize_task_items(steps)
         with self._cond:
@@ -435,7 +465,7 @@ class SessionState:
             self._notify_listeners(listeners)
         return out
 
-    def tasks(self) -> list[dict[str, str]]:
+    def tasks(self) -> list[dict[str, Any]]:
         """Return the current task checklist as a list of serializable dicts."""
         with self._cond:
             return [t.to_dict() for t in self._tasks]

@@ -90,6 +90,7 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
         assert status_data["ok"] is True
         assert status_data["session_active"] is False
         assert status_data["guide_only"] is False
+        assert status_data["session_working_idle_timeout_sec"] == 1800.0
         assert status_data["auto_delete_grace_sec"] == 10.0
         assert status_data["visual_status"]["mode"] == "inactive"
         assert status_data["subtitles_enabled"] is True
@@ -150,17 +151,47 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
             {
                 "steps": [
                     {"title": "Pause song", "status": "done"},
-                    {"title": "Play theme", "status": "in_progress"},
+                    {
+                        "title": "Play theme",
+                        "status": "in_progress",
+                        "subtasks": [
+                            {"title": "Focus player", "status": "done"},
+                            {"title": "Search track", "status": "in_progress"},
+                        ],
+                    },
                 ]
             },
         )
         tasks_data = json.loads(tasks_res.content[0].text)
         assert tasks_data["ok"] is True
         assert len(tasks_data["tasks"]) == 2
+        assert tasks_data["tasks"][1]["subtasks"][1]["title"] == "Search track"
         assert tasks_data["visual_status"]["tasks"] == tasks_data["tasks"]
 
+        edited_res = await session.call_tool(
+            "set_tasks",
+            {
+                "steps": [
+                    {"title": "Pause song", "status": "done"},
+                    {
+                        "title": "Play theme",
+                        "status": "in_progress",
+                        "subtasks": [
+                            {"title": "Focus player", "status": "done"},
+                            {"title": "Dismiss popup", "status": "done"},
+                            {"title": "Search track", "status": "skipped"},
+                            {"title": "Pick local MP3", "status": "in_progress"},
+                        ],
+                    },
+                ]
+            },
+        )
+        edited_data = json.loads(edited_res.content[0].text)
+        assert len(edited_data["tasks"][1]["subtasks"]) == 4
+        assert edited_data["tasks"][1]["subtasks"][2]["status"] == "skipped"
+
         status_with_tasks = json.loads((await session.call_tool("get_status", {})).content[0].text)
-        assert status_with_tasks["visual_status"]["tasks"] == tasks_data["tasks"]
+        assert status_with_tasks["visual_status"]["tasks"] == edited_data["tasks"]
 
         done_res = await session.call_tool(
             "set_tasks",

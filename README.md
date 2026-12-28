@@ -14,9 +14,9 @@ Every recording tracks peak/RMS dBFS levels, shows a live elapsed timer + OBS-st
 
 ## Screen Border Status Overlay (Active Only During a Session)
 
-On Antigravity boot, `win-computer-use` stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` are **not** hooked until a session starts (`start_session` or any active desktop/steering tool). After finishing a live desktop task, the agent stays in green `LISTENING` mode (`wait_for_guidance`, keeping the crossed-off top-right task checklist visible) so you can give follow-up instructions without restarting. Calling `stop_session()` / `set_status("off")`, pressing `Ctrl+Shift+F10`, timing out in `wait_for_guidance` (2 minutes by default), or staying idle for 90 seconds hides the border, clears highlights and checklist, and releases the hotkeys.
+On Antigravity boot, `win-computer-use` stays **dormant** — the border overlay is hidden and `F8`/`F9`/`F10`/`Shift+F10`/`Ctrl+Shift+F10` are **not** hooked until a session starts (`start_session` or any active desktop/steering tool). After finishing a live desktop task, the agent stays in green `LISTENING` mode (`wait_for_guidance`, keeping the crossed-off top-right task checklist visible) so you can give follow-up instructions without restarting. Calling `stop_session()` / `set_status("off")`, pressing `Ctrl+Shift+F10`, or timing out in `wait_for_guidance` (2 minutes by default) hides the border, clears highlights and checklist, and releases the hotkeys. The idle watchdog never auto-stops while tasks/subtasks are unfinished, while `PAUSED` (`F10`), or while `F8`/`F9` clips are queued; it auto-stops after 90 seconds only when finished/ready/stopped (with a 30-minute safety cap when working with no tasks set).
 
-While active, the click-through screen border + two-part top-center pill (**bold state badge** on the left + dark-slate **active hotkey hints tray** on the right) + optional **top-right task checklist card** (showing each step with `▸` active highlight and dimmed strikethrough for finished steps) + toggleable **top-left TTS history HUD card** (`Shift+F9`, showing recent timestamped utterances including `[M]` muted entries) + **bottom-center TTS subtitle bar** (anchored above the taskbar, shown immediately on `speak()` and lingering briefly after playback finishes; stays visible for a reading delay when TTS is muted) displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
+While active, the click-through screen border + two-part top-center pill (**bold state badge** on the left + dark-slate **active hotkey hints tray** on the right) + optional **top-right task checklist card** (showing each task with `▸` active highlight, dimmed strikethrough for finished steps, compact `done/total` subtask counters, and auto-expanded nested subtasks for the active task) + toggleable **top-left TTS history HUD card** (`Shift+F9`, showing recent timestamped utterances including `[M]` muted entries) + **bottom-center TTS subtitle bar** (anchored above the taskbar, shown immediately on `speak()` and lingering briefly after playback finishes; stays visible for a reading delay when TTS is muted) displays live state (excluded from screenshots and recordings via `WDA_EXCLUDEFROMCAPTURE`):
 
 | Color | State | Meaning |
 | :--- | :--- | :--- |
@@ -54,7 +54,7 @@ While active, the click-through screen border + two-part top-center pill (**bold
 | `ack_guidance` | Delete delivered `.mp3`/`.mp4` clips immediately after reading them via `read_file` |
 | `get_status` | Strictly read-only status (never drains or deletes clips): session state, `guide_only`, border, hotkeys, monitors, active mic, recent/pending clips |
 | `set_status` | Set screen border to Green (`ready`), Orange (`working`, where `detail` pins a persistent high-level task label like `"Opening Firefox"`), or hide & deactivate (`off`) |
-| `set_tasks` | Show/update the top-right click-through task checklist card (finished steps crossed out with dimmed strikethrough, active step reflected as `i/n Title` on the orange pill), or `clear=True` to hide it |
+| `set_tasks` | Show or revise the top-right click-through task checklist card with optional nested `subtasks` (active task auto-expands, collapsed tasks show `done/total`, finished steps crossed out with dimmed strikethrough, active step reflected as `i/n Task › Subtask` on the orange pill), or `clear=True` to hide it |
 | `speak` | Non-blocking offline Kokoro ONNX neural TTS (with automatic Windows SAPI fallback) and bottom-center subtitle overlay; optional `voice` override |
 | `highlight` | Managed click-through highlight box (`x,y,width,height` or `box=[x,y,w,h]`, `centered`, `replace`, `exclude_from_capture`, `clear=True`) with Segoe UI label |
 | `set_paused` | Explicitly set pause state (same state toggled by pause hotkey) |
@@ -121,7 +121,8 @@ python -m venv .venv
 | `WIN_COMPUTER_USE_SILENCE_THRESHOLD_DB` | `-50.0` | Peak dBFS threshold below which recordings are flagged `audio_silent` |
 | `WIN_COMPUTER_USE_WORKING_HOLD_SEC` | `1.5` | Seconds the automatic action label lingers on the Orange badge before switching to `THINKING` (or back to the pinned task label) |
 | `WIN_COMPUTER_USE_AUTO_START_ON_BOOT` | `0` | Set `1` to show border & hook hotkeys immediately on Antigravity launch |
-| `WIN_COMPUTER_USE_SESSION_IDLE_TIMEOUT_SEC` | `90` | Auto-stop inactive session after N seconds (`0` disables auto-stop) |
+| `WIN_COMPUTER_USE_SESSION_IDLE_TIMEOUT_SEC` | `90` | Auto-stop idle finished/ready/stopped session after N seconds (`0` disables auto-stop) |
+| `WIN_COMPUTER_USE_SESSION_WORKING_IDLE_TIMEOUT_SEC` | `1800` | Safety-cap auto-stop for working sessions with no unfinished tasks after N seconds (`0` disables) |
 | `WIN_COMPUTER_USE_MIN_HOLD_SEC` | `0.25` | Minimum key hold duration before saving |
 | `WIN_COMPUTER_USE_MAX_AUDIO_SEC` | `1800` | Max `F8` audio recording duration in seconds before cleanly auto-saving (`0` disables) |
 | `WIN_COMPUTER_USE_MAX_VIDEO_SEC` | `600` | Max `F9` screen+audio recording duration in seconds before cleanly auto-saving (`0` disables) |

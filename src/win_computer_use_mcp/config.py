@@ -106,6 +106,7 @@ class ComputerUseConfig:
     working_hold_sec: float = 1.5
     auto_start_on_boot: bool = False
     session_idle_timeout_sec: float = 90.0
+    session_working_idle_timeout_sec: float = 1800.0
     # Defaults False on direct construction so tests don't spawn PowerShell workers;
     # `from_env()` enables it by default (`WIN_COMPUTER_USE_PREWARM_WORKERS=1`).
     prewarm_workers: bool = False
@@ -211,6 +212,11 @@ class ComputerUseConfig:
             ),
             session_idle_timeout_sec=_parse_float(
                 os.environ.get("WIN_COMPUTER_USE_SESSION_IDLE_TIMEOUT_SEC"), 90.0, minimum=0.0
+            ),
+            session_working_idle_timeout_sec=_parse_float(
+                os.environ.get("WIN_COMPUTER_USE_SESSION_WORKING_IDLE_TIMEOUT_SEC"),
+                1800.0,
+                minimum=0.0,
             ),
             prewarm_workers=_parse_bool(
                 os.environ.get("WIN_COMPUTER_USE_PREWARM_WORKERS"), True

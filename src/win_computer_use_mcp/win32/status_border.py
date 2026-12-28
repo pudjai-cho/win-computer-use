@@ -7,6 +7,7 @@ import ctypes
 import logging
 import sys
 import threading
+import time
 from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Any
@@ -29,9 +30,11 @@ from ._gdi_window import (
     TRANSPARENT_BK,
     WM_CLOSE,
     WM_DESTROY,
+    WM_DISPLAYCHANGE,
     WM_PAINT,
     WM_TIMER,
     create_segoe_ui_font,
+    ensure_window_topmost,
     hex_to_colorref,
     hide_and_close_window,
     make_gdi_dlls,
@@ -43,7 +46,12 @@ from .border_appearance import (
     BorderAppearance,
     resolve_border_appearance,
 )
-from .dpi import get_monitor_work_area, get_virtual_desktop_bounds, list_monitors
+from .dpi import (
+    get_display_topology_key,
+    get_monitor_work_area,
+    get_virtual_desktop_bounds,
+    list_monitors,
+)
 from .meter_bar import draw_obs_meter_bar
 from .subtitle_bar import (
     compute_subtitle_bar_layout,
@@ -318,9 +326,24 @@ def _paint_border_and_pill(
             if app.tasks and not pill_only_paint:
                 card_header_font, card_active_font, card_normal_font, card_done_font = card_fonts
                 max_text_w = max(
-                    (_measure_text_w(user32, gdi32, hdc, card_active_font, t.title) for t in app.tasks),
+                    (
+                        _measure_text_w(user32, gdi32, hdc, card_active_font, t.title)
+                        + (38 if t.subtasks else 0)
+                        for t in app.tasks
+                    ),
                     default=0,
                 )
+                for t in app.tasks:
+                    if t.status in ("in_progress", "failed") and t.subtasks:
+                        sub_max_w = max(
+                            (
+                                _measure_text_w(user32, gdi32, hdc, card_active_font, s.title) + 16
+                                for s in t.subtasks
+                            ),
+                            default=0,
+                        )
+                        if sub_max_w > max_text_w:
+                            max_text_w = sub_max_w
                 card_layout = compute_task_card_layout(
                     app.tasks,
                     accent_hex=app.color_hex,
@@ -567,8 +590,10 @@ class StatusBorderOverlay:
         if sys.platform != "win32":
             self._startup_error = "Border overlay requires Windows"
             return False
-        if self._started:
+        if self.is_running:
             return True
+        self._started = False
+        self._last_appearance = None
         self._ready.clear()
         self._stop_requested.clear()
         self._thread_id = 0
@@ -617,6 +642,9 @@ class StatusBorderOverlay:
         bounds = get_virtual_desktop_bounds()
         monitors = list_monitors()
         phys = monitors[1:] if len(monitors) > 1 else monitors
+        topo = get_display_topology_key()
+        last_topo_check = time.monotonic()
+        last_topmost_at = time.monotonic()
         badge_font = create_segoe_ui_font(gdi32, height=-13, weight=FW_BOLD)
         hint_font = create_segoe_ui_font(gdi32, height=-12, weight=FW_SEMIBOLD)
         card_header_font = create_segoe_ui_font(gdi32, height=-11, weight=FW_BOLD)
@@ -629,27 +657,53 @@ class StatusBorderOverlay:
         last_pill_rect: wintypes.RECT | None = None
         current_timer_ms = 250
 
+        def _refresh_display_geometry(hwnd: int) -> None:
+            nonlocal bounds, monitors, phys, topo, last_pill_rect, last_topmost_at
+            bounds = get_virtual_desktop_bounds()
+            monitors = list_monitors()
+            phys = monitors[1:] if len(monitors) > 1 else monitors
+            topo = get_display_topology_key()
+            last_pill_rect = None
+            ensure_window_topmost(user32, hwnd, rect=bounds)
+            last_topmost_at = time.monotonic()
+            user32.InvalidateRect(hwnd, None, False)
+
         def _wnd_proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
-            nonlocal last_pill_rect, current_timer_ms
+            nonlocal last_pill_rect, current_timer_ms, last_topo_check, last_topmost_at
             if msg == WM_PAINT:
-                app = self.current_appearance()
-                self._last_appearance = app
-                last_pill_rect = _paint_border_and_pill(
-                    user32,
-                    gdi32,
-                    hwnd,
-                    badge_font,
-                    hint_font,
-                    card_fonts,
-                    history_meta_font,
-                    subtitle_font,
-                    app,
-                    phys,
-                    bounds,
-                    last_pill_rect,
-                )
+                try:
+                    app = self.current_appearance()
+                    self._last_appearance = app
+                    last_pill_rect = _paint_border_and_pill(
+                        user32,
+                        gdi32,
+                        hwnd,
+                        badge_font,
+                        hint_font,
+                        card_fonts,
+                        history_meta_font,
+                        subtitle_font,
+                        app,
+                        phys,
+                        bounds,
+                        last_pill_rect,
+                    )
+                except Exception:
+                    logger.debug("Status border paint error", exc_info=True)
+                return 0
+            if msg == WM_DISPLAYCHANGE:
+                _refresh_display_geometry(hwnd)
                 return 0
             if msg in (WM_APP_UPDATE, WM_TIMER):
+                now = time.monotonic()
+                if now - last_topo_check >= 1.0:
+                    last_topo_check = now
+                    if get_display_topology_key() != topo:
+                        _refresh_display_geometry(hwnd)
+                topmost_interval = 1.5 if msg == WM_TIMER else 0.5
+                if now - last_topmost_at >= topmost_interval:
+                    ensure_window_topmost(user32, hwnd)
+                    last_topmost_at = now
                 nxt = self.current_appearance()
                 desired_ms = 50 if nxt.mode in ("recording_audio", "recording_video") else 250
                 if desired_ms != current_timer_ms:
@@ -694,6 +748,7 @@ class StatusBorderOverlay:
             return not self._stop_requested.is_set()
 
         def _on_cleanup() -> None:
+            self._started = False
             self._hwnd = 0
             self._thread_id = 0
             if badge_font:
