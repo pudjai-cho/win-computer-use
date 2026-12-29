@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from typing import Any, Literal
+from uuid import uuid4
 
 from ._state_payloads import (
     cancelled_blocker_payload,
@@ -68,8 +69,10 @@ class SessionState:
         self.ended_by_user: bool = False
         self.recording_mode: Literal["audio", "video"] | None = None
         self.encoding_in_progress: bool = False
+        self.text_input_open: bool = False
         self.last_error: str | None = None
         self._recording_started_at: float = 0.0
+        self._text_input_started_at: float = 0.0
         self._recording_audio_level: float = 0.0
         self._recording_audio_peak: float = 0.0
         self._recording_had_signal: bool = False
@@ -125,9 +128,30 @@ class SessionState:
             with suppress(Exception):
                 cb()
 
+    def _is_guidance_input_active_locked(self) -> bool:
+        return (
+            self.recording_mode is not None
+            or self.encoding_in_progress
+            or self.text_input_open
+        )
+
+    def _active_input_mode_locked(self) -> str | None:
+        if self.recording_mode is not None:
+            return self.recording_mode
+        if self.text_input_open:
+            return "text"
+        return None
+
+    def _active_input_elapsed_locked(self) -> float | None:
+        if self.recording_mode is not None and self._recording_started_at > 0.0:
+            return max(0.0, time.monotonic() - self._recording_started_at)
+        if self.text_input_open and self._text_input_started_at > 0.0:
+            return max(0.0, time.monotonic() - self._text_input_started_at)
+        return None
+
     def _wait_recording_idle_locked(self, timeout_sec: float = 60.0) -> None:
         deadline = time.monotonic() + max(0.1, timeout_sec)
-        while self.recording_mode is not None or self.encoding_in_progress:
+        while self._is_guidance_input_active_locked():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -229,6 +253,8 @@ class SessionState:
             self._listening = False
             self._explicit_ready = False
             self._listen_epoch += 1
+            self.text_input_open = False
+            self._text_input_started_at = 0.0
             self._reset_recording_metrics_locked()
             self._reset_working_locked()
             self._clear_subtitle_locked()
@@ -247,6 +273,8 @@ class SessionState:
             self.cancelled_by_user = True
             self.paused = False
             self._explicit_ready = False
+            self.text_input_open = False
+            self._text_input_started_at = 0.0
             self._reset_recording_metrics_locked()
             self._reset_working_locked()
             self._clear_subtitle_locked()
@@ -265,6 +293,7 @@ class SessionState:
             or self.ended_by_user
             or self.recording_mode is not None
             or self.encoding_in_progress
+            or self.text_input_open
         )
 
     def touch_activity(self) -> None:
@@ -283,6 +312,7 @@ class SessionState:
                 self._listening
                 or self.recording_mode is not None
                 or self.encoding_in_progress
+                or self.text_input_open
                 or self._working_depth > 0
                 or self.paused
                 or self._clips.has_pending
@@ -315,11 +345,71 @@ class SessionState:
     def can_record_guidance(self) -> bool:
         """Return True when F8/F9 recording hotkeys should be intercepted."""
         with self._cond:
-            if not self.session_active:
+            if not self.session_active or self.text_input_open:
                 return False
             if self.recording_mode is not None:
                 return True
             return not self.encoding_in_progress
+
+    def can_open_text_input(self) -> bool:
+        """Return True when the F7 text steering hotkey should be intercepted."""
+        with self._cond:
+            return (
+                self.session_active
+                and self.recording_mode is None
+                and not self.encoding_in_progress
+            )
+
+    def begin_text_input(self) -> bool:
+        """Mark the floating text steering popup as open (holds agent actions)."""
+        with self._cond:
+            if (
+                not self.session_active
+                or self.text_input_open
+                or self.recording_mode is not None
+                or self.encoding_in_progress
+            ):
+                return False
+            now = time.monotonic()
+            self.text_input_open = True
+            self._text_input_started_at = now
+            self._clear_subtitle_locked()
+            self.last_activity_at = now
+            self._cond.notify_all()
+            listeners = self._snapshot_listeners_locked()
+        self._notify_listeners(listeners)
+        return True
+
+    def finish_text_input(self, text: str | None = None) -> GuidanceClip | None:
+        """Close the text steering popup and optionally enqueue an inline text guidance entry."""
+        cleaned = (text or "").strip()
+        clip: GuidanceClip | None = None
+        with self._cond:
+            was_open = self.text_input_open
+            self.text_input_open = False
+            self._text_input_started_at = 0.0
+            self.last_activity_at = time.monotonic()
+            if cleaned:
+                clip = GuidanceClip(
+                    id=f"text_{uuid4().hex[:8]}",
+                    kind="text",
+                    text=cleaned,
+                    created_at=utc_now_iso(),
+                )
+                self.cancelled_by_user = False
+                self._task_label = ""
+                if all_tasks_finished(self._tasks):
+                    self._tasks = ()
+                self._clips.add(clip)
+            self._cond.notify_all()
+            listeners = self._snapshot_listeners_locked() if (was_open or clip is not None) else []
+        if listeners:
+            self._notify_listeners(listeners)
+        return clip
+
+    def submit_text_guidance(self, text: str) -> GuidanceClip | None:
+        """Enqueue an inline text guidance entry and clear text-input-open state."""
+        return self.finish_text_input(text)
 
     def begin_recording(self, mode: Literal["audio", "video"]) -> bool:
         with self._cond:
@@ -683,6 +773,8 @@ class SessionState:
             mode = "recording_video"
         elif self.encoding_in_progress:
             mode = "encoding"
+        elif self.text_input_open:
+            mode = "typing_text"
         elif self.paused:
             mode = "paused"
         elif pending_count > 0:
@@ -803,6 +895,7 @@ class SessionState:
                 "ended_by_user": self.ended_by_user,
                 "recording_mode": self.recording_mode,
                 "encoding_in_progress": self.encoding_in_progress,
+                "text_input_open": self.text_input_open,
                 "pending_count": self._clips.pending_count,
                 "delivered_count": self._clips.delivered_count,
                 "session_active": self.session_active,
@@ -856,20 +949,32 @@ class SessionState:
             elif check_pause and self.paused:
                 pending, listeners = self._drain_pending_with_listeners_locked()
                 result = paused_blocker_payload(pending)
-            elif self.recording_mode is not None or self.encoding_in_progress:
+            elif self._is_guidance_input_active_locked():
+                was_text_only = (
+                    self.text_input_open
+                    and self.recording_mode is None
+                    and not self.encoding_in_progress
+                )
                 self._wait_recording_idle_locked(wait_recording_timeout)
                 if self.ended_by_user:
                     result = ended_blocker_payload()
                 elif self.cancelled_by_user:
                     result = cancelled_blocker_payload()
-                elif self.recording_mode is not None or self.encoding_in_progress:
+                elif self._is_guidance_input_active_locked():
                     result = recording_in_progress_blocker_payload(
-                        mode=self.recording_mode,
-                        elapsed_sec=self._recording_elapsed_locked(),
+                        mode=self._active_input_mode_locked(),
+                        elapsed_sec=self._active_input_elapsed_locked(),
                     )
                 else:
                     pending, listeners = self._drain_pending_with_listeners_locked()
-                    result = interrupted_recording_blocker_payload(pending)
+                    if pending or not was_text_only:
+                        result = interrupted_recording_blocker_payload(pending)
+                    elif check_pause and self.paused:
+                        result = paused_blocker_payload(pending)
+                    elif check_guide_only and self.guide_only:
+                        result = guide_only_blocker_payload(pending)
+                    else:
+                        result = None
             elif not allow_when_pending and self._clips.has_pending:
                 pending, listeners = self._drain_pending_with_listeners_locked()
                 result = pending_guidance_blocker_payload(pending)
@@ -934,9 +1039,7 @@ class SessionState:
                         ended_by_user=self.ended_by_user,
                         has_pending=self._clips.has_pending,
                         epoch_matches=(self._listen_epoch == my_epoch),
-                        recording_or_encoding=(
-                            self.recording_mode is not None or self.encoding_in_progress
-                        ),
+                        recording_or_encoding=self._is_guidance_input_active_locked(),
                         now=time.monotonic(),
                         deadline=deadline,
                         ext_deadline=ext_deadline,
@@ -950,8 +1053,8 @@ class SessionState:
                         break
                     if outcome == "recording_in_progress":
                         recording_in_progress = True
-                        rec_mode = self.recording_mode
-                        rec_elapsed = self._recording_elapsed_locked()
+                        rec_mode = self._active_input_mode_locked()
+                        rec_elapsed = self._active_input_elapsed_locked()
                         break
                     if outcome in ("received", "timeout"):
                         break
@@ -1016,9 +1119,7 @@ class SessionState:
                         ended_by_user=self.ended_by_user,
                         has_pending=self._clips.has_pending,
                         epoch_matches=(self._listen_epoch == my_epoch),
-                        recording_or_encoding=(
-                            self.recording_mode is not None or self.encoding_in_progress
-                        ),
+                        recording_or_encoding=self._is_guidance_input_active_locked(),
                         now=time.monotonic(),
                         deadline=deadline,
                         ext_deadline=ext_deadline,
@@ -1039,8 +1140,8 @@ class SessionState:
                         break
                     if outcome == "recording_in_progress":
                         recording_in_progress = True
-                        rec_mode = self.recording_mode
-                        rec_elapsed = self._recording_elapsed_locked()
+                        rec_mode = self._active_input_mode_locked()
+                        rec_elapsed = self._active_input_elapsed_locked()
                         paused = self.paused
                         break
                     if outcome == "timeout":
@@ -1094,7 +1195,12 @@ class SessionState:
                 if self.cancelled_by_user:
                     result = wait_cancelled_payload(start)
                     break
-                if self.recording_mode is not None or self.encoding_in_progress:
+                if self._is_guidance_input_active_locked():
+                    was_text_only = (
+                        self.text_input_open
+                        and self.recording_mode is None
+                        and not self.encoding_in_progress
+                    )
                     self._wait_recording_idle_locked(wait_recording_timeout)
                     if self.ended_by_user:
                         result = wait_ended_payload(start)
@@ -1102,14 +1208,16 @@ class SessionState:
                     if self.cancelled_by_user:
                         result = wait_cancelled_payload(start)
                         break
-                    if self.recording_mode is not None or self.encoding_in_progress:
+                    if self._is_guidance_input_active_locked():
                         result = wait_recording_in_progress_payload(
                             start,
                             self.paused,
-                            mode=self.recording_mode,
-                            elapsed_sec=self._recording_elapsed_locked(),
+                            mode=self._active_input_mode_locked(),
+                            elapsed_sec=self._active_input_elapsed_locked(),
                         )
                         break
+                    if was_text_only and not self._clips.has_pending:
+                        continue
                     result, listeners = self._wait_guidance_payload_locked(start)
                     break
                 if self._clips.has_pending:

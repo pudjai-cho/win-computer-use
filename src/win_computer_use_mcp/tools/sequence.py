@@ -10,6 +10,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult
 from pydantic import Field
 
+from .._state_payloads import guidance_read_instruction
 from ..app import (
     AppContext,
     cleanup_and_attach_pending,
@@ -128,10 +129,17 @@ def _interrupt_payload(
         message = "Agent input is paused. Do not retry until resumed."
     elif status == "interrupted_by_guidance":
         reason = "user_interrupted_with_guidance"
-        message = (
-            "User spoke/recorded during sequence. Remaining steps were skipped; "
-            "immediately call read_file on each pending_guidance path."
-        )
+        pending_list = wait_res.get("pending_guidance", [])
+        if any(item.get("kind") == "text" for item in pending_list):
+            message = (
+                "User sent guidance during sequence. Remaining steps were skipped; "
+                f"{guidance_read_instruction(pending_list)}"
+            )
+        else:
+            message = (
+                "User spoke/recorded during sequence. Remaining steps were skipped; "
+                "immediately call read_file on each pending_guidance path."
+            )
     else:
         reason = status
         message = f"Sequence interrupted ({status})."

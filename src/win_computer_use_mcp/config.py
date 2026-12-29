@@ -84,6 +84,7 @@ class ComputerUseConfig:
     disable_hotkeys: bool = False
     audio_device: str | int | None = None
     beeps_enabled: bool = True
+    key_text: str = "f7"
     key_audio: str = "f8"
     key_video: str = "f9"
     key_pause: str = "f10"
@@ -171,6 +172,7 @@ class ComputerUseConfig:
             disable_hotkeys=_parse_bool(os.environ.get("WIN_COMPUTER_USE_DISABLE_HOTKEYS"), False),
             audio_device=audio_device,
             beeps_enabled=_parse_bool(os.environ.get("WIN_COMPUTER_USE_BEEPS"), True),
+            key_text=(os.environ.get("WIN_COMPUTER_USE_KEY_TEXT") or "f7").strip().lower(),
             key_audio=(os.environ.get("WIN_COMPUTER_USE_KEY_AUDIO") or "f8").strip().lower(),
             key_video=(os.environ.get("WIN_COMPUTER_USE_KEY_VIDEO") or "f9").strip().lower(),
             key_pause=(os.environ.get("WIN_COMPUTER_USE_KEY_PAUSE") or "f10").strip().lower(),

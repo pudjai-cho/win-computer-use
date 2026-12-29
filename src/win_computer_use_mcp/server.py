@@ -19,6 +19,7 @@ from .tts_history import estimate_muted_subtitle_sec
 from .win32 import (
     HighlightManager,
     StatusBorderOverlay,
+    TextInputPopup,
     WindowsOCR,
     WindowsUIA,
     set_default_exclude_from_capture,
@@ -79,6 +80,18 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
         tts.stop()
         state.clear_subtitle()
 
+    text_input = TextInputPopup(state=state, config=config)
+
+    def _on_stop_hotkey() -> None:
+        _cancel_speech()
+        text_input.close()
+
+    def _on_text_toggle() -> None:
+        if state.text_input_open:
+            text_input.close()
+        else:
+            text_input.open()
+
     def _on_mute_toggle(muted: bool) -> None:
         tts.set_muted(muted)
 
@@ -89,9 +102,10 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
         recorder=recorder,
         state=state,
         config=config,
-        on_stop=_cancel_speech,
+        on_stop=_on_stop_hotkey,
         on_exit=_on_exit_hotkey,
         on_record_start=_cancel_speech,
+        on_text_toggle=_on_text_toggle,
         on_mute_toggle=_on_mute_toggle,
         on_share_toggle=_on_share_toggle,
     )
@@ -114,6 +128,7 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
         ocr=ocr,
         highlights=highlights,
         border=border,
+        text_input=text_input,
     )
     app_ref.append(app)
     swept = sweep_orphaned_recordings(app, include_temp=True)
@@ -145,7 +160,7 @@ SERVER_INSTRUCTIONS = """Windows 11 live computer-use server.
 1. Batch by default (`action_sequence`): For any 2..15 deterministic consecutive desktop actions (launch + focus(timeout_sec) + maximize + type/paste + Enter, focus + hotkey + paste + Enter + wait_for_change, form filling with Tab, copy + clipboard_get, click_ui/click_text + wait_for_ui/wait_for_text, or multi-stroke drawing), combine them into ONE `action_sequence(..., screenshot_after=True)` call to reduce latency and token usage.
 2. Single-step tools: Use `mouse_action`, `keyboard_action`, `window_action`, `clipboard_action`, `open_target`, `wait`, and `wait_for_change` only for genuinely single unknown-outcome actions (and pass `screenshot_after=True` to avoid a separate `screenshot` call).
 3. Safety boundary: Never bury destructive or irreversible commits (Delete, Send, Pay, Confirm, Uninstall, UAC/security prompts) or clicks on unseen dynamic UI inside a blind `action_sequence`.
-4. Mandatory steering: Whenever `pending_guidance` is non-empty in any tool response, STOP acting, call `read_file` on every clip path, then call `ack_guidance()`."""
+4. Mandatory steering: Whenever `pending_guidance` is non-empty in any tool response, STOP acting. For inline `kind: "text"` entries (from F7), read the `text` field directly (no `read_file` or `ack_guidance()` needed). For audio/video entries (F8/F9), call `read_file` on every clip `path`, then call `ack_guidance()`."""
 
 mcp = MCPServer("win-computer-use", instructions=SERVER_INSTRUCTIONS, lifespan=_lifespan)
 register_all_tools(mcp)

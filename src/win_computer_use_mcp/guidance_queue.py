@@ -12,18 +12,32 @@ from typing import Any, Literal
 @dataclass(frozen=True)
 class GuidanceClip:
     id: str
-    kind: Literal["audio", "video"]
-    path: str
-    duration_sec: float
-    created_at: str
+    kind: Literal["audio", "video", "text"]
+    path: str = ""
+    duration_sec: float = 0.0
+    created_at: str = ""
     monitor: dict[str, Any] | None = None
     note: str = ""
     audio_peak_db: float | None = None
     audio_rms_db: float | None = None
     audio_silent: bool = False
+    text: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        if self.kind == "text":
+            out: dict[str, Any] = {
+                "id": self.id,
+                "kind": "text",
+                "text": self.text,
+                "created_at": self.created_at,
+            }
+            if self.note:
+                out["note"] = self.note
+            return out
+        out = asdict(self)
+        if not out.get("text"):
+            out.pop("text", None)
+        return out
 
 
 class GuidanceQueue:
@@ -67,7 +81,8 @@ class GuidanceQueue:
         clips = list(self._pending)
         self._pending.clear()
         for clip in clips:
-            self._delivered[clip.id] = (clip, now)
+            if clip.path:
+                self._delivered[clip.id] = (clip, now)
         return [c.to_dict() for c in clips]
 
     def peek_pending(self) -> list[dict[str, Any]]:
@@ -114,8 +129,8 @@ class GuidanceQueue:
         return popped
 
     def tracked_paths(self) -> list[str]:
-        return [c.path for c in self._pending] + [
-            c.path for c, _ts in self._delivered.values()
+        return [c.path for c in self._pending if c.path] + [
+            c.path for c, _ts in self._delivered.values() if c.path
         ]
 
     def recent_dicts(self) -> list[dict[str, Any]]:

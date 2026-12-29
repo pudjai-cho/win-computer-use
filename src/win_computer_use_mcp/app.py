@@ -11,6 +11,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context
 
+from ._state_payloads import guidance_read_instruction
 from .config import ComputerUseConfig
 from .media import (
     HotkeyManager,
@@ -23,6 +24,7 @@ from .state import SessionState
 from .win32 import (
     HighlightManager,
     StatusBorderOverlay,
+    TextInputPopup,
     WindowsOCR,
     WindowsUIA,
     release_all_held_inputs,
@@ -42,6 +44,7 @@ class AppContext:
     ocr: WindowsOCR = field(default_factory=WindowsOCR)
     highlights: HighlightManager = field(default_factory=HighlightManager)
     border: StatusBorderOverlay | None = None
+    text_input: TextInputPopup | None = None
     _session_lock: threading.Lock = field(default_factory=threading.Lock)
     _watchdog_stop: threading.Event | None = None
     _watchdog_thread: threading.Thread | None = None
@@ -226,6 +229,10 @@ def stop_session(
             [
                 ("input.release_held", release_all_held_inputs),
                 ("tts.stop", _stop_tts),
+                (
+                    "text_input.close",
+                    app.text_input.close if app.text_input is not None else (lambda: None),
+                ),
                 ("recorder.abort", app.recorder.abort),
                 ("hotkeys.stop", app.hotkeys.stop),
                 ("highlights.clear", app.highlights.clear),
@@ -272,11 +279,7 @@ def attach_pending(payload: dict[str, Any], state: SessionState) -> dict[str, An
     pending = state.drain_pending()
     if pending:
         payload["pending_guidance"] = pending
-        payload["instruction"] = (
-            "New user guidance arrived. Call read_file on each path in "
-            "pending_guidance, then call ack_guidance() to delete those clips "
-            "immediately once read."
-        )
+        payload["instruction"] = guidance_read_instruction(pending)
     else:
         payload["pending_guidance"] = []
     return payload

@@ -1,4 +1,4 @@
-"""Configurable Win32 WH_KEYBOARD_LL global hotkey daemon (F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10, plus optional Ctrl+Shift+F9 disabled by default)."""
+"""Configurable Win32 WH_KEYBOARD_LL global hotkey daemon (F7/F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10, plus optional Ctrl+Shift+F9 disabled by default)."""
 
 from __future__ import annotations
 
@@ -118,7 +118,7 @@ def _get_active_modifiers(user32: object) -> frozenset[str]:
 
 
 class HotkeyManager:
-    """Listens globally for audio, video+audio, pause/resume, stop/cancel, and exit hotkeys."""
+    """Listens globally for text, audio, video+audio, pause/resume, stop/cancel, and exit hotkeys."""
 
     def __init__(
         self,
@@ -128,6 +128,7 @@ class HotkeyManager:
         on_stop: Callable[[], None] | None = None,
         on_exit: Callable[[], None] | None = None,
         on_record_start: Callable[[], None] | None = None,
+        on_text_toggle: Callable[[], None] | None = None,
         on_mute_toggle: Callable[[bool], None] | None = None,
         on_share_toggle: Callable[[bool], None] | None = None,
     ) -> None:
@@ -137,9 +138,11 @@ class HotkeyManager:
         self._on_stop = on_stop
         self._on_exit = on_exit
         self._on_record_start = on_record_start
+        self._on_text_toggle = on_text_toggle
         self._on_mute_toggle = on_mute_toggle
         self._on_share_toggle = on_share_toggle
 
+        self.spec_text = parse_hotkey_spec(config.key_text, 0x76)  # F7
         self.spec_audio = parse_hotkey_spec(config.key_audio, 0x77)  # F8
         self.spec_video = parse_hotkey_spec(config.key_video, 0x78)  # F9
         self.spec_pause = parse_hotkey_spec(config.key_pause, 0x79)  # F10
@@ -157,6 +160,7 @@ class HotkeyManager:
             config.key_share, 0x78, frozenset({"ctrl", "shift"})
         )  # Ctrl+Shift+F9
 
+        self.vk_text = self.spec_text.vk
         self.vk_audio = self.spec_audio.vk
         self.vk_video = self.spec_video.vk
         self.vk_pause = self.spec_pause.vk
@@ -168,6 +172,7 @@ class HotkeyManager:
 
         # Sort most-specific modifier combos first so Ctrl+Shift+F9/F10 > Shift+F9/F10 > F9/F10.
         bindings: list[tuple[str, HotkeySpec]] = [
+            ("text", self.spec_text),
             ("audio", self.spec_audio),
             ("video", self.spec_video),
             ("pause", self.spec_pause),
@@ -205,6 +210,8 @@ class HotkeyManager:
 
     def should_intercept_action(self, action: str) -> bool:
         """Return True when a hotkey action should be intercepted instead of passed through."""
+        if action == "text":
+            return self.state.can_open_text_input()
         if action in ("audio", "video"):
             return self.state.can_record_guidance()
         if action == "share":
@@ -283,6 +290,18 @@ class HotkeyManager:
                 self.recorder.start(action)  # type: ignore[arg-type]
             else:
                 self.recorder.stop()
+        elif action == "text" and event == "down":
+            if not self.state.can_open_text_input():
+                return
+            if not self.state.text_input_open:
+                release_all_held_inputs()
+                if self._on_record_start is not None:
+                    try:
+                        self._on_record_start()
+                    except Exception:
+                        logger.debug("on_record_start callback failed", exc_info=True)
+            if self._on_text_toggle is not None:
+                self._on_text_toggle()
         elif action == "pause" and event == "down":
             paused = self.state.toggle_pause()
             if paused:
@@ -295,7 +314,7 @@ class HotkeyManager:
             dropped = self.state.cancel_current_task()
             if dropped:
                 delete_recording_files(
-                    [c.path for c in dropped], self.config.recordings_dir
+                    [c.path for c in dropped if c.path], self.config.recordings_dir
                 )
             play_beep("stopped", self.config.beeps_enabled)
             logger.info(
@@ -459,6 +478,7 @@ class HotkeyManager:
             self._ready.set()
             return
         hotkey_desc = [
+            f"{self.config.key_text.upper()}=text",
             f"{self.config.key_audio.upper()}=audio",
             f"{self.config.key_video.upper()}=video+audio",
             f"{self.config.key_pause.upper()}=pause/resume",

@@ -620,6 +620,7 @@ class StatusBorderOverlay:
     def current_appearance(self) -> BorderAppearance:
         return resolve_border_appearance(
             self.state.visual_status(),
+            key_text=self.config.key_text,
             key_audio=self.config.key_audio,
             key_video=self.config.key_video,
             key_pause=self.config.key_pause,

@@ -58,7 +58,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         guide_only: bool = False,
         task: str = "",
     ) -> str:
-        """Start a live session (show border overlay and enable F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10). Pass `guide_only=True` to block mutating actions or `task` to pin a persistent status label (e.g. 'Opening Firefox')."""
+        """Start a live session (show border overlay and enable F7/F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10). Pass `guide_only=True` to block mutating actions or `task` to pin a persistent status label (e.g. 'Opening Firefox')."""
         app = get_app(ctx)
         newly_started = ensure_session_active(
             app,
@@ -88,7 +88,7 @@ def register_session_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(annotations=SESSION_CONTROL_ANNOTATIONS)
     def stop_session(ctx: Context) -> str:
-        """End the live session: hide border overlay and highlights, release F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10, and clean read clips."""
+        """End the live session: hide border overlay and highlights, release F7/F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10, and clean read clips."""
         app = get_app(ctx)
         result = stop_session_ctrl(app, cleanup_clips=True)
         return json_response(result)
@@ -126,7 +126,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         timeout_sec: float = 120.0,
         auto_stop_on_timeout: bool = True,
     ) -> str:
-        """Block until the user finishes a toggle/push-to-talk audio (.mp3) or video+audio (.mp4) clip. Returns `status: 'recording_in_progress'` instead of timing out if the user is still recording past the grace window."""
+        """Block until the user sends text steering (F7) or finishes a toggle/push-to-talk audio (.mp3) or video+audio (.mp4) clip. Returns `status: 'recording_in_progress'` instead of timing out if the user is still typing or recording past the grace window."""
         app = get_app(ctx)
         ended = app.state.ended_blocker()
         if ended is not None:
@@ -190,7 +190,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         steps: list[TaskStepInput] | None = None,
         clear: bool = False,
     ) -> str:
-        """Show or revise the top-right task checklist card (with optional nested `subtasks` per task). The active task auto-expands its subtasks on screen; call again anytime to edit, add, remove, reorder, skip, or mark steps failed when plans change or the user steers with F8/F9. Pass `clear=True` to hide it."""
+        """Show or revise the top-right task checklist card (with optional nested `subtasks` per task). The active task auto-expands its subtasks on screen; call again anytime to edit, add, remove, reorder, skip, or mark steps failed when plans change or the user steers with F7/F8/F9. Pass `clear=True` to hide it."""
         app = get_app(ctx)
         if clear:
             ended = app.state.ended_blocker()
@@ -229,6 +229,7 @@ def register_session_tools(mcp: MCPServer) -> None:
     def get_status(ctx: Context) -> str:
         """Strictly read-only status (never drains or deletes clips): session state, border, hotkeys, monitors, mic, queued clips."""
         app = get_app(ctx)
+        kt = app.config.key_text.upper()
         ka = app.config.key_audio.upper()
         kv = app.config.key_video.upper()
         kp = app.config.key_pause.upper()
@@ -240,6 +241,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         is_toggle = app.config.recording_mode == "toggle"
         rec_verb = "tap to start/stop recording" if is_toggle else "hold to record"
         bindings: dict[str, str] = {
+            kt: "tap to open/close floating text steering box (Enter to send, Shift+Enter for newline, Esc to cancel)",
             ka: f"{rec_verb} audio (.mp3) anytime during an active session (including working or paused)",
             kv: f"{rec_verb} screen + cursor + audio (.mp4) anytime during an active session (including working or paused)",
             kp: "tap to pause / resume agent input",

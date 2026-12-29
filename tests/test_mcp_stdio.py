@@ -110,6 +110,7 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
         assert "muted" in status_data["tts"]
         assert "model_ready" in status_data["tts"]
         assert status_data["auto_delete_after_read"] is True
+        assert "F7" in status_data["hotkeys"]["bindings"]
         assert "F8" in status_data["hotkeys"]["bindings"]
         assert "SHIFT+F8" in status_data["hotkeys"]["bindings"]
         assert "SHIFT+F9" in status_data["hotkeys"]["bindings"]

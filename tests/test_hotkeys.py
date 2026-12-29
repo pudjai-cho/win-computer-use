@@ -19,6 +19,7 @@ def _make_manager(
     tmp_path: Path,
     *,
     recording_mode: str = "toggle",
+    key_text: str = "f7",
     key_audio: str = "f8",
     key_video: str = "f9",
     key_pause: str = "f10",
@@ -42,6 +43,7 @@ def _make_manager(
         disable_hotkeys=True,
         border_enabled=False,
         beeps_enabled=False,
+        key_text=key_text,
         key_audio=key_audio,
         key_video=key_video,
         key_pause=key_pause,
@@ -85,6 +87,7 @@ def test_match_binding_disambiguates_modifiers_and_custom_stop(tmp_path: Path) -
     assert mgr._match_binding(0x79, frozenset({"ctrl", "shift"})) == "exit"
     assert mgr._match_binding(0x79, frozenset({"shift"})) == "stop"
     assert mgr._match_binding(0x79, frozenset()) == "pause"
+    assert mgr._match_binding(0x76, frozenset()) == "text"
     assert mgr._match_binding(0x77, frozenset()) == "audio"
     assert mgr._match_binding(0x77, frozenset({"shift"})) == "mute"
     assert mgr._match_binding(0x77, frozenset({"ctrl"})) is None
@@ -98,8 +101,9 @@ def test_match_binding_disambiguates_modifiers_and_custom_stop(tmp_path: Path) -
     assert mgr_share_on._match_binding(0x78, frozenset({"ctrl", "shift"})) == "share"
 
     mgr_f12, _rec2, _state2 = _make_manager(
-        tmp_path, key_stop="f12", key_mute="f7", key_history="shift+f7"
+        tmp_path, key_text="f6", key_stop="f12", key_mute="f7", key_history="shift+f7"
     )
+    assert mgr_f12._match_binding(0x75, frozenset()) == "text"
     assert mgr_f12._match_binding(0x7B, frozenset()) == "stop"
     assert mgr_f12._match_binding(0x79, frozenset()) == "pause"
     assert mgr_f12._match_binding(0x79, frozenset({"ctrl", "shift"})) == "exit"

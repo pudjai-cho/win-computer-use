@@ -62,6 +62,7 @@ from .send_input import INPUT, SendInputError
 from .status_border import BorderAppearance, StatusBorderOverlay, resolve_border_appearance
 from .subtitle_bar import SubtitleBarLayout, compute_subtitle_bar_layout
 from .task_card import TaskCardLayout, TaskCardRowLayout, compute_task_card_layout
+from .text_input_popup import TextInputLayout, TextInputPopup, compute_text_input_layout
 from .tts_history_card import (
     TtsHistoryCardLayout,
     TtsHistoryRowLayout,
@@ -102,6 +103,8 @@ __all__ = [
     "SubtitleBarLayout",
     "TaskCardLayout",
     "TaskCardRowLayout",
+    "TextInputLayout",
+    "TextInputPopup",
     "TtsHistoryCardLayout",
     "TtsHistoryRowLayout",
     "VK_LBUTTON",
@@ -115,6 +118,7 @@ __all__ = [
     "compute_meter_bar_layout",
     "compute_subtitle_bar_layout",
     "compute_task_card_layout",
+    "compute_text_input_layout",
     "compute_tts_history_card_layout",
     "ensure_dpi_awareness",
     "finalize_pixel_path",

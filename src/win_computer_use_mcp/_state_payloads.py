@@ -8,13 +8,13 @@ from typing import Any
 CANCELLED_TASK_MSG = (
     "User pressed the Stop hotkey (Shift+F10) to cancel all current tasks. "
     "Abandon the previous task immediately and call wait_for_guidance() to "
-    "wait for a new F8/F9 recording (or start_session() only if the user "
+    "wait for new F7/F8/F9 guidance (or start_session() only if the user "
     "gives a new task in chat)."
 )
 CANCELLED_WAIT_MSG = (
     "User pressed the Stop hotkey to cancel all current tasks. "
     "Abandon the current task immediately and call "
-    "wait_for_guidance() to wait for a new F8/F9 recording."
+    "wait_for_guidance() to wait for new F7/F8/F9 guidance."
 )
 ENDED_SESSION_MSG = (
     "User pressed the Exit hotkey (Ctrl+Shift+F10) to end the session completely "
@@ -28,6 +28,30 @@ ENDED_WAIT_MSG = (
     "until the user asks to start a new session in chat."
 )
 READ_GUIDANCE_MSG = "Call read_file on each path in pending_guidance before acting."
+
+
+def _classify_guidance(pending: list[dict[str, Any]]) -> tuple[bool, bool]:
+    has_media = any(item.get("kind") != "text" and item.get("path") for item in pending)
+    has_text = any(item.get("kind") == "text" for item in pending)
+    return has_text, has_media
+
+
+def guidance_read_instruction(pending: list[dict[str, Any]]) -> str:
+    has_text, has_media = _classify_guidance(pending)
+    if has_text and not has_media:
+        return (
+            "User sent text steering in pending_guidance (see the 'text' field). "
+            "Follow the user's text instruction directly — no read_file or ack_guidance needed."
+        )
+    if has_text and has_media:
+        return (
+            "Read the inline 'text' entries in pending_guidance directly, and call "
+            "read_file on each audio/video 'path' entry, then call ack_guidance()."
+        )
+    return (
+        "Call read_file on each path in pending_guidance to hear/watch "
+        "the user's guidance, then call ack_guidance()."
+    )
 
 
 def cancelled_blocker_payload() -> dict[str, Any]:
@@ -77,17 +101,24 @@ def recording_in_progress_blocker_payload(
     mode: str | None = None,
     elapsed_sec: float | None = None,
 ) -> dict[str, Any]:
+    message = (
+        "User is currently typing text steering (F7). "
+        "Action was skipped; call wait_for_guidance() to keep waiting "
+        "until they send or cancel."
+        if mode == "text"
+        else (
+            "User is still recording or saving a guidance clip (F8/F9). "
+            "Action was skipped; call wait_for_guidance() to keep waiting "
+            "until the clip finishes."
+        )
+    )
     return _attach_recording_fields(
         {
             "blocked": True,
             "reason": "recording_in_progress",
             "session_active": True,
             "recording_in_progress": True,
-            "message": (
-                "User is still recording or saving a guidance clip (F8/F9). "
-                "Action was skipped; call wait_for_guidance() to keep waiting "
-                "until the clip finishes."
-            ),
+            "message": message,
             "pending_guidance": [],
         },
         mode=mode,
@@ -96,25 +127,51 @@ def recording_in_progress_blocker_payload(
 
 
 def interrupted_recording_blocker_payload(pending: list[dict[str, Any]]) -> dict[str, Any]:
+    has_text, has_media = _classify_guidance(pending)
+    if has_text and not has_media:
+        message = (
+            "User sent text steering during action. Action was skipped; "
+            f"{guidance_read_instruction(pending)}"
+        )
+    elif has_text and has_media:
+        message = (
+            "User sent guidance during action. Action was skipped; "
+            f"{guidance_read_instruction(pending)}"
+        )
+    else:
+        message = (
+            "User spoke/recorded during action. Action was skipped; "
+            "immediately call read_file on each pending_guidance path."
+        )
     return {
         "blocked": True,
         "reason": "user_interrupted_with_guidance",
-        "message": (
-            "User spoke/recorded during action. Action was skipped; "
-            "immediately call read_file on each pending_guidance path."
-        ),
+        "message": message,
         "pending_guidance": pending,
     }
 
 
 def pending_guidance_blocker_payload(pending: list[dict[str, Any]]) -> dict[str, Any]:
+    has_text, has_media = _classify_guidance(pending)
+    if has_text and not has_media:
+        message = (
+            "Unread user text steering is queued. Action was skipped; "
+            f"{guidance_read_instruction(pending)}"
+        )
+    elif has_text and has_media:
+        message = (
+            "Unread user guidance is queued. Action was skipped; "
+            f"{guidance_read_instruction(pending)}"
+        )
+    else:
+        message = (
+            "Unread user guidance is queued. Action was skipped; "
+            "immediately call read_file on each pending_guidance path first."
+        )
     return {
         "blocked": True,
         "reason": "pending_guidance_must_be_read_first",
-        "message": (
-            "Unread user guidance is queued. Action was skipped; "
-            "immediately call read_file on each pending_guidance path first."
-        ),
+        "message": message,
         "pending_guidance": pending,
     }
 
@@ -158,10 +215,7 @@ def format_guidance_result(
             "status": "guidance_received",
             "paused": paused,
             "pending_guidance": clips,
-            "instruction": (
-                "Call read_file on each path in pending_guidance to hear/watch "
-                "the user's guidance, then call ack_guidance()."
-            ),
+            "instruction": guidance_read_instruction(clips),
         }
     if superseded:
         return {
@@ -173,6 +227,17 @@ def format_guidance_result(
             ),
         }
     if recording_in_progress:
+        in_prog_instruction = (
+            "User is currently typing text steering (F7). "
+            "Do NOT stop the session — call wait_for_guidance() immediately "
+            "to keep waiting until they send or cancel."
+            if recording_mode == "text"
+            else (
+                "User is still recording or saving a guidance clip (F8/F9). "
+                "Do NOT stop the session — call wait_for_guidance() immediately "
+                "to keep waiting until the clip finishes."
+            )
+        )
         return _attach_recording_fields(
             {
                 "status": "recording_in_progress",
@@ -181,11 +246,7 @@ def format_guidance_result(
                 "paused": paused,
                 "recording_in_progress": True,
                 "pending_guidance": [],
-                "instruction": (
-                    "User is still recording or saving a guidance clip (F8/F9). "
-                    "Do NOT stop the session — call wait_for_guidance() immediately "
-                    "to keep waiting until the clip finishes."
-                ),
+                "instruction": in_prog_instruction,
             },
             mode=recording_mode,
             elapsed_sec=recording_elapsed_sec,
@@ -238,7 +299,7 @@ def wait_guidance_payload(
         "elapsed_sec": round(time.monotonic() - start, 3),
         "paused": paused,
         "pending_guidance": pending,
-        "instruction": READ_GUIDANCE_MSG,
+        "instruction": guidance_read_instruction(pending),
     }
 
 
@@ -248,6 +309,17 @@ def wait_recording_in_progress_payload(
     mode: str | None = None,
     elapsed_sec: float | None = None,
 ) -> dict[str, Any]:
+    instruction = (
+        "User is currently typing text steering (F7). "
+        "Do NOT stop the session — call wait_for_guidance() immediately "
+        "to keep waiting until they send or cancel."
+        if mode == "text"
+        else (
+            "User is still recording or saving a guidance clip (F8/F9). "
+            "Do NOT stop the session — call wait_for_guidance() immediately "
+            "to keep waiting until the clip finishes."
+        )
+    )
     return _attach_recording_fields(
         {
             "ok": True,
@@ -256,11 +328,7 @@ def wait_recording_in_progress_payload(
             "paused": paused,
             "recording_in_progress": True,
             "pending_guidance": [],
-            "instruction": (
-                "User is still recording or saving a guidance clip (F8/F9). "
-                "Do NOT stop the session — call wait_for_guidance() immediately "
-                "to keep waiting until the clip finishes."
-            ),
+            "instruction": instruction,
         },
         mode=mode,
         elapsed_sec=elapsed_sec,

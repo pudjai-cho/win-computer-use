@@ -27,6 +27,7 @@ _IGNORED_TITLES = {
     "WinComputerUseStatusBorder",
     "WinComputerUseHighlight",
     "WinComputerUseClickPulse",
+    "WinComputerUseTextInput",
 }
 _IGNORED_CLASSES = {
     "Progman",

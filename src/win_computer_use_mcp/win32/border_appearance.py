@@ -64,6 +64,7 @@ class BorderAppearance:
 
 def resolve_border_appearance(
     visual_status: dict[str, Any],
+    key_text: str = "F7",
     key_audio: str = "F8",
     key_video: str = "F9",
     key_pause: str = "F10",
@@ -98,6 +99,7 @@ def resolve_border_appearance(
         if tts_history_visible
         else ()
     )
+    kt = _format_hotkey_label(key_text)
     ka = _format_hotkey_label(key_audio)
     kv = _format_hotkey_label(key_video)
     kp = _format_hotkey_label(key_pause)
@@ -113,9 +115,9 @@ def resolve_border_appearance(
         if (show_share_hint and ksh)
         else ""
     )
-    all_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {mute_hint} · {hist_hint}{share_part} · {ks} Stop · {ke} Exit"
-    paused_hints = f"{kp} Resume · {ka} Audio · {kv} Screen · {mute_hint} · {hist_hint}{share_part} · {ks} Stop · {ke} Exit"
-    queued_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {mute_hint} · {hist_hint}{share_part} · {ks} Cancel · {ke} Exit"
+    all_hints = f"{kt} Text · {ka} Audio · {kv} Screen · {kp} Pause · {mute_hint} · {hist_hint}{share_part} · {ks} Stop · {ke} Exit"
+    paused_hints = f"{kp} Resume · {kt} Text · {ka} Audio · {kv} Screen · {mute_hint} · {hist_hint}{share_part} · {ks} Stop · {ke} Exit"
+    queued_hints = f"{kt} Text · {ka} Audio · {kv} Screen · {kp} Pause · {mute_hint} · {hist_hint}{share_part} · {ks} Cancel · {ke} Exit"
 
     def _build(
         resolved_mode: str,
@@ -200,6 +202,24 @@ def resolve_border_appearance(
         )
     if mode == "encoding":
         return _build(mode, "#2563EB", "#1E40AF", 6, "SAVING CLIP...", f"{ks} Cancel · {ke} Exit")
+    if mode == "typing_text":
+        badge_parts = ["TYPING STEERING"]
+        if paused:
+            badge_parts.append("PAUSED")
+        if guide_only:
+            badge_parts.append("GUIDE ONLY")
+        if tts_muted:
+            badge_parts.append("MUTED")
+        if overlay_local_only:
+            badge_parts.append("LOCAL ONLY")
+        return _build(
+            mode,
+            "#06B6D4",
+            "#0E7490",
+            6,
+            " · ".join(badge_parts),
+            f"Enter Send · Shift+Enter Newline · Esc Cancel · {ks} Stop · {ke} Exit",
+        )
     if mode == "paused":
         if pending_count == 1:
             badge = "PAUSED · STEERING QUEUED"

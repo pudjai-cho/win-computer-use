@@ -6,6 +6,7 @@ import sys
 import threading
 
 _PATTERNS: dict[str, list[tuple[int, int]]] = {
+    "start_text": [(740, 55)],
     "start_audio": [(880, 70)],
     "start_video": [(660, 55), (990, 55)],
     "saved": [(1046, 70)],
