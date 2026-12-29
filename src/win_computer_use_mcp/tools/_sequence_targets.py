@@ -1,4 +1,4 @@
-"""Guarded semantic target ops (`click_ui`, `wait_for_ui`, `wait_for_text`) for `action_sequence`."""
+"""Guarded semantic target and focus ops (`click_ui`, `click_text`, `focus`, `wait_for_ui`, `wait_for_text`) for `action_sequence`."""
 
 from __future__ import annotations
 
@@ -483,3 +483,81 @@ def run_wait_for_text(
         step_res["ok"] = False
         return step_res, "target_not_found", None
     return step_res, None, None
+
+
+def run_focus_step(
+    app: AppContext,
+    step: Any,
+    idx: int,
+    *,
+    window_op_fn: Callable[..., dict[str, Any]],
+    max_deadline: float | None = None,
+) -> tuple[dict[str, Any], int | None, str | None, dict[str, Any] | None]:
+    """Focus a window once, or poll up to `step.timeout_sec` when positive (read-only)."""
+    step_res: dict[str, Any] = {"index": idx, "op": "focus", "ok": True}
+    use_polling = step.timeout_sec is not None and float(step.timeout_sec) > 0.0
+
+    if not use_polling:
+        res = window_op_fn(
+            action="focus",
+            hwnd=step.hwnd,
+            title=step.title,
+            process=step.process,
+        )
+        step_res.update(res)
+        if not res.get("ok"):
+            step_res["ok"] = False
+            if res.get("uipi_blocked"):
+                return step_res, None, "elevated_window_uipi", None
+            return step_res, None, "step_error", None
+        win_info = res.get("window")
+        new_hwnd = int(win_info["hwnd"]) if isinstance(win_info, dict) and win_info.get("hwnd") else None
+        return step_res, new_hwnd, None, None
+
+    start = time.monotonic()
+    step_timeout = max(0.2, min(30.0, float(step.timeout_sec)))
+    step_deadline = start + step_timeout
+    eff_deadline = min(step_deadline, max_deadline) if max_deadline is not None else step_deadline
+    attempts = 0
+    last_res: dict[str, Any] = {}
+
+    while True:
+        attempts += 1
+        res = window_op_fn(
+            action="focus",
+            hwnd=step.hwnd,
+            title=step.title,
+            process=step.process,
+        )
+        last_res = res
+        if res.get("ok"):
+            step_res.update(res)
+            step_res["attempts"] = attempts
+            step_res["elapsed_sec"] = round(time.monotonic() - start, 3)
+            win_info = res.get("window")
+            new_hwnd = int(win_info["hwnd"]) if isinstance(win_info, dict) and win_info.get("hwnd") else None
+            return step_res, new_hwnd, None, None
+
+        if res.get("uipi_blocked"):
+            step_res.update(res)
+            step_res["ok"] = False
+            step_res["attempts"] = attempts
+            step_res["elapsed_sec"] = round(time.monotonic() - start, 3)
+            return step_res, None, "elevated_window_uipi", None
+
+        remaining = eff_deadline - time.monotonic()
+        if remaining <= 0:
+            break
+
+        wait_res = app.state.interruptible_wait(min(0.2, remaining))
+        if wait_res.get("status") != "completed":
+            return step_res, None, None, wait_res
+
+    step_res.update(last_res)
+    step_res["ok"] = False
+    step_res["attempts"] = attempts
+    step_res["elapsed_sec"] = round(time.monotonic() - start, 3)
+    if max_deadline is not None and max_deadline < step_deadline and time.monotonic() >= max_deadline:
+        step_res["error"] = "Sequence overall timeout reached"
+        return step_res, None, "sequence_timeout", None
+    return step_res, None, "step_error", None

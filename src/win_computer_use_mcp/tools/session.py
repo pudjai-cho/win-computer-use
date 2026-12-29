@@ -111,7 +111,7 @@ def register_session_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
     def wait(ctx: Context, seconds: float = 1.5) -> str:
-        """Wait up to `seconds` (0.05..30) for UI/app loading; wakes immediately on pause, stop/cancel, or guidance."""
+        """Wait up to `seconds` (0.05..30) for UI/app loading; wakes immediately on pause, stop/cancel, or guidance. When combining with actions, prefer `action_sequence` with a `wait` step."""
         app = get_app(ctx)
         blocked = guard_tool_call(app, cleanup_clips=True, check_guidance=False)
         if blocked is not None:

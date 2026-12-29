@@ -136,7 +136,7 @@ def register_capture_tools(mcp: MCPServer) -> None:
         region: list[float] | None = None,
         screenshot_after: bool = False,
     ) -> CallToolResult:
-        """Poll for a visual change in monitor/window/region and wait until settled; wakes immediately on pause/stop/guidance."""
+        """Poll for a visual change in monitor/window/region and wait until settled; wakes immediately on pause/stop/guidance. When following an action, prefer `action_sequence` with a `wait_for_change` step instead of a separate call."""
         app = get_app(ctx)
         blocked = guard_tool_call(app, cleanup_clips=True)
         if blocked is not None:

@@ -140,7 +140,14 @@ async def _lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
         uia.close()
 
 
-mcp = MCPServer("win-computer-use", lifespan=_lifespan)
+SERVER_INSTRUCTIONS = """Windows 11 live computer-use server.
+
+1. Batch by default (`action_sequence`): For any 2..15 deterministic consecutive desktop actions (launch + focus(timeout_sec) + maximize + type/paste + Enter, focus + hotkey + paste + Enter + wait_for_change, form filling with Tab, copy + clipboard_get, click_ui/click_text + wait_for_ui/wait_for_text, or multi-stroke drawing), combine them into ONE `action_sequence(..., screenshot_after=True)` call to reduce latency and token usage.
+2. Single-step tools: Use `mouse_action`, `keyboard_action`, `window_action`, `clipboard_action`, `open_target`, `wait`, and `wait_for_change` only for genuinely single unknown-outcome actions (and pass `screenshot_after=True` to avoid a separate `screenshot` call).
+3. Safety boundary: Never bury destructive or irreversible commits (Delete, Send, Pay, Confirm, Uninstall, UAC/security prompts) or clicks on unseen dynamic UI inside a blind `action_sequence`.
+4. Mandatory steering: Whenever `pending_guidance` is non-empty in any tool response, STOP acting, call `read_file` on every clip path, then call `ack_guidance()`."""
+
+mcp = MCPServer("win-computer-use", instructions=SERVER_INSTRUCTIONS, lifespan=_lifespan)
 register_all_tools(mcp)
 
 

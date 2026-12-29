@@ -111,7 +111,7 @@ def register_input_tools(mcp: MCPServer) -> None:
         window_only: bool = False,
         grid: bool = False,
     ) -> CallToolResult:
-        """Perform a DPI-aware mouse action (0..1000 coords; `drag_path`/`move_path` support `spline`, `polyline`, `bezier`, `arc`; optional `end_monitor` for cross-monitor drag) with hover settle, click dwell, click pulse, post-render change diff, `screenshot_after`, and optional `grid`."""
+        """Perform a single DPI-aware mouse action (0..1000 coords; `drag_path`/`move_path` support `spline`, `polyline`, `bezier`, `arc`; optional `end_monitor` for cross-monitor drag) with hover settle, click dwell, click pulse, post-render change diff, `screenshot_after`, and optional `grid`. For 2+ consecutive actions, prefer `action_sequence`."""
         app = get_app(ctx)
         blocked = guard_tool_call(app, mutating=True, cleanup_clips=True)
         if blocked is not None:
@@ -246,7 +246,7 @@ def register_input_tools(mcp: MCPServer) -> None:
         window_only: bool = False,
         grid: bool = False,
     ) -> CallToolResult:
-        """Type Unicode text, press a key (repeat 1..50), or trigger paced hotkeys; optional `screenshot_after` and `grid`."""
+        """Type Unicode text, press a key (repeat 1..50), or trigger paced hotkeys; optional `screenshot_after` and `grid`. For 2+ consecutive actions (e.g. click + type + Enter, or hotkey + paste), prefer `action_sequence`."""
         app = get_app(ctx)
         blocked = guard_tool_call(app, mutating=True, cleanup_clips=True)
         if blocked is not None:
@@ -317,7 +317,7 @@ def register_input_tools(mcp: MCPServer) -> None:
         window_only: bool = False,
         grid: bool = False,
     ) -> CallToolResult:
-        """List visible apps (with `process_name`/`class_name`) or focus/manage one by `title`, `process`, or `hwnd`; optional `screenshot_after` and `grid`."""
+        """List visible apps (with `process_name`/`class_name`) or focus/manage one by `title`, `process`, or `hwnd`; optional `screenshot_after` and `grid`. When chaining `focus`/`maximize`/`minimize`/`restore` with other actions, prefer `action_sequence`."""
         app = get_app(ctx)
         if action != "list":
             blocked = guard_tool_call(app, mutating=(action != "focus"), cleanup_clips=True)
@@ -364,7 +364,7 @@ def register_input_tools(mcp: MCPServer) -> None:
         text: str = "",
         max_chars: int = 20000,
     ) -> str:
-        """Read clipboard text for exact context ('get'), write text ('set'), or 'paste' (set + Ctrl+V, or Ctrl+V existing clipboard when text is empty)."""
+        """Read clipboard text for exact context ('get'), write text ('set'), or 'paste' (set + Ctrl+V, or Ctrl+V existing clipboard when text is empty). When chaining copy/paste with other actions, prefer `action_sequence` (`clipboard_get`, `clipboard_set`, `paste`)."""
         app = get_app(ctx)
         if action == "get":
             blocked = guard_tool_call(app, mutating=False)
@@ -404,7 +404,7 @@ def register_input_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(annotations=DESKTOP_MUTATING_ANNOTATIONS)
     def open_target(ctx: Context, target: str, args: str = "") -> str:
-        """Launch an app, file, folder, or URL directly via Windows ShellExecute (faster than Win+R)."""
+        """Launch an app, file, folder, or URL directly via Windows ShellExecute (faster than Win+R). When following a launch with focus/maximize/input, prefer `action_sequence` with `op='open'` + `op='focus'` (`timeout_sec`)."""
         app = get_app(ctx)
         blocked = guard_tool_call(app, mutating=True, cleanup_clips=True)
         if blocked is not None:

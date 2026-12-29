@@ -955,3 +955,285 @@ def test_click_ui_and_click_text_allow_owned_popup_but_block_unrelated(
     assert txt_occ["ok"] is False and txt_occ["stop_reason"] == "target_occluded"
     assert txt_occ["results"][0]["occluding_hwnd"] == 7777
     assert calls == []
+
+
+def test_open_op_validation_guide_only_and_resets_expected_hwnd(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    _patch_io(monkeypatch, calls)
+    monkeypatch.setattr(
+        seq_mod,
+        "open_target",
+        lambda target, args="": (
+            calls.append(("open", (target, args))),
+            {"ok": True, "target": target, "args": args},
+        )[1],
+    )
+    # Simulate old foreground window 1001 before open, new window 2002 after open.
+    fg_state = {"hwnd": 1001}
+    monkeypatch.setattr(seq_mod, "get_foreground_hwnd", lambda: fg_state["hwnd"])
+    monkeypatch.setattr(seq_mod, "get_root_window_at_point", lambda _x, _y: 2002)
+    monkeypatch.setattr(seq_mod, "is_same_window_or_owned", lambda a, b: a == b)
+
+    class _StubUIA:
+        def inspect(self, **_kwargs: Any) -> dict[str, Any]:
+            fg_state["hwnd"] = 2002
+            return {
+                "ok": True,
+                "hwnd": 2002,
+                "elements": [{"name": "OK", "type": "Button", "center": [500.0, 500.0], "screen_center": [500, 500]}],
+            }
+
+        def close(self) -> None:
+            pass
+
+    app.uia = _StubUIA()  # type: ignore[assignment]
+
+    # Validation requires non-empty target.
+    assert validate_steps([ActionStep(op="open", target="   ")]) is not None
+
+    # Guide-only mode blocks open (mutating).
+    app.state.set_guide_only(True)
+    go_res = json.loads(
+        execute_action_sequence(app, [ActionStep(op="open", target="notepad.exe")], default_delay_ms=0).content[0].text
+    )
+    assert go_res["blocked"] is True and go_res["reason"] == "guide_only_mode"
+    assert calls == []
+    app.state.set_guide_only(False)
+
+    # open resets expected_hwnd so a following click_ui on the new window does not fail focus_changed.
+    res = json.loads(
+        execute_action_sequence(
+            app,
+            [
+                ActionStep(op="open", target="notepad.exe", args="notes.txt"),
+                ActionStep(op="click_ui", query="OK"),
+            ],
+            hwnd=1001,
+            default_delay_ms=0,
+        ).content[0].text
+    )
+    assert res["ok"] is True
+    assert res["completed_count"] == 2
+    assert calls[0] == ("open", ("notepad.exe", "notes.txt"))
+    assert ("mouse_click", ("left", 1, None)) in calls
+
+
+def test_focus_step_polling_uipi_interrupt_timeout_and_single_shot(tmp_path: Path, monkeypatch: Any) -> None:
+    import time as time_mod
+
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    _patch_io(monkeypatch, calls)
+
+    # 1) Polling retries until found.
+    attempts = {"n": 0}
+
+    def _eventual_focus(action: str, hwnd: int | None = None, title: str = "", process: str = "") -> dict[str, Any]:
+        attempts["n"] += 1
+        calls.append(("focus_try", attempts["n"]))
+        if attempts["n"] < 2:
+            return {"ok": False, "error": "Window not found"}
+        return {"ok": True, "window": {"hwnd": 3333, "title": title or "App", "process_name": process}}
+
+    monkeypatch.setattr(seq_mod, "window_op", _eventual_focus)
+    res_ok = json.loads(
+        execute_action_sequence(
+            app, [ActionStep(op="focus", process="app.exe", timeout_sec=1.5)], default_delay_ms=0
+        ).content[0].text
+    )
+    assert res_ok["ok"] is True
+    assert res_ok["results"][0]["attempts"] == 2
+    assert "elapsed_sec" in res_ok["results"][0]
+
+    # 2) UIPI aborts immediately without retrying.
+    uipi_tries = {"n": 0}
+
+    def _uipi_focus(action: str, hwnd: int | None = None, title: str = "", process: str = "") -> dict[str, Any]:
+        uipi_tries["n"] += 1
+        return {"ok": False, "uipi_blocked": True, "error": "Elevated"}
+
+    monkeypatch.setattr(seq_mod, "window_op", _uipi_focus)
+    res_uipi = json.loads(
+        execute_action_sequence(
+            app, [ActionStep(op="focus", title="Admin", timeout_sec=2.0)], default_delay_ms=0
+        ).content[0].text
+    )
+    assert res_uipi["ok"] is False
+    assert res_uipi["stop_reason"] == "elevated_window_uipi"
+    assert uipi_tries["n"] == 1
+
+    # 3) Interruptible during polling wait (guidance arrives).
+    def _never_focus(action: str, hwnd: int | None = None, title: str = "", process: str = "") -> dict[str, Any]:
+        return {"ok": False, "error": "Not yet"}
+
+    monkeypatch.setattr(seq_mod, "window_op", _never_focus)
+
+    def _interrupt_wait(_sec: float) -> dict[str, Any]:
+        return {"status": "interrupted_by_guidance", "pending_guidance": [{"path": "clip.mp3"}]}
+
+    monkeypatch.setattr(app.state, "interruptible_wait", _interrupt_wait)
+    res_int = json.loads(
+        execute_action_sequence(
+            app, [ActionStep(op="focus", title="Slow", timeout_sec=2.0)], default_delay_ms=0
+        ).content[0].text
+    )
+    assert res_int["ok"] is False
+    assert res_int["blocked"] is True
+    assert res_int["stop_reason"] == "user_interrupted_with_guidance"
+
+    # 4) Respects overall sequence timeout -> sequence_timeout.
+    monkeypatch.setattr(
+        app.state,
+        "interruptible_wait",
+        lambda sec: (time_mod.sleep(min(sec, 0.05)), {"status": "completed", "elapsed_sec": sec})[1],
+    )
+    res_to = json.loads(
+        execute_action_sequence(
+            app,
+            [ActionStep(op="focus", title="Never", timeout_sec=5.0)],
+            timeout_sec=0.15,
+            default_delay_ms=0,
+        ).content[0].text
+    )
+    assert res_to["ok"] is False
+    assert res_to["stop_reason"] == "sequence_timeout"
+
+    # 5) Single-shot when timeout_sec is omitted (no retries, no attempts field).
+    single_tries = {"n": 0}
+
+    def _fail_once(action: str, hwnd: int | None = None, title: str = "", process: str = "") -> dict[str, Any]:
+        single_tries["n"] += 1
+        return {"ok": False, "error": "Window not found"}
+
+    monkeypatch.setattr(seq_mod, "window_op", _fail_once)
+    res_single = json.loads(
+        execute_action_sequence(app, [ActionStep(op="focus", title="Missing")], default_delay_ms=0).content[0].text
+    )
+    assert res_single["ok"] is False
+    assert res_single["stop_reason"] == "step_error"
+    assert single_tries["n"] == 1
+    assert "attempts" not in res_single["results"][0]
+
+
+def test_window_state_ops_targets_fallback_and_guide_only(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    _patch_io(monkeypatch, calls)
+
+    # Explicit selector, fallback to active_hwnd from focus, and fallback to foreground hwnd.
+    monkeypatch.setattr(seq_mod, "get_foreground_hwnd", lambda: 9090)
+    res = json.loads(
+        execute_action_sequence(
+            app,
+            [
+                ActionStep(op="maximize", process="notepad.exe"),
+                ActionStep(op="focus", title="Firefox"),
+                ActionStep(op="minimize"),
+                ActionStep(op="restore", hwnd=5555),
+            ],
+            default_delay_ms=0,
+        ).content[0].text
+    )
+    assert res["ok"] is True
+    assert calls == [
+        ("focus", ("maximize", None, "", "notepad.exe")),
+        ("focus", ("focus", None, "Firefox", "")),
+        ("focus", ("minimize", 4242, "", "")),
+        ("focus", ("restore", 5555, "", "")),
+    ]
+
+    # Fallback to get_foreground_hwnd when no selector and no prior focus.
+    calls.clear()
+    res_fg = json.loads(
+        execute_action_sequence(app, [ActionStep(op="maximize")], default_delay_ms=0).content[0].text
+    )
+    assert res_fg["ok"] is True
+    assert calls == [("focus", ("maximize", 9090, "", ""))]
+
+    # Error when no selector, no active_hwnd, and foreground is 0.
+    monkeypatch.setattr(seq_mod, "get_foreground_hwnd", lambda: 0)
+    res_none = json.loads(
+        execute_action_sequence(app, [ActionStep(op="restore")], default_delay_ms=0).content[0].text
+    )
+    assert res_none["ok"] is False
+    assert res_none["stop_reason"] == "step_error"
+
+    # Guide-only mode blocks maximize/minimize/restore (mutating).
+    app.state.set_guide_only(True)
+    for op_name in ("maximize", "minimize", "restore"):
+        blocked = json.loads(
+            execute_action_sequence(
+                app, [ActionStep(op=op_name, title="Notes")], default_delay_ms=0  # type: ignore[arg-type]
+            ).content[0].text
+        )
+        assert blocked["blocked"] is True and blocked["reason"] == "guide_only_mode"
+
+
+def test_clipboard_get_op_validation_guide_only_pause_and_guidance(tmp_path: Path, monkeypatch: Any) -> None:
+    app = _make_app(tmp_path)
+    calls: list[tuple[str, Any]] = []
+    _patch_io(monkeypatch, calls)
+    monkeypatch.setattr(seq_mod, "get_foreground_hwnd", lambda: 1001)
+    monkeypatch.setattr(
+        seq_mod,
+        "get_clipboard_text",
+        lambda max_chars=20000: (
+            calls.append(("clipboard_get", max_chars)),
+            {"ok": True, "has_text": True, "text": "copied value"[:max_chars], "length": 12, "truncated": max_chars < 12},
+        )[1],
+    )
+
+    assert validate_steps([ActionStep(op="clipboard_get", max_chars=0)]) is not None
+
+    # Works in sequence after hotkey("ctrl+c").
+    res = json.loads(
+        execute_action_sequence(
+            app,
+            [ActionStep(op="hotkey", keys="ctrl+c"), ActionStep(op="clipboard_get", max_chars=6)],
+            default_delay_ms=0,
+        ).content[0].text
+    )
+    assert res["ok"] is True
+    assert res["results"][1]["text"] == "copied"
+    assert ("clipboard_get", 6) in calls
+
+    # Allowed in guide_only mode (non-mutating).
+    calls.clear()
+    app.state.set_guide_only(True)
+    go_res = json.loads(
+        execute_action_sequence(app, [ActionStep(op="clipboard_get")], default_delay_ms=0).content[0].text
+    )
+    assert go_res["ok"] is True
+    assert go_res["results"][0]["text"] == "copied value"
+    app.state.set_guide_only(False)
+
+    # Blocked when paused (F10).
+    calls.clear()
+    app.state.set_paused(True)
+    paused_res = json.loads(
+        execute_action_sequence(app, [ActionStep(op="clipboard_get")], default_delay_ms=0).content[0].text
+    )
+    assert paused_res["blocked"] is True and paused_res["reason"] == "paused_by_user_f10"
+    assert calls == []
+    app.state.set_paused(False)
+
+    # Blocked when unread guidance is pending.
+    clip_path = tmp_path / "recordings" / "g.mp3"
+    clip_path.write_bytes(b"mp3")
+    app.state.begin_recording("audio")
+    app.state.finish_recording(
+        GuidanceClip(
+            id="g1",
+            kind="audio",
+            path=str(clip_path),
+            duration_sec=1.0,
+            created_at=utc_now_iso(),
+        )
+    )
+    g_res = json.loads(
+        execute_action_sequence(app, [ActionStep(op="clipboard_get")], default_delay_ms=0).content[0].text
+    )
+    assert g_res["blocked"] is True
+    assert g_res["reason"] == "pending_guidance_must_be_read_first"
+    assert calls == []

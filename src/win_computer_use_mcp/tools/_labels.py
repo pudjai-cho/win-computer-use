@@ -96,6 +96,7 @@ _CLIPBOARD_LABELS: dict[str, str] = {
     "set": "Copying to clipboard",
     "clipboard_set": "Copying to clipboard",
     "get": "Reading clipboard",
+    "clipboard_get": "Reading clipboard",
 }
 
 _FKEY_RE = re.compile(r"^f([1-9]|1[0-9]|2[0-4])$", re.IGNORECASE)
@@ -295,15 +296,17 @@ def label_sequence_step(idx: int, total: int, step: Any) -> str:
     """Format a concise readable label for an `action_sequence` step."""
     op = str(getattr(step, "op", "") or "").strip().lower()
     prefix = f"{idx + 1}/{total} "
-    if op in ("click_ui", "click_text"):
+    if op == "open":
+        desc = label_open_target(str(getattr(step, "target", "") or ""))
+    elif op in ("click_ui", "click_text"):
         query = str(getattr(step, "query", "") or "")
         desc = f"Clicking {_quote_short(query)}" if query.strip() else "Clicking element"
     elif op in ("wait_for_ui", "wait_for_text"):
         query = str(getattr(step, "query", "") or "")
         desc = f"Waiting for {_quote_short(query)}" if query.strip() else "Waiting for element"
-    elif op == "focus":
+    elif op in ("focus", "maximize", "minimize", "restore"):
         desc = label_window_action(
-            "focus",
+            op,
             title=str(getattr(step, "title", "") or ""),
             process=str(getattr(step, "process", "") or ""),
             hwnd=getattr(step, "hwnd", None),
@@ -314,7 +317,7 @@ def label_sequence_step(idx: int, total: int, step: Any) -> str:
             keys=str(getattr(step, "keys", "") or ""),
             repeat=int(getattr(step, "repeat", 1) or 1),
         )
-    elif op in ("paste", "clipboard_set"):
+    elif op in ("paste", "clipboard_set", "clipboard_get"):
         desc = label_clipboard_action(op)
     elif op in _MOUSE_LABELS or op == "scroll":
         desc = label_mouse_action(

@@ -20,6 +20,7 @@ from ..app import (
 from ..media import grab_thumbnail, resolve_capture_rect
 from ..win32 import (
     SendInputError,
+    get_clipboard_text,
     get_cursor_pos,
     get_foreground_hwnd,
     get_root_window_at_point,
@@ -36,6 +37,7 @@ from ..win32 import (
     mouse_path,
     mouse_scroll,
     normalized_to_screen,
+    open_target,
     paste_text,
     resolve_monitor,
     set_clipboard_text,
@@ -66,7 +68,13 @@ from ._sequence_schema import (
     StepOp,
     validate_steps,
 )
-from ._sequence_targets import run_click_text, run_click_ui, run_wait_for_text, run_wait_for_ui
+from ._sequence_targets import (
+    run_click_text,
+    run_click_ui,
+    run_focus_step,
+    run_wait_for_text,
+    run_wait_for_ui,
+)
 
 __all__ = [
     "ActionStep",
@@ -84,6 +92,7 @@ __all__ = [
 _OP_DEFAULT_DELAY_MS: dict[str, int] = {
     "type": 50,
     "clipboard_set": 50,
+    "clipboard_get": 0,
     "move": 50,
     "move_path": 50,
     "press": 80,
@@ -347,10 +356,37 @@ def _run_step(
             if not res.get("ok"):
                 step_res["ok"] = False
                 return step_res, None, "step_error", None
+        elif step.op == "clipboard_get":
+            res = get_clipboard_text(max_chars=step.max_chars)
+            step_res.update(res)
+            if not res.get("ok"):
+                step_res["ok"] = False
+                return step_res, None, "step_error", None
+        elif step.op == "open":
+            res = open_target(target=step.target, args=step.args)
+            step_res.update(res)
+            if not res.get("ok"):
+                step_res["ok"] = False
+                return step_res, None, "step_error", None
+            return step_res, 0, None, None
         elif step.op == "focus":
+            return run_focus_step(
+                app,
+                step,
+                idx,
+                window_op_fn=window_op,
+                max_deadline=seq_deadline,
+            )
+        elif step.op in ("maximize", "minimize", "restore"):
+            has_explicit_target = bool(step.title or step.process or step.hwnd is not None)
+            target_hwnd = step.hwnd if has_explicit_target else (eff_hwnd or int(get_foreground_hwnd() or 0) or None)
+            if not has_explicit_target and target_hwnd is None:
+                step_res["ok"] = False
+                step_res["error"] = f"No target window available for {step.op}"
+                return step_res, None, "step_error", None
             res = window_op(
-                action="focus",
-                hwnd=step.hwnd,
+                action=step.op,
+                hwnd=target_hwnd,
                 title=step.title,
                 process=step.process,
             )
@@ -360,9 +396,6 @@ def _run_step(
                 if res.get("uipi_blocked"):
                     return step_res, None, "elevated_window_uipi", None
                 return step_res, None, "step_error", None
-            win_info = res.get("window")
-            if isinstance(win_info, dict) and win_info.get("hwnd"):
-                new_hwnd = int(win_info["hwnd"])
         elif step.op == "wait":
             req_sec = min(MAX_WAIT_STEP_SEC, max(0.0, float(step.seconds)))
             rem = max(0.0, seq_deadline - time.monotonic())
@@ -686,7 +719,10 @@ def execute_action_sequence(
                     return text_result(
                         _interrupt_payload(int_res, results=results, total=total, stopped_at=idx)
                     )
-                if new_hwnd is not None:
+                if new_hwnd == 0:
+                    active_hwnd = None
+                    expected_hwnd = 0
+                elif new_hwnd is not None:
                     active_hwnd = new_hwnd
                     expected_hwnd = new_hwnd
                 if step_stop is not None:
@@ -769,7 +805,18 @@ def register_sequence_tools(mcp: MCPServer) -> None:
     @mcp.tool(annotations=DESKTOP_MUTATING_ANNOTATIONS)
     def action_sequence(
         ctx: Context,
-        steps: list[ActionStep],
+        steps: Annotated[
+            list[ActionStep],
+            Field(
+                description=(
+                    "Ordered list of 1..15 flat `op` steps to run in one round-trip. "
+                    "Examples: "
+                    "[{'op':'open','target':'notepad.exe'},{'op':'focus','process':'notepad.exe','timeout_sec':5},{'op':'maximize'},{'op':'paste','text':'hi'}]; "
+                    "[{'op':'click','x':500,'y':80},{'op':'hotkey','keys':'ctrl+a'},{'op':'paste','text':'https://example.com'},{'op':'press','keys':'enter'},{'op':'wait_for_change'}]; "
+                    "[{'op':'hotkey','keys':'ctrl+c'},{'op':'clipboard_get'}]."
+                )
+            ),
+        ],
         default_delay_ms: int = 120,
         timeout_sec: Annotated[
             float,
@@ -783,11 +830,16 @@ def register_sequence_tools(mcp: MCPServer) -> None:
         monitor: str = "active",
         window_only: bool = False,
         hwnd: int | None = None,
-        screenshot_after: bool = False,
+        screenshot_after: Annotated[
+            bool,
+            Field(
+                description="Capture a settled screenshot after the final step to avoid a separate follow-up `screenshot` call."
+            ),
+        ] = False,
         after_delay_ms: int = 350,
         grid: bool = False,
     ) -> CallToolResult:
-        """Run a short deterministic batch (1..15 steps) with a flat `op` schema, overall `timeout_sec` deadline, curved `drag_path`/`move_path` (`spline`, `polyline`, `bezier`, `arc`), guarded `click_ui` and `click_text` (exact, single-match, focus+occlusion+UIPI+post-scan checks), read-only `wait_for_ui`/`wait_for_text`, per-step F8/F9/F10/Shift+F10/guide-only/UIPI guards, op-aware delays, and smart-settle `screenshot_after`."""
+        """PREFERRED default for any 2..15 consecutive desktop actions — batch deterministic UI flows into ONE call (with `screenshot_after=True`) instead of chaining separate mouse/keyboard/window/open/clipboard/wait calls to cut latency and token usage. Supports `open`, `focus` (optional polling `timeout_sec`), `maximize`/`minimize`/`restore`, mouse/curved `drag_path`/`move_path`, guarded `click_ui`/`click_text`, `type`/`press`/`hotkey`/`paste`/`clipboard_set`/`clipboard_get`, and `wait`/`wait_for_change`/`wait_for_ui`/`wait_for_text` with per-step F8/F9/F10/Shift+F10/guide-only/UIPI guards, op-aware delays, and smart-settle `screenshot_after`. Never bury destructive commits (Delete/Send/Pay/Confirm/Uninstall/UAC) inside a blind sequence."""
         app = get_app(ctx)
         return execute_action_sequence(
             app,

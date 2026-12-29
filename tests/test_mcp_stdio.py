@@ -39,7 +39,9 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
         stdio_client(server_params) as (read_stream, write_stream),
         ClientSession(read_stream, write_stream) as session,
     ):
-        await session.initialize()
+        init_res = await session.initialize()
+        assert init_res.instructions
+        assert "action_sequence" in init_res.instructions
         listed = await session.list_tools()
         names = {t.name for t in listed.tools}
         expected = {
@@ -83,6 +85,12 @@ async def test_mcp_stdio_handshake_and_all_tools(tmp_path: Path) -> None:
         assert "grid" in by_name["window_action"].input_schema["properties"]
         seq_props = by_name["action_sequence"].input_schema["properties"]
         assert "timeout_sec" in seq_props
+        assert "description" in seq_props["steps"]
+        step_op_enum = set(
+            by_name["action_sequence"].input_schema["$defs"]["ActionStep"]["properties"]["op"]["enum"]
+        )
+        for new_op in ("open", "maximize", "minimize", "restore", "clipboard_get"):
+            assert new_op in step_op_enum
 
         status_res = await session.call_tool("get_status", {})
         assert not status_res.is_error

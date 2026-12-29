@@ -14,7 +14,9 @@ DEFAULT_SEQUENCE_TIMEOUT_SEC = 30.0
 MIN_SEQUENCE_TIMEOUT_SEC = 0.1
 MAX_SEQUENCE_TIMEOUT_SEC = 120.0
 MAX_WAIT_STEP_SEC = 30.0
-NON_MUTATING_OPS = frozenset({"focus", "wait", "wait_for_change", "wait_for_ui", "wait_for_text"})
+NON_MUTATING_OPS = frozenset(
+    {"focus", "clipboard_get", "wait", "wait_for_change", "wait_for_ui", "wait_for_text"}
+)
 WAIT_OPS = frozenset({"wait", "wait_for_change", "wait_for_ui", "wait_for_text"})
 REQUIRE_CHANGE_DEFAULT_OPS = frozenset({"wait_for_change", "wait_for_ui", "wait_for_text"})
 MOUSE_OPS = frozenset(
@@ -38,7 +40,12 @@ StepOp = Literal[
     "hotkey",
     "paste",
     "clipboard_set",
+    "clipboard_get",
+    "open",
     "focus",
+    "maximize",
+    "minimize",
+    "restore",
     "wait",
     "wait_for_change",
     "wait_for_ui",
@@ -74,38 +81,44 @@ class ActionStep(BaseModel):
     start_angle: float = Field(default=0.0, description="Arc start angle in degrees (0=right, 90=down).")
     end_angle: float = Field(default=360.0, description="Arc end angle in degrees (positive sweep is clockwise).")
     steps: int | None = Field(default=None, description="Optional sample count (>=2) along the curve; auto-scaled when omitted.")
-    scroll_delta: int = 0
-    scroll_x: int = 0
-    modifiers: list[str] | None = None
+    scroll_delta: int = Field(default=0, description="Vertical scroll ticks (negative=down, positive=up) for op='scroll'.")
+    scroll_x: int = Field(default=0, description="Horizontal scroll ticks (negative=left, positive=right) for op='scroll'.")
+    modifiers: list[str] | None = Field(default=None, description="Optional modifier keys held during mouse ops (e.g. ['ctrl'], ['shift']).")
     duration_ms: int | None = Field(default=None, description="Stroke duration in ms (defaults: 180 drag, 400 drag_path/move_path).")
     # UIA / OCR target fields
     query: str = Field(default="", description="Text or control name query for click_ui, click_text, wait_for_ui, or wait_for_text.")
-    control_type: str = ""
-    exact: bool | None = None
+    control_type: str = Field(default="", description="Optional UIA control type filter (e.g. 'Button', 'Edit') for click_ui/wait_for_ui.")
+    exact: bool | None = Field(default=None, description="Exact match override (defaults true for click_ui/click_text, false for wait_for_ui/wait_for_text).")
     button: Literal["left", "right", "middle"] = Field(default="left", description="Mouse button for drag, drag_path, click_ui, or click_text.")
-    clicks: int = 1
-    # Keyboard / clipboard fields
-    text: str = ""
-    keys: str = ""
-    repeat: int = 1
-    # Window focus fields
-    title: str = ""
-    process: str = ""
-    hwnd: int | None = None
+    clicks: int = Field(default=1, description="Click count (1 or 2) for click_ui or click_text.")
+    # Keyboard / clipboard / launcher fields
+    text: str = Field(default="", description="Text for op='type', 'paste' (omit to send Ctrl+V), or 'clipboard_set'.")
+    keys: str = Field(default="", description="Key name for op='press' or chord (e.g. 'ctrl+l', 'ctrl+c') for op='hotkey'.")
+    repeat: int = Field(default=1, description="Repeat count (1..50) for op='press'.")
+    max_chars: int = Field(default=20000, description="Max characters to read for op='clipboard_get' (default 20000).")
+    target: str = Field(default="", description="App, file, folder, or URL to launch for op='open'.")
+    args: str = Field(default="", description="Optional arguments string for op='open'.")
+    # Window focus / manage fields
+    title: str = Field(default="", description="Window title substring for focus/maximize/minimize/restore.")
+    process: str = Field(default="", description="Process name (e.g. 'chrome.exe') for focus/maximize/minimize/restore.")
+    hwnd: int | None = Field(default=None, description="Explicit window handle for focus/maximize/minimize/restore or scoped capture/UIA/OCR.")
     # Timing & visual assertion fields
-    seconds: float = 0.5
-    timeout_sec: float | None = None
+    seconds: float = Field(default=0.5, description="Fixed delay duration in seconds for op='wait' (0..30s).")
+    timeout_sec: float | None = Field(
+        default=None,
+        description="Per-step timeout for wait_for_change/wait_for_ui/wait_for_text, or optional polling timeout for op='focus' (e.g. right after op='open').",
+    )
     threshold: float = 0.005
     settle_ms: int = 250
     region: list[float] | None = None
-    window_only: bool | None = None
+    window_only: bool | None = Field(default=None, description="Scope OCR/change checks to the active/target window when true.")
     monitor: str | None = Field(default=None, description="Monitor selector ('active', 'primary', 'all', or '1'/'2'/...).")
     end_monitor: str | None = Field(default=None, description="Optional target monitor selector for cross-monitor drag.")
     require_change: bool | None = Field(
         default=None,
         description="Abort sequence if screen does not change (defaults true on wait_for_change/wait_for_ui/wait_for_text).",
     )
-    delay_after_ms: int | None = None
+    delay_after_ms: int | None = Field(default=None, description="Optional pause in ms after this step (overrides op-aware default).")
 
     def to_path_spec(self) -> PathSpec:
         """Build a grouped `PathSpec` for `_mouse_exec` helpers."""
@@ -162,6 +175,12 @@ def validate_steps(steps: list[ActionStep]) -> str | None:
         elif step.op == "type":
             if not step.text:
                 return f"step {idx} (type): text is required"
+        elif step.op == "open":
+            if not step.target.strip():
+                return f"step {idx} (open): target is required"
+        elif step.op == "clipboard_get":
+            if int(step.max_chars) < 1:
+                return f"step {idx} (clipboard_get): max_chars must be >= 1"
         elif step.op == "wait":
             if not math.isfinite(float(step.seconds)) or float(step.seconds) < 0:
                 return f"step {idx} (wait): seconds must be a finite non-negative number"

@@ -42,7 +42,7 @@ While active, the click-through screen border + two-part top-center pill (**bold
 | `open_target` | Launch apps, folders, files, or URLs directly via ShellExecute |
 | `inspect_ui` | Wrapper-aware deep Windows UI Automation (`0..1000` boxes, `query` filter, balanced `Document`/chrome BFS, `uia_sparse` & 0-match OCR hints) |
 | `wait_for_change` | Poll for visual screen/window/region change and settle before returning; wakes immediately on pause, stop, or guidance |
-| `action_sequence` | Run a short deterministic batch (1..15 steps, flat `op` schema, overall `timeout_sec` deadline, including curved `drag_path`/`move_path` and guarded `click_ui`/`click_text`) with per-step F8/F9/F10/Shift+F10/guide-only/UIPI guards, fail-fast stop on error/`no_change` (`require_change` defaults true on `wait_for_change`/`wait_for_ui`/`wait_for_text`, false on input ops), and optional final `screenshot_after` |
+| `action_sequence` | Preferred batch tool (1..15 steps, flat `op` schema, overall `timeout_sec` deadline): supports `open`, `focus` (optional polling `timeout_sec`), `maximize`/`minimize`/`restore`, mouse/curved `drag_path`/`move_path`, guarded `click_ui`/`click_text`, `type`/`press`/`hotkey`/`paste`/`clipboard_set`/`clipboard_get`, and `wait`/`wait_for_change`/`wait_for_ui`/`wait_for_text` with per-step F8/F9/F10/Shift+F10/guide-only/UIPI guards, fail-fast stop on error/`no_change` (`require_change` defaults true on `wait_for_change`/`wait_for_ui`/`wait_for_text`, false on input ops), and optional final `screenshot_after` |
 
 ### Session & Steering (`tools/session.py`, 12 tools)
 | Tool | Purpose |

@@ -88,3 +88,8 @@ def test_label_sequence_step_readable_and_private() -> None:
         label_sequence_step(0, 1, ActionStep(op="drag_path", curve="polyline", points=[[0, 0], [10, 10]]))
         == "1/1 Drawing path"
     )
+    assert label_sequence_step(0, 3, ActionStep(op="open", target="notepad.exe")) == "1/3 Opening Notepad"
+    assert label_sequence_step(1, 3, ActionStep(op="maximize", process="notepad.exe")) == "2/3 Maximizing Notepad"
+    assert label_sequence_step(1, 3, ActionStep(op="minimize")) == "2/3 Minimizing window"
+    assert label_sequence_step(1, 3, ActionStep(op="restore", title="Notes")) == "2/3 Restoring Notes"
+    assert label_sequence_step(2, 3, ActionStep(op="clipboard_get")) == "3/3 Reading clipboard"
