@@ -7,6 +7,10 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+# Flip to True to re-enable the Ctrl+Shift+F9 screen-share overlay toggle
+# hotkey and its status pill hint.
+SHARE_HOTKEY_ENABLED_DEFAULT: bool = False
+
 
 def _parse_bool(value: str | None, default: bool) -> bool:
     if value is None or value == "":
@@ -88,6 +92,7 @@ class ComputerUseConfig:
     key_mute: str = "shift+f8"
     key_history: str = "shift+f9"
     key_share: str = "ctrl+shift+f9"
+    enable_share_hotkey: bool = SHARE_HOTKEY_ENABLED_DEFAULT
     recording_mode: str = "toggle"
     auto_delete_after_read: bool = True
     auto_delete_grace_sec: float = 10.0
@@ -174,6 +179,10 @@ class ComputerUseConfig:
             key_mute=(os.environ.get("WIN_COMPUTER_USE_KEY_MUTE") or "shift+f8").strip().lower(),
             key_history=(os.environ.get("WIN_COMPUTER_USE_KEY_HISTORY") or "shift+f9").strip().lower(),
             key_share=(os.environ.get("WIN_COMPUTER_USE_KEY_SHARE") or "ctrl+shift+f9").strip().lower(),
+            enable_share_hotkey=_parse_bool(
+                os.environ.get("WIN_COMPUTER_USE_ENABLE_SHARE_HOTKEY"),
+                SHARE_HOTKEY_ENABLED_DEFAULT,
+            ),
             recording_mode=recording_mode,
             auto_delete_after_read=_parse_bool(
                 os.environ.get("WIN_COMPUTER_USE_AUTO_DELETE_AFTER_READ"), True

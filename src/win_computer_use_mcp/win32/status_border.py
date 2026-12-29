@@ -629,6 +629,7 @@ class StatusBorderOverlay:
             key_mute=self.config.key_mute,
             key_history=self.config.key_history,
             key_share=self.config.key_share,
+            show_share_hint=self.config.enable_share_hotkey,
         )
 
     def start(self) -> bool:

@@ -136,11 +136,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[FAIL] FFmpeg not usable at {cfg.ffmpeg_path}")
             return 1
         print(f"[OK] FFmpeg: {(ver.stdout or '').splitlines()[0] if ver.stdout else 'unknown'}")
+        share_part = f"share={cfg.key_share.upper()}, " if cfg.enable_share_hotkey else ""
         print(
             f"[OK] Hotkeys ({cfg.recording_mode}): audio={cfg.key_audio.upper()}, "
             f"video={cfg.key_video.upper()}, pause={cfg.key_pause.upper()}, "
             f"mute={cfg.key_mute.upper()}, history={cfg.key_history.upper()}, "
-            f"share={cfg.key_share.upper()}, "
+            f"{share_part}"
             f"stop={cfg.key_stop.upper()}, exit={cfg.key_exit.upper()}"
         )
 

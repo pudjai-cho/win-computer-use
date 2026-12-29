@@ -73,6 +73,7 @@ def resolve_border_appearance(
     key_mute: str = "Shift+F8",
     key_history: str = "Shift+F9",
     key_share: str = "Ctrl+Shift+F9",
+    show_share_hint: bool = False,
 ) -> BorderAppearance:
     """Map current visual status to screen border color, thickness, two-part pill, and mic meter."""
     mode = str(visual_status.get("mode") or "ready")
@@ -107,10 +108,14 @@ def resolve_border_appearance(
     ke = _format_hotkey_label(key_exit)
     mute_hint = f"{km} Unmute" if tts_muted else f"{km} Mute"
     hist_hint = f"{kh} Hide Log" if tts_history_visible else f"{kh} Log"
-    share_hint = f"{ksh} Share" if overlay_local_only else f"{ksh} Hide"
-    all_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {mute_hint} · {hist_hint} · {share_hint} · {ks} Stop · {ke} Exit"
-    paused_hints = f"{kp} Resume · {ka} Audio · {kv} Screen · {mute_hint} · {hist_hint} · {share_hint} · {ks} Stop · {ke} Exit"
-    queued_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {mute_hint} · {hist_hint} · {share_hint} · {ks} Cancel · {ke} Exit"
+    share_part = (
+        (f" · {ksh} Share" if overlay_local_only else f" · {ksh} Hide")
+        if (show_share_hint and ksh)
+        else ""
+    )
+    all_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {mute_hint} · {hist_hint}{share_part} · {ks} Stop · {ke} Exit"
+    paused_hints = f"{kp} Resume · {ka} Audio · {kv} Screen · {mute_hint} · {hist_hint}{share_part} · {ks} Stop · {ke} Exit"
+    queued_hints = f"{ka} Audio · {kv} Screen · {kp} Pause · {mute_hint} · {hist_hint}{share_part} · {ks} Cancel · {ke} Exit"
 
     def _build(
         resolved_mode: str,

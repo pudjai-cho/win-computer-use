@@ -42,16 +42,16 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     assert ready.color_hex == "#22C55E"
     assert ready.badge_bg_hex == "#15803D"
     assert ready.badge == "READY"
-    assert ready.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Ctrl+Shift+F9 Hide · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
-    assert ready.label == "READY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Ctrl+Shift+F9 Hide · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert ready.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert ready.label == "READY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     assert ready.mic_level is None and ready.mic_peak is None and ready.mic_no_signal is False
 
     guide = resolve_border_appearance({"mode": "ready", "guide_only": True})
     assert guide.color_hex == "#14B8A6"
     assert guide.badge_bg_hex == "#0F766E"
     assert guide.badge == "READY · GUIDE ONLY"
-    assert guide.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Ctrl+Shift+F9 Hide · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
-    assert guide.label == "READY · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Ctrl+Shift+F9 Hide · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert guide.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert guide.label == "READY · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
 
     listening = resolve_border_appearance(
         {"mode": "listening"},
@@ -66,10 +66,27 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     )
     assert listening.color_hex == "#10B981" and listening.badge_bg_hex == "#047857"
     assert listening.badge == "LISTENING"
-    assert listening.hints == "F6 Audio · F7 Screen · F11 Pause · Shift+F6 Mute · Shift+F7 Log · Ctrl+Shift+F7 Hide · Ctrl+Alt+F12 Stop · Ctrl+Alt+Q Exit"
+    assert listening.hints == "F6 Audio · F7 Screen · F11 Pause · Shift+F6 Mute · Shift+F7 Log · Ctrl+Alt+F12 Stop · Ctrl+Alt+Q Exit"
     assert (
         listening.label
-        == "LISTENING · F6 Audio · F7 Screen · F11 Pause · Shift+F6 Mute · Shift+F7 Log · Ctrl+Shift+F7 Hide · Ctrl+Alt+F12 Stop · Ctrl+Alt+Q Exit"
+        == "LISTENING · F6 Audio · F7 Screen · F11 Pause · Shift+F6 Mute · Shift+F7 Log · Ctrl+Alt+F12 Stop · Ctrl+Alt+Q Exit"
+    )
+
+    listening_share_hint = resolve_border_appearance(
+        {"mode": "listening"},
+        key_audio="f6",
+        key_video="f7",
+        key_pause="f11",
+        key_stop="ctrl+alt+f12",
+        key_exit="ctrl+alt+q",
+        key_mute="shift+f6",
+        key_history="shift+f7",
+        key_share="ctrl+shift+f7",
+        show_share_hint=True,
+    )
+    assert (
+        listening_share_hint.hints
+        == "F6 Audio · F7 Screen · F11 Pause · Shift+F6 Mute · Shift+F7 Log · Ctrl+Shift+F7 Hide · Ctrl+Alt+F12 Stop · Ctrl+Alt+Q Exit"
     )
 
     listening_guide = resolve_border_appearance({"mode": "listening", "guide_only": True})
@@ -77,29 +94,29 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     assert listening_guide.badge == "LISTENING · GUIDE ONLY"
     assert (
         listening_guide.label
-        == "LISTENING · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Ctrl+Shift+F9 Hide · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        == "LISTENING · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     stopped = resolve_border_appearance({"mode": "stopped"})
     assert stopped.color_hex == "#22C55E" and stopped.badge_bg_hex == "#15803D"
     assert stopped.badge == "STOPPED"
-    assert stopped.label == "STOPPED · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Ctrl+Shift+F9 Hide · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert stopped.label == "STOPPED · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
 
     stopped_guide = resolve_border_appearance({"mode": "stopped", "guide_only": True})
     assert stopped_guide.color_hex == "#14B8A6" and stopped_guide.badge_bg_hex == "#0F766E"
     assert stopped_guide.badge == "STOPPED · GUIDE ONLY"
     assert (
         stopped_guide.label
-        == "STOPPED · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Ctrl+Shift+F9 Hide · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        == "STOPPED · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working = resolve_border_appearance({"mode": "working", "detail": "click"})
     assert working.color_hex == "#F97316" and working.badge_bg_hex == "#C2410C"
     assert working.badge == "WORKING · click"
-    assert working.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Ctrl+Shift+F9 Hide · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert working.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     assert (
         working.label
-        == "WORKING · click · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Ctrl+Shift+F9 Hide · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        == "WORKING · click · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working_guide = resolve_border_appearance({"mode": "working", "guide_only": True})
@@ -107,7 +124,7 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     assert working_guide.badge == "WORKING · GUIDE ONLY"
     assert (
         working_guide.label
-        == "WORKING · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Ctrl+Shift+F9 Hide · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        == "WORKING · GUIDE ONLY · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working_guide_detail = resolve_border_appearance(
@@ -117,7 +134,7 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     assert working_guide_detail.badge == "WORKING · GUIDE ONLY · ocr"
     assert (
         working_guide_detail.label
-        == "WORKING · GUIDE ONLY · ocr · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Ctrl+Shift+F9 Hide · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        == "WORKING · GUIDE ONLY · ocr · F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     working_long = resolve_border_appearance(
@@ -125,7 +142,7 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     )
     assert len(working_long.badge) == 52
     assert working_long.badge.endswith("...")
-    assert working_long.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Ctrl+Shift+F9 Hide · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+    assert working_long.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
 
     thinking = resolve_border_appearance({"mode": "working", "thinking": True})
     assert thinking.color_hex == "#F97316" and thinking.badge == "THINKING"
@@ -196,7 +213,7 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
     queued_one = resolve_border_appearance({"mode": "steering_queued", "pending_count": 1})
     assert queued_one.color_hex == "#8B5CF6" and queued_one.badge_bg_hex == "#6D28D9"
     assert queued_one.badge == "STEERING QUEUED"
-    assert queued_one.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Ctrl+Shift+F9 Hide · Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
+    assert queued_one.hints == "F8 Audio · F9 Screen · F10 Pause · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Cancel · Ctrl+Shift+F10 Exit"
 
     queued_multi_guide = resolve_border_appearance(
         {"mode": "steering_queued", "pending_count": 3, "guide_only": True}
@@ -261,17 +278,17 @@ def test_border_appearance_colors_mic_meter_and_guide_only() -> None:
         key_share="ctrl+shift+f7",
     )
     assert paused_custom.badge == "PAUSED"
-    assert paused_custom.hints == "F12 Resume · F6 Audio · F7 Screen · Shift+F6 Mute · Shift+F7 Log · Ctrl+Shift+F7 Hide · Ctrl+F12 Stop · Ctrl+Alt+F12 Exit"
+    assert paused_custom.hints == "F12 Resume · F6 Audio · F7 Screen · Shift+F6 Mute · Shift+F7 Log · Ctrl+F12 Stop · Ctrl+Alt+F12 Exit"
     assert (
         paused_custom.label
-        == "PAUSED · F12 Resume · F6 Audio · F7 Screen · Shift+F6 Mute · Shift+F7 Log · Ctrl+Shift+F7 Hide · Ctrl+F12 Stop · Ctrl+Alt+F12 Exit"
+        == "PAUSED · F12 Resume · F6 Audio · F7 Screen · Shift+F6 Mute · Shift+F7 Log · Ctrl+F12 Stop · Ctrl+Alt+F12 Exit"
     )
     paused_default = resolve_border_appearance({"mode": "paused"})
     assert paused_default.color_hex == "#EF4444" and paused_default.badge_bg_hex == "#B91C1C"
     assert paused_default.badge == "PAUSED"
     assert (
         paused_default.label
-        == "PAUSED · F10 Resume · F8 Audio · F9 Screen · Shift+F8 Mute · Shift+F9 Log · Ctrl+Shift+F9 Hide · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
+        == "PAUSED · F10 Resume · F8 Audio · F9 Screen · Shift+F8 Mute · Shift+F9 Log · Shift+F10 Stop · Ctrl+Shift+F10 Exit"
     )
 
     paused_q1 = resolve_border_appearance({"mode": "paused", "pending_count": 1})
@@ -299,7 +316,12 @@ def test_status_border_overlay_forwards_key_stop_and_key_exit() -> None:
     assert "Ctrl+Alt+Q" in app.label
     assert "Shift+F6 Mute" in app.label
     assert "Shift+F7 Log" in app.label
-    assert "Ctrl+Shift+F7 Hide" in app.label
+    assert "Ctrl+Shift+F7 Hide" not in app.label
+
+    cfg_share_on = dataclasses.replace(cfg, enable_share_hotkey=True)
+    border_share_on = StatusBorderOverlay(state=state, config=cfg_share_on)
+    app_enabled = border_share_on.current_appearance()
+    assert "Ctrl+Shift+F7 Hide" in app_enabled.label
 
 
 def test_compute_meter_bar_layout_zones_and_peak() -> None:
@@ -816,8 +838,14 @@ def test_border_local_only_badge_hint_and_state_persistence() -> None:
 
     local_ready = resolve_border_appearance({"mode": "ready", "overlay_exclude_capture": True})
     assert local_ready.badge == "READY · LOCAL ONLY"
-    assert "Ctrl+Shift+F9 Share" in local_ready.hints
+    assert "Ctrl+Shift+F9 Share" not in local_ready.hints
     assert local_ready.overlay_local_only is True
+
+    local_ready_with_hint = resolve_border_appearance(
+        {"mode": "ready", "overlay_exclude_capture": True},
+        show_share_hint=True,
+    )
+    assert "Ctrl+Shift+F9 Share" in local_ready_with_hint.hints
 
     local_working = resolve_border_appearance(
         {"mode": "working", "guide_only": True, "tts_muted": True, "overlay_exclude_capture": True, "detail": "click"}

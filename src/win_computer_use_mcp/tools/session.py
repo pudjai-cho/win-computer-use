@@ -58,7 +58,7 @@ def register_session_tools(mcp: MCPServer) -> None:
         guide_only: bool = False,
         task: str = "",
     ) -> str:
-        """Start a live session (show border overlay and enable F8/F9/F10/Shift+F8/Shift+F9/Ctrl+Shift+F9/Shift+F10/Ctrl+Shift+F10). Pass `guide_only=True` to block mutating actions or `task` to pin a persistent status label (e.g. 'Opening Firefox')."""
+        """Start a live session (show border overlay and enable F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10). Pass `guide_only=True` to block mutating actions or `task` to pin a persistent status label (e.g. 'Opening Firefox')."""
         app = get_app(ctx)
         newly_started = ensure_session_active(
             app,
@@ -88,7 +88,7 @@ def register_session_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(annotations=SESSION_CONTROL_ANNOTATIONS)
     def stop_session(ctx: Context) -> str:
-        """End the live session: hide border overlay and highlights, release F8/F9/F10/Shift+F8/Shift+F9/Ctrl+Shift+F9/Shift+F10/Ctrl+Shift+F10, and clean read clips."""
+        """End the live session: hide border overlay and highlights, release F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10, and clean read clips."""
         app = get_app(ctx)
         result = stop_session_ctrl(app, cleanup_clips=True)
         return json_response(result)
@@ -239,6 +239,19 @@ def register_session_tools(mcp: MCPServer) -> None:
         ke = app.config.key_exit.upper()
         is_toggle = app.config.recording_mode == "toggle"
         rec_verb = "tap to start/stop recording" if is_toggle else "hold to record"
+        bindings: dict[str, str] = {
+            ka: f"{rec_verb} audio (.mp3) anytime during an active session (including working or paused)",
+            kv: f"{rec_verb} screen + cursor + audio (.mp4) anytime during an active session (including working or paused)",
+            kp: "tap to pause / resume agent input",
+            km: "tap to mute / unmute TTS audio (keeps subtitles visible)",
+            kh: "tap to toggle on-screen TTS speech history overlay",
+        }
+        if app.config.enable_share_hotkey:
+            bindings[ksh] = (
+                "tap to toggle overlays between screen-share visible (AI-shielded) and local-only hidden"
+            )
+        bindings[ks] = "tap to cancel current task and wait for new recording"
+        bindings[ke] = "tap to end the session completely (hide border, release hotkeys, stop agent)"
         payload: dict[str, Any] = {
             "ok": True,
             "session_active": app.state.session_active,
@@ -264,16 +277,7 @@ def register_session_tools(mcp: MCPServer) -> None:
                 "running": app.hotkeys.is_running,
                 "error": app.hotkeys.startup_error,
                 "recording_mode": app.config.recording_mode,
-                "bindings": {
-                    ka: f"{rec_verb} audio (.mp3) anytime during an active session (including working or paused)",
-                    kv: f"{rec_verb} screen + cursor + audio (.mp4) anytime during an active session (including working or paused)",
-                    kp: "tap to pause / resume agent input",
-                    km: "tap to mute / unmute TTS audio (keeps subtitles visible)",
-                    kh: "tap to toggle on-screen TTS speech history overlay",
-                    ksh: "tap to toggle overlays between screen-share visible (AI-shielded) and local-only hidden",
-                    ks: "tap to cancel current task and wait for new recording",
-                    ke: "tap to end the session completely (hide border, release hotkeys, stop agent)",
-                },
+                "bindings": bindings,
             },
             "monitor_mode": app.config.monitor_mode,
             "monitors": list_monitors(),

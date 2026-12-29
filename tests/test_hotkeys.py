@@ -6,7 +6,12 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from win_computer_use_mcp.config import ComputerUseConfig
-from win_computer_use_mcp.media.hotkeys import HotkeyManager, HotkeySpec, parse_hotkey_spec
+from win_computer_use_mcp.media.hotkeys import (
+    WM_KEYDOWN,
+    HotkeyManager,
+    HotkeySpec,
+    parse_hotkey_spec,
+)
 from win_computer_use_mcp.state import GuidanceClip, SessionState
 
 
@@ -22,6 +27,7 @@ def _make_manager(
     key_mute: str = "shift+f8",
     key_history: str = "shift+f9",
     key_share: str = "ctrl+shift+f9",
+    enable_share_hotkey: bool = False,
     on_stop=None,
     on_exit=None,
     on_record_start=None,
@@ -44,6 +50,7 @@ def _make_manager(
         key_mute=key_mute,
         key_history=key_history,
         key_share=key_share,
+        enable_share_hotkey=enable_share_hotkey,
         recording_mode=recording_mode,
     )
     state = SessionState()
@@ -83,7 +90,12 @@ def test_match_binding_disambiguates_modifiers_and_custom_stop(tmp_path: Path) -
     assert mgr._match_binding(0x77, frozenset({"ctrl"})) is None
     assert mgr._match_binding(0x78, frozenset()) == "video"
     assert mgr._match_binding(0x78, frozenset({"shift"})) == "history"
-    assert mgr._match_binding(0x78, frozenset({"ctrl", "shift"})) == "share"
+    assert mgr._match_binding(0x78, frozenset({"ctrl", "shift"})) is None
+
+    mgr_share_on, _rec_share, _state_share = _make_manager(
+        tmp_path, enable_share_hotkey=True
+    )
+    assert mgr_share_on._match_binding(0x78, frozenset({"ctrl", "shift"})) == "share"
 
     mgr_f12, _rec2, _state2 = _make_manager(
         tmp_path, key_stop="f12", key_mute="f7", key_history="shift+f7"
@@ -384,9 +396,28 @@ def test_mute_and_history_hotkeys_toggle_state_and_callback(tmp_path: Path) -> N
 
 
 def test_share_hotkey_toggles_state_and_callback(tmp_path: Path) -> None:
+    disabled_calls: list[bool] = []
+    mgr_disabled, rec_disabled, st_disabled = _make_manager(
+        tmp_path,
+        on_share_toggle=lambda local_only: disabled_calls.append(local_only),
+    )
+
+    assert mgr_disabled.should_intercept_action("share") is False
+    assert (
+        mgr_disabled._handle_hook_key(
+            WM_KEYDOWN, 0x78, 0, lambda: frozenset({"ctrl", "shift"})
+        )
+        is False
+    )
+    mgr_disabled._handle_command("down", "share")
+    assert st_disabled.overlay_exclude_capture is False
+    assert disabled_calls == []
+    rec_disabled.start.assert_not_called()
+
     share_calls: list[bool] = []
     mgr, recorder, state = _make_manager(
         tmp_path,
+        enable_share_hotkey=True,
         on_share_toggle=lambda local_only: share_calls.append(local_only),
     )
 

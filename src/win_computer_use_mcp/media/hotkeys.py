@@ -1,4 +1,4 @@
-"""Configurable Win32 WH_KEYBOARD_LL global hotkey daemon (F8/F9/F10/Shift+F8/Shift+F9/Ctrl+Shift+F9/Shift+F10/Ctrl+Shift+F10)."""
+"""Configurable Win32 WH_KEYBOARD_LL global hotkey daemon (F8/F9/F10/Shift+F8/Shift+F9/Shift+F10/Ctrl+Shift+F10, plus optional Ctrl+Shift+F9 disabled by default)."""
 
 from __future__ import annotations
 
@@ -167,17 +167,19 @@ class HotkeyManager:
         self.vk_share = self.spec_share.vk
 
         # Sort most-specific modifier combos first so Ctrl+Shift+F9/F10 > Shift+F9/F10 > F9/F10.
+        bindings: list[tuple[str, HotkeySpec]] = [
+            ("audio", self.spec_audio),
+            ("video", self.spec_video),
+            ("pause", self.spec_pause),
+            ("stop", self.spec_stop),
+            ("exit", self.spec_exit),
+            ("mute", self.spec_mute),
+            ("history", self.spec_history),
+        ]
+        if config.enable_share_hotkey:
+            bindings.append(("share", self.spec_share))
         self._bindings: list[tuple[str, HotkeySpec]] = sorted(
-            [
-                ("audio", self.spec_audio),
-                ("video", self.spec_video),
-                ("pause", self.spec_pause),
-                ("stop", self.spec_stop),
-                ("exit", self.spec_exit),
-                ("mute", self.spec_mute),
-                ("history", self.spec_history),
-                ("share", self.spec_share),
-            ],
+            bindings,
             key=lambda item: len(item[1].modifiers),
             reverse=True,
         )
@@ -205,6 +207,8 @@ class HotkeyManager:
         """Return True when a hotkey action should be intercepted instead of passed through."""
         if action in ("audio", "video"):
             return self.state.can_record_guidance()
+        if action == "share":
+            return bool(self.config.enable_share_hotkey)
         return True
 
     @property
@@ -327,6 +331,8 @@ class HotkeyManager:
                 self.config.key_history.upper(),
             )
         elif action == "share" and event == "down":
+            if not self.config.enable_share_hotkey:
+                return
             local_only = self.state.toggle_overlay_exclude_capture()
             if self._on_share_toggle is not None:
                 try:
@@ -452,17 +458,25 @@ class HotkeyManager:
             self._hook_thread_id = 0
             self._ready.set()
             return
+        hotkey_desc = [
+            f"{self.config.key_audio.upper()}=audio",
+            f"{self.config.key_video.upper()}=video+audio",
+            f"{self.config.key_pause.upper()}=pause/resume",
+            f"{self.config.key_mute.upper()}=mute_tts",
+            f"{self.config.key_history.upper()}=tts_history",
+        ]
+        if self.config.enable_share_hotkey:
+            hotkey_desc.append(f"{self.config.key_share.upper()}=overlay_share")
+        hotkey_desc.extend(
+            [
+                f"{self.config.key_stop.upper()}=stop/cancel",
+                f"{self.config.key_exit.upper()}=exit",
+            ]
+        )
         logger.info(
-            "Global hotkeys registered (%s mode): %s=audio, %s=video+audio, %s=pause/resume, %s=mute_tts, %s=tts_history, %s=overlay_share, %s=stop/cancel, %s=exit",
+            "Global hotkeys registered (%s mode): %s",
             self.config.recording_mode,
-            self.config.key_audio.upper(),
-            self.config.key_video.upper(),
-            self.config.key_pause.upper(),
-            self.config.key_mute.upper(),
-            self.config.key_history.upper(),
-            self.config.key_share.upper(),
-            self.config.key_stop.upper(),
-            self.config.key_exit.upper(),
+            ", ".join(hotkey_desc),
         )
         self._ready.set()
         try:
