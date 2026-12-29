@@ -7,6 +7,7 @@ import ctypes
 import logging
 import sys
 import threading
+from collections.abc import Sequence
 from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Any
@@ -23,6 +24,7 @@ from ._gdi_window import (
     FW_NORMAL,
     FW_SEMIBOLD,
     PAINTSTRUCT,
+    SW_SHOWNOACTIVATE,
     TRANSPARENT_BK,
     WM_CLOSE,
     WM_DESTROY,
@@ -35,7 +37,7 @@ from ._gdi_window import (
     make_gdi_dlls,
     post_thread_quit,
 )
-from .dpi import get_monitor_work_area, resolve_monitor
+from .dpi import get_monitor_work_area, list_monitors, resolve_monitor
 from .overlay_capture import register_overlay, unregister_overlay
 from .windows import get_foreground_hwnd
 
@@ -63,10 +65,15 @@ _WM_KEYDOWN = 0x0100
 _WM_CHAR = 0x0102
 _WM_IME_STARTCOMPOSITION = 0x010D
 _WM_IME_ENDCOMPOSITION = 0x010E
+_WM_COMMAND = 0x0111
 _WM_CTLCOLOREDIT = 0x0133
 _WM_CTLCOLORSTATIC = 0x0138
 
+_EN_CHANGE = 0x0300
+
+_EM_GETSEL = 0x00B0
 _EM_SETSEL = 0x00B1
+_EM_SCROLLCARET = 0x00B7
 _EM_SETMARGINS = 0x00D3
 _EC_LEFTMARGIN = 0x0001
 _EC_RIGHTMARGIN = 0x0002
@@ -162,6 +169,70 @@ def compute_text_input_layout(work_area: dict[str, int]) -> TextInputLayout:
     )
 
 
+@dataclass
+class _PopupWindowSlot:
+    hwnd: int
+    edit_hwnd: int
+    layout: TextInputLayout
+    orig_edit_proc: int = 0
+    ime_composing: bool = False
+
+
+def compute_multi_monitor_text_input_layouts(
+    physical_monitors: Sequence[dict[str, Any]],
+    work_areas: Sequence[dict[str, int]] | None = None,
+    *,
+    preferred_monitor: dict[str, Any] | None = None,
+) -> tuple[list[TextInputLayout], int]:
+    """Compute one centered popup layout per physical monitor and pick the initial focus index."""
+    if not physical_monitors:
+        return [], 0
+
+    layouts: list[TextInputLayout] = []
+    for idx, mon in enumerate(physical_monitors):
+        if work_areas is not None and idx < len(work_areas):
+            wa = work_areas[idx]
+        else:
+            wa = {
+                "left": int(mon["left"]),
+                "top": int(mon["top"]),
+                "width": int(mon["width"]),
+                "height": int(mon["height"]),
+            }
+        layouts.append(compute_text_input_layout(wa))
+
+    primary_index: int | None = None
+    if preferred_monitor is not None and preferred_monitor.get("kind") != "virtual_all":
+        pref_idx = int(preferred_monitor.get("index") or 0)
+        pref_rect = (
+            int(preferred_monitor["left"]),
+            int(preferred_monitor["top"]),
+            int(preferred_monitor["width"]),
+            int(preferred_monitor["height"]),
+        )
+        for idx, mon in enumerate(physical_monitors):
+            if pref_idx > 0 and int(mon.get("index") or 0) == pref_idx:
+                primary_index = idx
+                break
+            mon_rect = (
+                int(mon["left"]),
+                int(mon["top"]),
+                int(mon["width"]),
+                int(mon["height"]),
+            )
+            if mon_rect == pref_rect:
+                primary_index = idx
+                break
+
+    if primary_index is None:
+        for idx, mon in enumerate(physical_monitors):
+            if bool(mon.get("contains_cursor")):
+                primary_index = idx
+                break
+
+    return layouts, 0 if primary_index is None else primary_index
+
+
 def _fill_solid(
     user32: ctypes.WinDLL,
     gdi32: ctypes.WinDLL,
@@ -190,6 +261,8 @@ def _configure_popup_user32(user32: ctypes.WinDLL) -> None:
     user32.GetWindowTextLengthW.restype = ctypes.c_int
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.GetWindowTextW.restype = ctypes.c_int
+    user32.SetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
+    user32.SetWindowTextW.restype = wintypes.BOOL
     user32.GetKeyState.argtypes = [ctypes.c_int]
     user32.GetKeyState.restype = wintypes.SHORT
     user32.SetFocus.argtypes = [wintypes.HWND]
@@ -289,7 +362,7 @@ def _restore_focus(user32: ctypes.WinDLL, kernel32: ctypes.WinDLL, prev_hwnd: in
         _force_focus(user32, kernel32, prev_hwnd, 0)
 
 
-def _read_edit_text(user32: ctypes.WinDLL, edit_hwnd: int) -> str:
+def _read_raw_edit_text(user32: ctypes.WinDLL, edit_hwnd: int) -> str:
     if not edit_hwnd:
         return ""
     length = int(user32.GetWindowTextLengthW(wintypes.HWND(edit_hwnd)))
@@ -297,7 +370,11 @@ def _read_edit_text(user32: ctypes.WinDLL, edit_hwnd: int) -> str:
         return ""
     buf = ctypes.create_unicode_buffer(length + 1)
     user32.GetWindowTextW(wintypes.HWND(edit_hwnd), buf, length + 1)
-    return buf.value.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return buf.value
+
+
+def _read_edit_text(user32: ctypes.WinDLL, edit_hwnd: int) -> str:
+    return _read_raw_edit_text(user32, edit_hwnd).replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
 class TextInputPopup:
@@ -310,6 +387,8 @@ class TextInputPopup:
         self._thread: threading.Thread | None = None
         self._thread_id: int = 0
         self._hwnd: int = 0
+        self._hwnds: list[int] = []
+        self._edit_hwnds: list[int] = []
         self._ready = threading.Event()
         self._closing = False
         self._startup_error: str | None = None
@@ -333,6 +412,8 @@ class TextInputPopup:
             self._startup_error = None
             self._ready.clear()
             self._hwnd = 0
+            self._hwnds = []
+            self._edit_hwnds = []
             self._thread_id = 0
             thread = threading.Thread(
                 target=self._ui_loop,
@@ -350,10 +431,10 @@ class TextInputPopup:
         """Close the popup cleanly from any thread without submitting text."""
         with self._lock:
             self._closing = True
-            hwnd = self._hwnd
+            hwnds = list(self._hwnds) or ([self._hwnd] if self._hwnd else [])
             thread = self._thread
             tid = self._thread_id
-        if hwnd:
+        for hwnd in hwnds:
             hide_and_close_window(hwnd)
         if thread is not None and threading.current_thread() is not thread:
             thread.join(timeout=2.0)
@@ -365,6 +446,8 @@ class TextInputPopup:
             if self._thread is thread:
                 self._thread = None
             self._hwnd = 0
+            self._hwnds = []
+            self._edit_hwnds = []
             self._thread_id = 0
         if self.state.text_input_open:
             self.state.finish_text_input(None)
@@ -377,9 +460,24 @@ class TextInputPopup:
             self._thread_id = tid
 
         prev_hwnd = get_foreground_hwnd()
-        mon = resolve_monitor(self.config.monitor_mode)
-        work_area = get_monitor_work_area(mon)
-        layout = compute_text_input_layout(work_area)
+        monitors = list_monitors()
+        phys = monitors[1:] if len(monitors) > 1 else monitors
+        preferred: dict[str, Any] | None = None
+        with contextlib.suppress(Exception):
+            preferred = resolve_monitor(self.config.monitor_mode)
+        if not phys:
+            if preferred is not None:
+                phys = [preferred]
+            else:
+                self._startup_error = "No monitors available for text steering popup"
+                self._ready.set()
+                if self.state.text_input_open:
+                    self.state.finish_text_input(None)
+                return
+        work_areas = [get_monitor_work_area(m) for m in phys]
+        layouts, primary_idx = compute_multi_monitor_text_input_layouts(
+            phys, work_areas, preferred_monitor=preferred
+        )
         is_paused = self.state.paused
 
         hinst = kernel32.GetModuleHandleW(None)
@@ -389,14 +487,62 @@ class TextInputPopup:
         edit_bg_brush = gdi32.CreateSolidBrush(hex_to_colorref(_EDIT_BG_HEX))
 
         submitted_text: str | None = None
-        hwnd_int = 0
-        edit_hwnd_int = 0
-        orig_edit_proc = 0
-        ime_composing = False
-        # Keep strong reference to subclass callback for the lifetime of the Edit control.
+        slots: list[_PopupWindowSlot] = []
+        slots_by_hwnd: dict[int, _PopupWindowSlot] = {}
+        slots_by_edit_hwnd: dict[int, _PopupWindowSlot] = {}
+        registered_hwnds: list[int] = []
+        syncing_text = False
+        closing_all = False
+        # Keep strong reference to subclass callback for the lifetime of the Edit controls.
         edit_proc_ref: list[Any] = []
 
+        def _close_all_popups() -> None:
+            nonlocal closing_all
+            if closing_all:
+                return
+            closing_all = True
+            for slot in list(slots_by_hwnd.values()):
+                if slot.hwnd and user32.IsWindow(wintypes.HWND(slot.hwnd)):
+                    user32.DestroyWindow(wintypes.HWND(slot.hwnd))
+
+        def _sync_siblings(src_edit_hwnd: int) -> None:
+            nonlocal syncing_text
+            if syncing_text:
+                return
+            syncing_text = True
+            try:
+                raw_text = _read_raw_edit_text(user32, src_edit_hwnd)
+                sel_start = wintypes.DWORD(0)
+                sel_end = wintypes.DWORD(0)
+                user32.SendMessageW(
+                    wintypes.HWND(src_edit_hwnd),
+                    _EM_GETSEL,
+                    ctypes.addressof(sel_start),
+                    ctypes.addressof(sel_end),
+                )
+                for slot in slots:
+                    if slot.edit_hwnd and slot.edit_hwnd != src_edit_hwnd:
+                        user32.SetWindowTextW(wintypes.HWND(slot.edit_hwnd), raw_text)
+                        user32.SendMessageW(
+                            wintypes.HWND(slot.edit_hwnd),
+                            _EM_SETSEL,
+                            int(sel_start.value),
+                            int(sel_end.value),
+                        )
+                        user32.SendMessageW(
+                            wintypes.HWND(slot.edit_hwnd),
+                            _EM_SCROLLCARET,
+                            0,
+                            0,
+                        )
+            finally:
+                syncing_text = False
+
         def _paint_popup(hwnd: int) -> None:
+            slot = slots_by_hwnd.get(int(hwnd))
+            if slot is None:
+                return
+            layout = slot.layout
             ps = PAINTSTRUCT()
             hdc = user32.BeginPaint(wintypes.HWND(hwnd), ctypes.byref(ps))
             try:
@@ -454,22 +600,25 @@ class TextInputPopup:
                 user32.EndPaint(wintypes.HWND(hwnd), ctypes.byref(ps))
 
         def _edit_wnd_proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
-            nonlocal ime_composing, submitted_text
+            nonlocal submitted_text
+            slot = slots_by_edit_hwnd.get(int(hwnd))
+            if slot is None:
+                return 0
             if msg == _WM_IME_STARTCOMPOSITION:
-                ime_composing = True
+                slot.ime_composing = True
             elif msg == _WM_IME_ENDCOMPOSITION:
-                ime_composing = False
+                slot.ime_composing = False
             elif msg == _WM_KEYDOWN:
-                if wparam == _VK_RETURN and not ime_composing:
+                if wparam == _VK_RETURN and not slot.ime_composing:
                     shift_down = bool(user32.GetKeyState(_VK_SHIFT) & 0x8000)
                     if not shift_down:
                         text = _read_edit_text(user32, hwnd)
                         if text:
                             submitted_text = text
-                            user32.PostMessageW(wintypes.HWND(hwnd_int), WM_CLOSE, 0, 0)
+                            user32.PostMessageW(wintypes.HWND(slot.hwnd), WM_CLOSE, 0, 0)
                         return 0
-                elif wparam == _VK_ESCAPE and not ime_composing:
-                    user32.PostMessageW(wintypes.HWND(hwnd_int), WM_CLOSE, 0, 0)
+                elif wparam == _VK_ESCAPE and not slot.ime_composing:
+                    user32.PostMessageW(wintypes.HWND(slot.hwnd), WM_CLOSE, 0, 0)
                     return 0
                 elif wparam == _VK_A:
                     ctrl_down = bool(user32.GetKeyState(_VK_CONTROL) & 0x8000)
@@ -478,15 +627,15 @@ class TextInputPopup:
                         user32.SendMessageW(wintypes.HWND(hwnd), _EM_SETSEL, 0, -1)
                         return 0
             elif msg == _WM_CHAR:
-                if wparam == 0x0D and not ime_composing:
+                if wparam == 0x0D and not slot.ime_composing:
                     shift_down = bool(user32.GetKeyState(_VK_SHIFT) & 0x8000)
                     if not shift_down:
                         return 0
-                elif wparam in (0x1B, 0x01) and not ime_composing:
+                elif wparam in (0x1B, 0x01) and not slot.ime_composing:
                     return 0
             return int(
                 user32.CallWindowProcW(
-                    _LONG_PTR(orig_edit_proc),
+                    _LONG_PTR(slot.orig_edit_proc),
                     wintypes.HWND(hwnd),
                     msg,
                     wparam,
@@ -506,27 +655,37 @@ class TextInputPopup:
                 gdi32.SetTextColor(hdc, hex_to_colorref(_EDIT_TEXT_HEX))
                 gdi32.SetBkColor(hdc, hex_to_colorref(_EDIT_BG_HEX))
                 return int(edit_bg_brush) if edit_bg_brush else 0
+            if msg == _WM_COMMAND:
+                if ((wparam >> 16) & 0xFFFF) == _EN_CHANGE and lparam:
+                    _sync_siblings(int(lparam))
+                return 0
             if msg == _WM_NCHITTEST:
-                pt_x = ctypes.c_short(lparam & 0xFFFF).value
-                pt_y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
-                rc = wintypes.RECT()
-                if user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rc)):
-                    local_x = pt_x - int(rc.left)
-                    local_y = pt_y - int(rc.top)
-                    if (
-                        0 <= local_x <= layout.width
-                        and 0 <= local_y <= (layout.border_px + layout.header_h)
-                    ):
-                        return _HTCAPTION
+                slot = slots_by_hwnd.get(int(hwnd))
+                if slot is not None:
+                    layout = slot.layout
+                    pt_x = ctypes.c_short(lparam & 0xFFFF).value
+                    pt_y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+                    rc = wintypes.RECT()
+                    if user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rc)):
+                        local_x = pt_x - int(rc.left)
+                        local_y = pt_y - int(rc.top)
+                        if (
+                            0 <= local_x <= layout.width
+                            and 0 <= local_y <= (layout.border_px + layout.header_h)
+                        ):
+                            return _HTCAPTION
             if msg == _WM_ACTIVATE:
-                if (wparam & 0xFFFF) != 0 and edit_hwnd_int:
-                    user32.SetFocus(wintypes.HWND(edit_hwnd_int))
+                slot = slots_by_hwnd.get(int(hwnd))
+                if (wparam & 0xFFFF) != 0 and slot is not None and slot.edit_hwnd:
+                    user32.SetFocus(wintypes.HWND(slot.edit_hwnd))
                 return 0
             if msg == WM_CLOSE:
-                user32.DestroyWindow(wintypes.HWND(hwnd))
+                _close_all_popups()
                 return 0
             if msg == WM_DESTROY:
-                user32.PostQuitMessage(0)
+                slots_by_hwnd.pop(int(hwnd), None)
+                if not slots_by_hwnd:
+                    user32.PostQuitMessage(0)
                 return 0
             return int(user32.DefWindowProcW(hwnd, msg, wparam, lparam))
 
@@ -538,78 +697,101 @@ class TextInputPopup:
         user32.RegisterClassW(ctypes.byref(wc))
 
         try:
-            hwnd = user32.CreateWindowExW(
-                _WS_EX_TOPMOST | _WS_EX_TOOLWINDOW,
-                _WINDOW_CLASS,
-                _WINDOW_TITLE,
-                _WS_POPUP | _WS_CLIPCHILDREN,
-                layout.x,
-                layout.y,
-                layout.width,
-                layout.height,
-                None,
-                None,
-                hinst,
-                None,
-            )
-            if not hwnd:
+            edit_cb = WNDPROC(_edit_wnd_proc)
+            edit_proc_ref.append(edit_cb)
+            edit_proc_addr = ctypes.cast(edit_cb, ctypes.c_void_p).value or 0
+
+            for layout in layouts:
+                hwnd = user32.CreateWindowExW(
+                    _WS_EX_TOPMOST | _WS_EX_TOOLWINDOW,
+                    _WINDOW_CLASS,
+                    _WINDOW_TITLE,
+                    _WS_POPUP | _WS_CLIPCHILDREN,
+                    layout.x,
+                    layout.y,
+                    layout.width,
+                    layout.height,
+                    None,
+                    None,
+                    hinst,
+                    None,
+                )
+                if not hwnd:
+                    continue
+
+                hwnd_int = int(hwnd)
+                _apply_rounded_corners(hwnd_int)
+                register_overlay(
+                    hwnd_int,
+                    base_exclude=None,
+                    rects=[(layout.x, layout.y, layout.x + layout.width, layout.y + layout.height)],
+                )
+                registered_hwnds.append(hwnd_int)
+
+                edit_hwnd = user32.CreateWindowExW(
+                    0,
+                    "EDIT",
+                    "",
+                    _WS_CHILD
+                    | _WS_VISIBLE
+                    | _ES_MULTILINE
+                    | _ES_AUTOVSCROLL
+                    | _ES_WANTRETURN
+                    | _WS_VSCROLL,
+                    layout.edit_x,
+                    layout.edit_y,
+                    layout.edit_w,
+                    layout.edit_h,
+                    hwnd,
+                    None,
+                    hinst,
+                    None,
+                )
+                edit_hwnd_int = int(edit_hwnd) if edit_hwnd else 0
+                slot = _PopupWindowSlot(
+                    hwnd=hwnd_int,
+                    edit_hwnd=edit_hwnd_int,
+                    layout=layout,
+                )
+                slots.append(slot)
+                slots_by_hwnd[hwnd_int] = slot
+
+                if edit_hwnd_int:
+                    slots_by_edit_hwnd[edit_hwnd_int] = slot
+                    if edit_font:
+                        user32.SendMessageW(wintypes.HWND(edit_hwnd_int), _WM_SETFONT, edit_font, 1)
+                    user32.SendMessageW(
+                        wintypes.HWND(edit_hwnd_int),
+                        _EM_SETMARGINS,
+                        _EC_LEFTMARGIN | _EC_RIGHTMARGIN,
+                        (8 << 16) | 8,
+                    )
+                    if edit_proc_addr:
+                        slot.orig_edit_proc = _set_window_proc(user32, edit_hwnd_int, edit_proc_addr)
+
+            if not slots:
                 self._startup_error = f"CreateWindowExW failed (error {ctypes.GetLastError()})"
                 return
 
-            hwnd_int = int(hwnd)
+            primary_slot = slots[primary_idx] if primary_idx < len(slots) else slots[0]
             with self._lock:
-                self._hwnd = hwnd_int
+                self._hwnds = [s.hwnd for s in slots]
+                self._edit_hwnds = [s.edit_hwnd for s in slots]
+                self._hwnd = primary_slot.hwnd
                 closing_early = self._closing
 
             if closing_early:
-                user32.DestroyWindow(hwnd)
+                _close_all_popups()
                 return
 
-            _apply_rounded_corners(hwnd_int)
-            register_overlay(
-                hwnd_int,
-                base_exclude=None,
-                rects=[(layout.x, layout.y, layout.x + layout.width, layout.y + layout.height)],
-            )
+            for slot in slots:
+                if slot.hwnd != primary_slot.hwnd:
+                    user32.ShowWindow(wintypes.HWND(slot.hwnd), SW_SHOWNOACTIVATE)
+                    user32.UpdateWindow(wintypes.HWND(slot.hwnd))
 
-            edit_hwnd = user32.CreateWindowExW(
-                0,
-                "EDIT",
-                "",
-                _WS_CHILD
-                | _WS_VISIBLE
-                | _ES_MULTILINE
-                | _ES_AUTOVSCROLL
-                | _ES_WANTRETURN
-                | _WS_VSCROLL,
-                layout.edit_x,
-                layout.edit_y,
-                layout.edit_w,
-                layout.edit_h,
-                hwnd,
-                None,
-                hinst,
-                None,
-            )
-            if edit_hwnd:
-                edit_hwnd_int = int(edit_hwnd)
-                if edit_font:
-                    user32.SendMessageW(edit_hwnd, _WM_SETFONT, edit_font, 1)
-                user32.SendMessageW(
-                    edit_hwnd,
-                    _EM_SETMARGINS,
-                    _EC_LEFTMARGIN | _EC_RIGHTMARGIN,
-                    (8 << 16) | 8,
-                )
-                edit_cb = WNDPROC(_edit_wnd_proc)
-                edit_proc_ref.append(edit_cb)
-                proc_addr = ctypes.cast(edit_cb, ctypes.c_void_p).value or 0
-                if proc_addr:
-                    orig_edit_proc = _set_window_proc(user32, edit_hwnd_int, proc_addr)
-
-            user32.ShowWindow(hwnd, _SW_SHOW)
-            user32.UpdateWindow(hwnd)
-            _force_focus(user32, kernel32, hwnd_int, edit_hwnd_int)
+            user32.ShowWindow(wintypes.HWND(primary_slot.hwnd), _SW_SHOW)
+            user32.UpdateWindow(wintypes.HWND(primary_slot.hwnd))
+            _force_focus(user32, kernel32, primary_slot.hwnd, primary_slot.edit_hwnd)
             self._ready.set()
 
             msg = wintypes.MSG()
@@ -617,7 +799,7 @@ class TextInputPopup:
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))
         finally:
-            if hwnd_int:
+            for hwnd_int in registered_hwnds:
                 unregister_overlay(hwnd_int)
             edit_proc_ref.clear()
             for obj in (header_title_font, header_hint_font, edit_font, edit_bg_brush):
@@ -628,6 +810,8 @@ class TextInputPopup:
                 user32.UnregisterClassW(_WINDOW_CLASS, hinst)
             with self._lock:
                 self._hwnd = 0
+                self._hwnds = []
+                self._edit_hwnds = []
                 self._thread_id = 0
                 closing_externally = self._closing
 
@@ -646,11 +830,13 @@ class TextInputPopup:
                 ):
                     play_beep("discarded", self.config.beeps_enabled)
 
-            _restore_focus(user32, kernel32, prev_hwnd, hwnd_int)
+            if prev_hwnd not in registered_hwnds:
+                _restore_focus(user32, kernel32, prev_hwnd, 0)
 
 
 __all__ = [
     "TextInputLayout",
     "TextInputPopup",
+    "compute_multi_monitor_text_input_layouts",
     "compute_text_input_layout",
 ]

@@ -17,6 +17,7 @@ from win_computer_use_mcp.state import SessionState, utc_now_iso
 from win_computer_use_mcp.win32.border_appearance import resolve_border_appearance
 from win_computer_use_mcp.win32.text_input_popup import (
     TextInputPopup,
+    compute_multi_monitor_text_input_layouts,
     compute_text_input_layout,
 )
 
@@ -317,5 +318,167 @@ def test_text_input_popup_open_and_close_smoke(tmp_path: Path) -> None:
         popup.close()
         assert popup.is_open is False
         assert state.text_input_open is False
+    finally:
+        popup.close()
+
+
+def test_compute_multi_monitor_text_input_layouts() -> None:
+    assert compute_multi_monitor_text_input_layouts([]) == ([], 0)
+
+    mon1 = {
+        "index": 1,
+        "kind": "primary",
+        "left": 0,
+        "top": 0,
+        "width": 1920,
+        "height": 1080,
+        "contains_cursor": False,
+    }
+    mon2 = {
+        "index": 2,
+        "kind": "secondary",
+        "left": -2560,
+        "top": 100,
+        "width": 2560,
+        "height": 1440,
+        "contains_cursor": True,
+    }
+    wa1 = {"left": 0, "top": 0, "width": 1920, "height": 1032}
+    wa2 = {"left": -2560, "top": 100, "width": 2560, "height": 1392}
+
+    single_layouts, single_idx = compute_multi_monitor_text_input_layouts([mon1], [wa1])
+    assert len(single_layouts) == 1
+    assert single_idx == 0
+
+    layouts, primary_idx = compute_multi_monitor_text_input_layouts([mon1, mon2], [wa1, wa2])
+    assert len(layouts) == 2
+    assert primary_idx == 1  # falls back to contains_cursor monitor
+    assert layouts[0].x >= 0 and layouts[0].x + layouts[0].width <= 1920
+    assert layouts[1].x >= -2560 and layouts[1].x + layouts[1].width <= 0
+
+    layouts_pref2, idx_pref2 = compute_multi_monitor_text_input_layouts(
+        [mon1, mon2], [wa1, wa2], preferred_monitor=mon2
+    )
+    assert len(layouts_pref2) == 2
+    assert idx_pref2 == 1
+
+    layouts_pref1, idx_pref1 = compute_multi_monitor_text_input_layouts(
+        [mon1, mon2], [wa1, wa2], preferred_monitor=mon1
+    )
+    assert len(layouts_pref1) == 2
+    assert idx_pref1 == 0
+
+    virtual_all = {
+        "index": 0,
+        "kind": "virtual_all",
+        "left": -2560,
+        "top": 0,
+        "width": 4480,
+        "height": 1540,
+    }
+    _layouts_va, idx_va = compute_multi_monitor_text_input_layouts(
+        [mon1, mon2], [wa1, wa2], preferred_monitor=virtual_all
+    )
+    assert idx_va == 1
+
+    mon2_no_cursor = dict(mon2, contains_cursor=False)
+    _layouts_nc, idx_nc = compute_multi_monitor_text_input_layouts(
+        [mon1, mon2_no_cursor], [wa1, wa2], preferred_monitor=virtual_all
+    )
+    assert idx_nc == 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 popup test")
+def test_text_input_popup_multi_monitor_sync_smoke(tmp_path: Path, monkeypatch) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    from win_computer_use_mcp.win32 import overlay_capture as oc_mod
+    from win_computer_use_mcp.win32 import text_input_popup as tip_mod
+
+    sim_monitors = [
+        {"index": 0, "kind": "virtual_all", "left": 0, "top": 0, "width": 1000, "height": 600, "contains_cursor": False},
+        {"index": 1, "kind": "primary", "left": 0, "top": 0, "width": 500, "height": 600, "contains_cursor": True},
+        {"index": 2, "kind": "secondary", "left": 500, "top": 0, "width": 500, "height": 600, "contains_cursor": False},
+    ]
+    monkeypatch.setattr(tip_mod, "list_monitors", lambda: sim_monitors)
+    monkeypatch.setattr(
+        tip_mod,
+        "get_monitor_work_area",
+        lambda m: {
+            "left": int(m["left"]),
+            "top": int(m["top"]),
+            "width": int(m["width"]),
+            "height": int(m["height"]),
+        },
+    )
+    monkeypatch.setattr(tip_mod, "resolve_monitor", lambda _mode: sim_monitors[1])
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
+    user32.SetWindowTextW.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.SendMessageW.restype = ctypes.c_longlong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_long
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+
+    def _read_text(hwnd: int) -> str:
+        length = int(user32.GetWindowTextLengthW(wintypes.HWND(hwnd)))
+        if length <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(wintypes.HWND(hwnd), buf, length + 1)
+        return buf.value
+
+    cfg = _make_config(tmp_path)
+    state = SessionState()
+    state.activate_session()
+    popup = TextInputPopup(state=state, config=cfg)
+    hwnds: list[int] = []
+    try:
+        assert popup.open() is True
+        hwnds = list(popup._hwnds)
+        edit_hwnds = list(popup._edit_hwnds)
+        assert len(hwnds) == 2
+        assert len(edit_hwnds) == 2
+        assert all(h != 0 for h in hwnds)
+        assert all(e != 0 for e in edit_hwnds)
+
+        for h in hwnds:
+            assert h in oc_mod._REGISTRY._entries
+
+        hwnd1, hwnd2 = hwnds
+        edit1, edit2 = edit_hwnds
+
+        sample = "Line one\r\nLine two  "
+        user32.SetWindowTextW(wintypes.HWND(edit1), sample)
+        user32.SendMessageW(
+            wintypes.HWND(hwnd1),
+            tip_mod._WM_COMMAND,
+            tip_mod._EN_CHANGE << 16,
+            edit1,
+        )
+        assert _read_text(edit2) == sample
+
+        rev_sample = "Reverse sync"
+        user32.SetWindowTextW(wintypes.HWND(edit2), rev_sample)
+        user32.SendMessageW(
+            wintypes.HWND(hwnd2),
+            tip_mod._WM_COMMAND,
+            tip_mod._EN_CHANGE << 16,
+            edit2,
+        )
+        assert _read_text(edit1) == rev_sample
+
+        popup.close()
+        assert popup.is_open is False
+        assert popup._hwnds == []
+        for h in hwnds:
+            assert h not in oc_mod._REGISTRY._entries
+            assert not user32.IsWindow(wintypes.HWND(h))
     finally:
         popup.close()

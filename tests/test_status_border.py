@@ -876,3 +876,212 @@ def test_border_local_only_badge_hint_and_state_persistence() -> None:
     state.deactivate_session()
     assert state.overlay_exclude_capture is True
     assert state.visual_status()["overlay_exclude_capture"] is True
+
+
+def test_paint_border_and_pill_mirrors_all_hud_elements_across_monitors(monkeypatch) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    from win_computer_use_mcp.win32 import status_border as sb_mod
+    from win_computer_use_mcp.win32._gdi_window import COLOR_KEY_MAGENTA, DT_CALCRECT
+
+    mon_primary = {
+        "index": 1,
+        "kind": "primary",
+        "left": 0,
+        "top": 0,
+        "width": 1920,
+        "height": 1080,
+    }
+    mon_secondary = {
+        "index": 2,
+        "kind": "secondary",
+        "left": -2560,
+        "top": 120,
+        "width": 2560,
+        "height": 1440,
+    }
+    phys = [mon_primary, mon_secondary]
+    bounds = (-2560, 0, 4480, 1560)  # vx=-2560, vy=0, vw=4480, vh=1560
+
+    work_areas = {
+        (0, 0): {"left": 0, "top": 0, "width": 1920, "height": 1032},
+        (-2560, 120): {"left": -2560, "top": 120, "width": 2560, "height": 1392},
+    }
+    monkeypatch.setattr(
+        sb_mod,
+        "get_monitor_work_area",
+        lambda m: work_areas[(int(m["left"]), int(m["top"]))],
+    )
+
+    recorded_overlay_updates: list[list[tuple[int, int, int, int]]] = []
+    monkeypatch.setattr(
+        sb_mod,
+        "update_overlay_rects",
+        lambda _hwnd, rects: recorded_overlay_updates.append(list(rects)),
+    )
+
+    filled_rects: list[tuple[tuple[int, int, int, int], int]] = []
+    next_rc_paint = [bounds[0] * 0, 0, bounds[2], bounds[3]]
+
+    class _FakeUser32:
+        def BeginPaint(self, _hwnd: int, ps_ref: object) -> int:
+            ps = ps_ref._obj  # type: ignore[attr-defined]
+            ps.rcPaint.left = next_rc_paint[0]
+            ps.rcPaint.top = next_rc_paint[1]
+            ps.rcPaint.right = next_rc_paint[2]
+            ps.rcPaint.bottom = next_rc_paint[3]
+            return 1
+
+        def EndPaint(self, _hwnd: int, _ps_ref: object) -> int:
+            return 1
+
+        def FillRect(self, _hdc: int, rc_ref: object, brush: int) -> int:
+            rc = rc_ref._obj  # type: ignore[attr-defined]
+            filled_rects.append(((int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)), brush))
+            return 1
+
+        def DrawTextW(
+            self, _hdc: int, text: str, _length: int, rc_ref: object, flags: int
+        ) -> int:
+            if flags & DT_CALCRECT:
+                rc = rc_ref._obj  # type: ignore[attr-defined]
+                rc.right = rc.left + max(10, len(text) * 7)
+                rc.bottom = rc.top + 20
+            return 20
+
+    class _FakeGdi32:
+        def CreateSolidBrush(self, colorref: int) -> int:
+            return int(colorref) + 1
+
+        def DeleteObject(self, _obj: int) -> int:
+            return 1
+
+        def SelectObject(self, _hdc: int, _obj: int) -> int:
+            return 1
+
+        def SetBkMode(self, _hdc: int, _mode: int) -> int:
+            return 1
+
+        def SetTextColor(self, _hdc: int, _color: int) -> int:
+            return 0
+
+        def CreateCompatibleDC(self, _hdc: int) -> int:
+            return 0  # exercise direct-draw fallback cleanly in unit test
+
+        def CreateCompatibleBitmap(self, _hdc: int, _w: int, _h: int) -> int:
+            return 0
+
+        def DeleteDC(self, _hdc: int) -> int:
+            return 1
+
+        def BitBlt(self, *_args: object) -> int:
+            return 1
+
+    app = resolve_border_appearance(
+        {
+            "mode": "working",
+            "detail": "testing",
+            "tasks": [{"title": "Verify multi-monitor", "status": "in_progress"}],
+            "subtitle": "Hello on every screen.",
+            "subtitle_speaking": True,
+            "tts_history_visible": True,
+            "tts_history": [
+                {
+                    "seq": 1,
+                    "text": "History entry on all monitors",
+                    "timestamp": "12:00:00",
+                    "created_at": "t1",
+                    "muted": False,
+                }
+            ],
+        }
+    )
+
+    user32 = _FakeUser32()
+    gdi32 = _FakeGdi32()
+
+    # 1. Full paint draws borders, pill, task card, history card, and subtitle on BOTH monitors.
+    pill_rects, need_full = sb_mod._paint_border_and_pill(
+        user32,  # type: ignore[arg-type]
+        gdi32,  # type: ignore[arg-type]
+        1234,
+        10,
+        11,
+        (12, 13, 14, 15),
+        16,
+        17,
+        app,
+        phys,
+        bounds,
+        None,
+        allow_pill_only=False,
+    )
+    assert need_full is False
+    assert len(pill_rects) == 2
+
+    primary_pill, secondary_pill = pill_rects
+    assert abs((primary_pill.left + primary_pill.right) / 2 - (2560 + 960)) <= 1
+    assert primary_pill.top == 0
+    assert abs((secondary_pill.left + secondary_pill.right) / 2 - 1280) <= 1
+    assert secondary_pill.top == 120
+
+    assert len(recorded_overlay_updates) == 1
+    rects = recorded_overlay_updates[0]
+    # 4 border edges + pill + task card + history card + subtitle bar = 8 per monitor
+    assert len(rects) == 16
+    primary_rects = [r for r in rects if 0 <= r[0] < 1920]
+    secondary_rects = [r for r in rects if -2560 <= r[0] < 0]
+    assert len(primary_rects) == 8
+    assert len(secondary_rects) == 8
+
+    full_bg_brush = COLOR_KEY_MAGENTA + 1
+    assert any(r == (0, 0, bounds[2], bounds[3]) and b == full_bg_brush for r, b in filled_rects)
+
+    # 2. Pill-only paint with matching rects and rcPaint inside pill union skips full clear & overlay rect update.
+    recorded_overlay_updates.clear()
+    filled_rects.clear()
+    next_rc_paint[:] = [
+        min(rc.left for rc in pill_rects),
+        min(rc.top for rc in pill_rects),
+        max(rc.right for rc in pill_rects),
+        max(rc.bottom for rc in pill_rects),
+    ]
+    pill_rects_2, need_full_2 = sb_mod._paint_border_and_pill(
+        user32,  # type: ignore[arg-type]
+        gdi32,  # type: ignore[arg-type]
+        1234,
+        10,
+        11,
+        (12, 13, 14, 15),
+        16,
+        17,
+        app,
+        phys,
+        bounds,
+        pill_rects,
+        allow_pill_only=True,
+    )
+    assert need_full_2 is False
+    assert len(pill_rects_2) == 2
+    assert recorded_overlay_updates == []
+    assert not any(r == (0, 0, bounds[2], bounds[3]) and b == full_bg_brush for r, b in filled_rects)
+
+    # 3. Pill-only paint with mismatched last_pill_rects requests a full repaint.
+    _pill_rects_3, need_full_3 = sb_mod._paint_border_and_pill(
+        user32,  # type: ignore[arg-type]
+        gdi32,  # type: ignore[arg-type]
+        1234,
+        10,
+        11,
+        (12, 13, 14, 15),
+        16,
+        17,
+        app,
+        phys,
+        bounds,
+        (wintypes.RECT(0, 0, 10, 10),),
+        allow_pill_only=True,
+    )
+    assert need_full_3 is True
+    assert ctypes.sizeof(wintypes.RECT) > 0

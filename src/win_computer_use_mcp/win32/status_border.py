@@ -8,8 +8,10 @@ import logging
 import sys
 import threading
 import time
+from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from ..config import ComputerUseConfig
@@ -59,13 +61,15 @@ from .overlay_capture import (
     update_overlay_rects,
 )
 from .subtitle_bar import (
+    SubtitleBarLayout,
     compute_subtitle_bar_layout,
     draw_subtitle_bar,
     max_subtitle_text_width,
     measure_subtitle_text,
 )
-from .task_card import compute_task_card_layout, draw_task_card
+from .task_card import TaskCardLayout, compute_task_card_layout, draw_task_card
 from .tts_history_card import (
+    TtsHistoryCardLayout,
     compute_tts_history_card_layout,
     draw_tts_history_card,
     history_card_width,
@@ -123,6 +127,38 @@ def _measure_text_w(
     return max(0, int(calc_rc.right - calc_rc.left))
 
 
+def _blit_offscreen(
+    gdi32: ctypes.WinDLL,
+    hdc: int,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    draw_fn: Callable[[int, int, int], None],
+) -> None:
+    if width <= 0 or height <= 0:
+        draw_fn(hdc, x, y)
+        return
+    mem_dc = gdi32.CreateCompatibleDC(hdc)
+    mem_bmp = gdi32.CreateCompatibleBitmap(hdc, width, height) if mem_dc else 0
+    if mem_dc and mem_bmp:
+        old_bmp = gdi32.SelectObject(mem_dc, mem_bmp)
+        try:
+            draw_fn(mem_dc, 0, 0)
+            gdi32.BitBlt(hdc, x, y, width, height, mem_dc, 0, 0, SRCCOPY)
+        finally:
+            if old_bmp:
+                gdi32.SelectObject(mem_dc, old_bmp)
+            gdi32.DeleteObject(mem_bmp)
+            gdi32.DeleteDC(mem_dc)
+    else:
+        if mem_dc:
+            gdi32.DeleteDC(mem_dc)
+        if mem_bmp:
+            gdi32.DeleteObject(mem_bmp)
+        draw_fn(hdc, x, y)
+
+
 def _compute_pill_layout(
     user32: ctypes.WinDLL,
     gdi32: ctypes.WinDLL,
@@ -130,37 +166,48 @@ def _compute_pill_layout(
     badge_font: int,
     hint_font: int,
     app: BorderAppearance,
-    primary_mon: dict[str, Any],
+    mon: dict[str, Any],
     vx: int,
     vy: int,
+    *,
+    badge_text_w: int | None = None,
+    hints_text_w: int | None = None,
 ) -> _PillLayout:
-    pml = int(primary_mon["left"]) - vx
-    pmt = int(primary_mon["top"]) - vy
-    pmw = int(primary_mon["width"])
+    ml = int(mon["left"]) - vx
+    mt = int(mon["top"]) - vy
+    mw = int(mon["width"])
     badge_text = app.badge or app.label
     hints_text = app.hints
-    badge_text_w = _measure_text_w(user32, gdi32, hdc, badge_font, badge_text)
-    hints_text_w = _measure_text_w(user32, gdi32, hdc, hint_font, hints_text)
+    resolved_badge_w = (
+        _measure_text_w(user32, gdi32, hdc, badge_font, badge_text)
+        if badge_text_w is None
+        else badge_text_w
+    )
+    resolved_hints_w = (
+        _measure_text_w(user32, gdi32, hdc, hint_font, hints_text)
+        if hints_text_w is None
+        else hints_text_w
+    )
     show_meter = app.mic_level is not None and not app.mic_no_signal
-    badge_w = _PILL_FRAME_PX + _BADGE_PAD_X + badge_text_w + _BADGE_PAD_X
+    badge_w = _PILL_FRAME_PX + _BADGE_PAD_X + resolved_badge_w + _BADGE_PAD_X
     has_tray = bool(hints_text or show_meter)
     tray_w = (
-        _HINTS_PAD_X + hints_text_w + (_METER_GAP + _METER_W if show_meter else 0) + _HINTS_PAD_X
+        _HINTS_PAD_X + resolved_hints_w + (_METER_GAP + _METER_W if show_meter else 0) + _HINTS_PAD_X
         if has_tray
         else 0
     )
-    max_pill_w = max(_MIN_PILL_W, pmw - 24)
+    max_pill_w = max(_MIN_PILL_W, mw - 24)
     pill_w = max(_MIN_PILL_W, min(max_pill_w, badge_w + tray_w + _PILL_FRAME_PX))
     clamped_badge_w = min(badge_w, max(_PILL_FRAME_PX + 1, pill_w - _PILL_FRAME_PX))
-    px1 = pml + (pmw - pill_w) // 2
-    pill_rc = wintypes.RECT(px1, pmt, px1 + pill_w, pmt + _PILL_H)
+    px1 = ml + (mw - pill_w) // 2
+    pill_rc = wintypes.RECT(px1, mt, px1 + pill_w, mt + _PILL_H)
     return _PillLayout(
         rect=pill_rc,
         width=pill_w,
         height=_PILL_H,
         badge_w=clamped_badge_w,
-        badge_text_w=badge_text_w,
-        hints_text_w=hints_text_w,
+        badge_text_w=resolved_badge_w,
+        hints_text_w=resolved_hints_w,
         show_meter=show_meter,
     )
 
@@ -268,24 +315,55 @@ def _paint_border_and_pill(
     app: BorderAppearance,
     phys: list[dict[str, Any]],
     bounds: tuple[int, int, int, int],
-    last_pill_rect: wintypes.RECT | None,
-) -> wintypes.RECT:
+    last_pill_rects: tuple[wintypes.RECT, ...] | None,
+    *,
+    allow_pill_only: bool = False,
+) -> tuple[tuple[wintypes.RECT, ...], bool]:
     vx, vy, vw, vh = bounds
     ps = PAINTSTRUCT()
     hdc = user32.BeginPaint(hwnd, ctypes.byref(ps))
     try:
+        if not phys:
+            return (), False
         colorref = hex_to_colorref(app.color_hex)
-        layout = _compute_pill_layout(
-            user32, gdi32, hdc, badge_font, hint_font, app, phys[0], vx, vy
+        badge_text = app.badge or app.label
+        badge_text_w = _measure_text_w(user32, gdi32, hdc, badge_font, badge_text)
+        hints_text_w = _measure_text_w(user32, gdi32, hdc, hint_font, app.hints)
+        pill_layouts = tuple(
+            _compute_pill_layout(
+                user32,
+                gdi32,
+                hdc,
+                badge_font,
+                hint_font,
+                app,
+                m,
+                vx,
+                vy,
+                badge_text_w=badge_text_w,
+                hints_text_w=hints_text_w,
+            )
+            for m in phys
         )
-        pill_rc = layout.rect
+        pill_rects = tuple(pl.rect for pl in pill_layouts)
+        rects_match = (
+            last_pill_rects is not None
+            and len(last_pill_rects) == len(pill_rects)
+            and all(_rect_eq(a, b) for a, b in zip(last_pill_rects, pill_rects, strict=True))
+        )
+        u_left = min(rc.left for rc in pill_rects)
+        u_top = min(rc.top for rc in pill_rects)
+        u_right = max(rc.right for rc in pill_rects)
+        u_bottom = max(rc.bottom for rc in pill_rects)
         pill_only_paint = (
-            _rect_eq(last_pill_rect, pill_rc)
-            and ps.rcPaint.left >= pill_rc.left
-            and ps.rcPaint.top >= pill_rc.top
-            and ps.rcPaint.right <= pill_rc.right
-            and ps.rcPaint.bottom <= pill_rc.bottom
+            allow_pill_only
+            and rects_match
+            and ps.rcPaint.left >= u_left
+            and ps.rcPaint.top >= u_top
+            and ps.rcPaint.right <= u_right
+            and ps.rcPaint.bottom <= u_bottom
         )
+        need_full_repaint = allow_pill_only and not pill_only_paint
 
         edge = gdi32.CreateSolidBrush(colorref)
         painted_rects: list[ScreenRect] = []
@@ -314,282 +392,224 @@ def _paint_border_and_pill(
                             (ml_s + mw - b, mt_s, ml_s + mw, mt_s + mh),
                         )
                     )
-                painted_rects.append(
-                    (vx + pill_rc.left, vy + pill_rc.top, vx + pill_rc.right, vy + pill_rc.bottom)
-                )
-
-            mem_dc = gdi32.CreateCompatibleDC(hdc)
-            mem_bmp = gdi32.CreateCompatibleBitmap(hdc, layout.width, layout.height) if mem_dc else 0
-            if mem_dc and mem_bmp:
-                old_bmp = gdi32.SelectObject(mem_dc, mem_bmp)
-                try:
-                    _draw_pill_contents(
-                        user32, gdi32, mem_dc, 0, 0, edge, badge_font, hint_font, app, layout
-                    )
-                    gdi32.BitBlt(hdc, pill_rc.left, pill_rc.top, layout.width, layout.height, mem_dc, 0, 0, SRCCOPY)
-                finally:
-                    if old_bmp:
-                        gdi32.SelectObject(mem_dc, old_bmp)
-                    gdi32.DeleteObject(mem_bmp)
-                    gdi32.DeleteDC(mem_dc)
-            else:
-                if mem_dc:
-                    gdi32.DeleteDC(mem_dc)
-                if mem_bmp:
-                    gdi32.DeleteObject(mem_bmp)
-                _draw_pill_contents(
-                    user32, gdi32, hdc, pill_rc.left, pill_rc.top, edge, badge_font, hint_font, app, layout
-                )
-
-            if app.tasks and not pill_only_paint:
-                card_header_font, card_active_font, card_normal_font, card_done_font = card_fonts
-                max_text_w = max(
-                    (
-                        _measure_text_w(user32, gdi32, hdc, card_active_font, t.title)
-                        + (38 if t.subtasks else 0)
-                        for t in app.tasks
-                    ),
-                    default=0,
-                )
-                for t in app.tasks:
-                    if t.status in ("in_progress", "failed") and t.subtasks:
-                        sub_max_w = max(
-                            (
-                                _measure_text_w(user32, gdi32, hdc, card_active_font, s.title) + 16
-                                for s in t.subtasks
-                            ),
-                            default=0,
-                        )
-                        if sub_max_w > max_text_w:
-                            max_text_w = sub_max_w
-                card_layout = compute_task_card_layout(
-                    app.tasks,
-                    accent_hex=app.color_hex,
-                    primary_mon=phys[0],
-                    vx=vx,
-                    vy=vy,
-                    border_px=max(2, app.border_px),
-                    max_text_px=max_text_w,
-                )
-                if card_layout is not None:
+                for pl in pill_layouts:
                     painted_rects.append(
+                        (vx + pl.rect.left, vy + pl.rect.top, vx + pl.rect.right, vy + pl.rect.bottom)
+                    )
+
+            def _draw_pill(pl: _PillLayout, dc: int, ox: int, oy: int) -> None:
+                _draw_pill_contents(
+                    user32, gdi32, dc, ox, oy, edge, badge_font, hint_font, app, pl
+                )
+
+            for pl in pill_layouts:
+                _blit_offscreen(
+                    gdi32,
+                    hdc,
+                    pl.rect.left,
+                    pl.rect.top,
+                    pl.width,
+                    pl.height,
+                    partial(_draw_pill, pl),
+                )
+
+            if not pill_only_paint:
+                if app.tasks:
+                    card_header_font, card_active_font, card_normal_font, card_done_font = card_fonts
+                    max_text_w = max(
                         (
-                            vx + card_layout.x,
-                            vy + card_layout.y,
-                            vx + card_layout.x + card_layout.width,
-                            vy + card_layout.y + card_layout.height,
-                        )
+                            _measure_text_w(user32, gdi32, hdc, card_active_font, t.title)
+                            + (38 if t.subtasks else 0)
+                            for t in app.tasks
+                        ),
+                        default=0,
                     )
-                    card_dc = gdi32.CreateCompatibleDC(hdc)
-                    card_bmp = (
-                        gdi32.CreateCompatibleBitmap(hdc, card_layout.width, card_layout.height)
-                        if card_dc
-                        else 0
-                    )
-                    if card_dc and card_bmp:
-                        old_card_bmp = gdi32.SelectObject(card_dc, card_bmp)
-                        try:
-                            draw_task_card(
-                                user32, gdi32, card_dc, 0, 0, card_layout,
-                                header_font=card_header_font,
-                                active_font=card_active_font,
-                                normal_font=card_normal_font,
-                                done_font=card_done_font,
+                    for t in app.tasks:
+                        if t.status in ("in_progress", "failed") and t.subtasks:
+                            sub_max_w = max(
+                                (
+                                    _measure_text_w(user32, gdi32, hdc, card_active_font, s.title) + 16
+                                    for s in t.subtasks
+                                ),
+                                default=0,
                             )
-                            gdi32.BitBlt(
-                                hdc, card_layout.x, card_layout.y,
-                                card_layout.width, card_layout.height,
-                                card_dc, 0, 0, SRCCOPY,
-                            )
-                        finally:
-                            if old_card_bmp:
-                                gdi32.SelectObject(card_dc, old_card_bmp)
-                            gdi32.DeleteObject(card_bmp)
-                            gdi32.DeleteDC(card_dc)
-                    else:
-                        if card_dc:
-                            gdi32.DeleteDC(card_dc)
-                        if card_bmp:
-                            gdi32.DeleteObject(card_bmp)
+                            if sub_max_w > max_text_w:
+                                max_text_w = sub_max_w
+
+                    def _draw_task(cl: TaskCardLayout, dc: int, ox: int, oy: int) -> None:
                         draw_task_card(
-                            user32, gdi32, hdc, card_layout.x, card_layout.y, card_layout,
+                            user32,
+                            gdi32,
+                            dc,
+                            ox,
+                            oy,
+                            cl,
                             header_font=card_header_font,
                             active_font=card_active_font,
                             normal_font=card_normal_font,
                             done_font=card_done_font,
                         )
 
-            if app.tts_history_visible and not pill_only_paint:
-                card_header_font, card_active_font, card_normal_font, _card_done_font = card_fonts
-                work_area = get_monitor_work_area(phys[0])
-                hist_w = history_card_width(int(work_area["width"]))
-                hist_text_w = max_history_text_width(hist_w)
-                total_entries = len(app.tts_history)
-                measured_heights = [
-                    measure_history_entry_height(
-                        user32,
-                        gdi32,
-                        hdc,
-                        card_active_font if idx == total_entries - 1 else card_normal_font,
-                        entry.text,
-                        hist_text_w,
-                    )
-                    for idx, entry in enumerate(app.tts_history)
-                ]
-                hist_layout = compute_tts_history_card_layout(
-                    app.tts_history,
-                    tts_muted=app.tts_muted,
-                    primary_mon=phys[0],
-                    work_area=work_area,
-                    vx=vx,
-                    vy=vy,
-                    border_px=max(2, app.border_px),
-                    key_mute=app.key_mute_label,
-                    key_history=app.key_history_label,
-                    measured_heights=measured_heights,
+                    for m in phys:
+                        card_layout = compute_task_card_layout(
+                            app.tasks,
+                            accent_hex=app.color_hex,
+                            primary_mon=m,
+                            vx=vx,
+                            vy=vy,
+                            border_px=max(2, app.border_px),
+                            max_text_px=max_text_w,
+                        )
+                        if card_layout is None:
+                            continue
+                        painted_rects.append(
+                            (
+                                vx + card_layout.x,
+                                vy + card_layout.y,
+                                vx + card_layout.x + card_layout.width,
+                                vy + card_layout.y + card_layout.height,
+                            )
+                        )
+                        _blit_offscreen(
+                            gdi32,
+                            hdc,
+                            card_layout.x,
+                            card_layout.y,
+                            card_layout.width,
+                            card_layout.height,
+                            partial(_draw_task, card_layout),
+                        )
+
+                work_areas = (
+                    [get_monitor_work_area(m) for m in phys]
+                    if (app.tts_history_visible or app.subtitle)
+                    else []
                 )
-                painted_rects.append(
-                    (
-                        vx + hist_layout.x,
-                        vy + hist_layout.y,
-                        vx + hist_layout.x + hist_layout.width,
-                        vy + hist_layout.y + hist_layout.height,
-                    )
-                )
-                hist_dc = gdi32.CreateCompatibleDC(hdc)
-                hist_bmp = (
-                    gdi32.CreateCompatibleBitmap(hdc, hist_layout.width, hist_layout.height)
-                    if hist_dc
-                    else 0
-                )
-                if hist_dc and hist_bmp:
-                    old_hist_bmp = gdi32.SelectObject(hist_dc, hist_bmp)
-                    try:
+
+                if app.tts_history_visible:
+                    card_header_font, card_active_font, card_normal_font, _card_done_font = card_fonts
+                    total_entries = len(app.tts_history)
+                    hist_heights_cache: dict[int, list[int]] = {}
+
+                    def _draw_hist(hl: TtsHistoryCardLayout, dc: int, ox: int, oy: int) -> None:
                         draw_tts_history_card(
                             user32,
                             gdi32,
-                            hist_dc,
-                            0,
-                            0,
-                            hist_layout,
+                            dc,
+                            ox,
+                            oy,
+                            hl,
                             header_font=card_header_font,
                             meta_font=history_meta_font,
                             latest_font=card_active_font,
                             body_font=card_normal_font,
                         )
-                        gdi32.BitBlt(
+
+                    for m, work_area in zip(phys, work_areas, strict=True):
+                        hist_w = history_card_width(int(work_area["width"]))
+                        hist_text_w = max_history_text_width(hist_w)
+                        measured_heights = hist_heights_cache.get(hist_text_w)
+                        if measured_heights is None:
+                            measured_heights = [
+                                measure_history_entry_height(
+                                    user32,
+                                    gdi32,
+                                    hdc,
+                                    card_active_font if idx == total_entries - 1 else card_normal_font,
+                                    entry.text,
+                                    hist_text_w,
+                                )
+                                for idx, entry in enumerate(app.tts_history)
+                            ]
+                            hist_heights_cache[hist_text_w] = measured_heights
+                        hist_layout = compute_tts_history_card_layout(
+                            app.tts_history,
+                            tts_muted=app.tts_muted,
+                            primary_mon=m,
+                            work_area=work_area,
+                            vx=vx,
+                            vy=vy,
+                            border_px=max(2, app.border_px),
+                            key_mute=app.key_mute_label,
+                            key_history=app.key_history_label,
+                            measured_heights=measured_heights,
+                        )
+                        painted_rects.append(
+                            (
+                                vx + hist_layout.x,
+                                vy + hist_layout.y,
+                                vx + hist_layout.x + hist_layout.width,
+                                vy + hist_layout.y + hist_layout.height,
+                            )
+                        )
+                        _blit_offscreen(
+                            gdi32,
                             hdc,
                             hist_layout.x,
                             hist_layout.y,
                             hist_layout.width,
                             hist_layout.height,
-                            hist_dc,
-                            0,
-                            0,
-                            SRCCOPY,
+                            partial(_draw_hist, hist_layout),
                         )
-                    finally:
-                        if old_hist_bmp:
-                            gdi32.SelectObject(hist_dc, old_hist_bmp)
-                        gdi32.DeleteObject(hist_bmp)
-                        gdi32.DeleteDC(hist_dc)
-                else:
-                    if hist_dc:
-                        gdi32.DeleteDC(hist_dc)
-                    if hist_bmp:
-                        gdi32.DeleteObject(hist_bmp)
-                    draw_tts_history_card(
-                        user32,
-                        gdi32,
-                        hdc,
-                        hist_layout.x,
-                        hist_layout.y,
-                        hist_layout,
-                        header_font=card_header_font,
-                        meta_font=history_meta_font,
-                        latest_font=card_active_font,
-                        body_font=card_normal_font,
-                    )
 
-            if app.subtitle and not pill_only_paint:
-                work_area = get_monitor_work_area(phys[0])
-                wrap_w = max_subtitle_text_width(int(work_area["width"]))
-                text_w, text_h = measure_subtitle_text(
-                    user32, gdi32, hdc, subtitle_font, app.subtitle, wrap_w
-                )
-                sub_layout = compute_subtitle_bar_layout(
-                    app.subtitle,
-                    speaking=app.subtitle_speaking,
-                    primary_mon=phys[0],
-                    work_area=work_area,
-                    vx=vx,
-                    vy=vy,
-                    border_px=max(2, app.border_px),
-                    measured_text_w=text_w,
-                    measured_text_h=text_h,
-                )
-                if sub_layout is not None:
-                    painted_rects.append(
-                        (
-                            vx + sub_layout.x,
-                            vy + sub_layout.y,
-                            vx + sub_layout.x + sub_layout.width,
-                            vy + sub_layout.y + sub_layout.height,
-                        )
-                    )
-                    sub_dc = gdi32.CreateCompatibleDC(hdc)
-                    sub_bmp = (
-                        gdi32.CreateCompatibleBitmap(hdc, sub_layout.width, sub_layout.height)
-                        if sub_dc
-                        else 0
-                    )
-                    if sub_dc and sub_bmp:
-                        old_sub_bmp = gdi32.SelectObject(sub_dc, sub_bmp)
-                        try:
-                            draw_subtitle_bar(
-                                user32,
-                                gdi32,
-                                sub_dc,
-                                0,
-                                0,
-                                sub_layout,
-                                text_font=subtitle_font,
-                            )
-                            gdi32.BitBlt(
-                                hdc,
-                                sub_layout.x,
-                                sub_layout.y,
-                                sub_layout.width,
-                                sub_layout.height,
-                                sub_dc,
-                                0,
-                                0,
-                                SRCCOPY,
-                            )
-                        finally:
-                            if old_sub_bmp:
-                                gdi32.SelectObject(sub_dc, old_sub_bmp)
-                            gdi32.DeleteObject(sub_bmp)
-                            gdi32.DeleteDC(sub_dc)
-                    else:
-                        if sub_dc:
-                            gdi32.DeleteDC(sub_dc)
-                        if sub_bmp:
-                            gdi32.DeleteObject(sub_bmp)
+                if app.subtitle:
+                    sub_measure_cache: dict[int, tuple[int, int]] = {}
+
+                    def _draw_sub(sl: SubtitleBarLayout, dc: int, ox: int, oy: int) -> None:
                         draw_subtitle_bar(
                             user32,
+                            gdi32,
+                            dc,
+                            ox,
+                            oy,
+                            sl,
+                            text_font=subtitle_font,
+                        )
+
+                    for m, work_area in zip(phys, work_areas, strict=True):
+                        wrap_w = max_subtitle_text_width(int(work_area["width"]))
+                        measured = sub_measure_cache.get(wrap_w)
+                        if measured is None:
+                            measured = measure_subtitle_text(
+                                user32, gdi32, hdc, subtitle_font, app.subtitle, wrap_w
+                            )
+                            sub_measure_cache[wrap_w] = measured
+                        text_w, text_h = measured
+                        sub_layout = compute_subtitle_bar_layout(
+                            app.subtitle,
+                            speaking=app.subtitle_speaking,
+                            primary_mon=m,
+                            work_area=work_area,
+                            vx=vx,
+                            vy=vy,
+                            border_px=max(2, app.border_px),
+                            measured_text_w=text_w,
+                            measured_text_h=text_h,
+                        )
+                        if sub_layout is None:
+                            continue
+                        painted_rects.append(
+                            (
+                                vx + sub_layout.x,
+                                vy + sub_layout.y,
+                                vx + sub_layout.x + sub_layout.width,
+                                vy + sub_layout.y + sub_layout.height,
+                            )
+                        )
+                        _blit_offscreen(
                             gdi32,
                             hdc,
                             sub_layout.x,
                             sub_layout.y,
-                            sub_layout,
-                            text_font=subtitle_font,
+                            sub_layout.width,
+                            sub_layout.height,
+                            partial(_draw_sub, sub_layout),
                         )
         finally:
             gdi32.DeleteObject(edge)
         if not pill_only_paint:
             update_overlay_rects(hwnd, painted_rects)
-        return pill_rc
+        return pill_rects, need_full_repaint
     finally:
         user32.EndPaint(hwnd, ctypes.byref(ps))
 
@@ -704,27 +724,31 @@ class StatusBorderOverlay:
         card_fonts = (card_header_font, card_active_font, card_normal_font, card_done_font)
         history_meta_font = create_segoe_ui_font(gdi32, height=-11, weight=FW_NORMAL)
         subtitle_font = create_segoe_ui_font(gdi32, height=-16, weight=FW_SEMIBOLD)
-        last_pill_rect: wintypes.RECT | None = None
+        last_pill_rects: tuple[wintypes.RECT, ...] | None = None
+        invalidate_mode = "full"
         current_timer_ms = 250
 
         def _refresh_display_geometry(hwnd: int) -> None:
-            nonlocal bounds, monitors, phys, topo, last_pill_rect, last_topmost_at
+            nonlocal bounds, monitors, phys, topo, last_pill_rects, invalidate_mode, last_topmost_at
             bounds = get_virtual_desktop_bounds()
             monitors = list_monitors()
             phys = monitors[1:] if len(monitors) > 1 else monitors
             topo = get_display_topology_key()
-            last_pill_rect = None
+            last_pill_rects = None
+            invalidate_mode = "full"
             ensure_window_topmost(user32, hwnd, rect=bounds)
             last_topmost_at = time.monotonic()
             user32.InvalidateRect(hwnd, None, False)
 
         def _wnd_proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
-            nonlocal last_pill_rect, current_timer_ms, last_topo_check, last_topmost_at
+            nonlocal last_pill_rects, invalidate_mode, current_timer_ms, last_topo_check, last_topmost_at
             if msg == WM_PAINT:
                 try:
+                    allow_pill_only = invalidate_mode == "pill_only"
+                    invalidate_mode = "none"
                     app = self.current_appearance()
                     self._last_appearance = app
-                    last_pill_rect = _paint_border_and_pill(
+                    last_pill_rects, need_full_repaint = _paint_border_and_pill(
                         user32,
                         gdi32,
                         hwnd,
@@ -736,8 +760,12 @@ class StatusBorderOverlay:
                         app,
                         phys,
                         bounds,
-                        last_pill_rect,
+                        last_pill_rects,
+                        allow_pill_only=allow_pill_only,
                     )
+                    if need_full_repaint:
+                        invalidate_mode = "full"
+                        user32.InvalidateRect(hwnd, None, False)
                 except Exception:
                     logger.debug("Status border paint error", exc_info=True)
                 return 0
@@ -763,7 +791,7 @@ class StatusBorderOverlay:
                     prev = self._last_appearance
                     meter_only = (
                         prev is not None
-                        and last_pill_rect is not None
+                        and bool(last_pill_rects)
                         and prev.mode == nxt.mode
                         and prev.color_hex == nxt.color_hex
                         and prev.badge_bg_hex == nxt.badge_bg_hex
@@ -780,9 +808,12 @@ class StatusBorderOverlay:
                         and prev.tts_history_visible == nxt.tts_history_visible
                         and prev.tts_history == nxt.tts_history
                     )
-                    if meter_only and last_pill_rect is not None:
-                        user32.InvalidateRect(hwnd, ctypes.byref(last_pill_rect), False)
+                    if meter_only and last_pill_rects and invalidate_mode != "full":
+                        invalidate_mode = "pill_only"
+                        for rc in last_pill_rects:
+                            user32.InvalidateRect(hwnd, ctypes.byref(rc), False)
                     else:
+                        invalidate_mode = "full"
                         user32.InvalidateRect(hwnd, None, False)
                 return 0
             if msg == WM_CLOSE:
