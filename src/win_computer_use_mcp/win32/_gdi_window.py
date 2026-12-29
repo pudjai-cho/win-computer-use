@@ -207,6 +207,8 @@ def make_gdi_dlls() -> tuple[ctypes.WinDLL, ctypes.WinDLL, ctypes.WinDLL]:
     gdi32.SetBkMode.restype = ctypes.c_int
     gdi32.SetTextColor.argtypes = [wintypes.HDC, wintypes.COLORREF]
     gdi32.SetTextColor.restype = wintypes.COLORREF
+    gdi32.SetBkColor.argtypes = [wintypes.HDC, wintypes.COLORREF]
+    gdi32.SetBkColor.restype = wintypes.COLORREF
     gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
     gdi32.CreateCompatibleDC.restype = wintypes.HDC
     gdi32.DeleteDC.argtypes = [wintypes.HDC]
